@@ -88,7 +88,7 @@ typedef struct {
     int      ignoreLoopFlag; /* game set the repeat address after key-on */
     uint32_t counter;    /* pitch counter: 12-bit fraction, sample index above */
     int16_t  decoded[28];
-    int      blockIndex; /* decoded[] valid for the block at addr */
+    int      blockIndex; /* next sample of decoded[] to feed the interpolator */
     int16_t  hist1, hist2;
     int16_t  recent[4];  /* last 4 samples fed to the interpolator, oldest first */
     int      phase;
@@ -290,6 +290,10 @@ static void key_on(int i)
     v->envWait = 0;
     endx &= ~(1u << i);
     decode_block(v);
+    /* The hardware's newest interpolator tap is the sample at the current
+     * position, so the first sample plays at once (not one step late). */
+    v->recent[3] = v->decoded[0];
+    v->blockIndex = 1;
 }
 
 /* Applies and clears the key-on/key-off registers. */
@@ -582,11 +586,13 @@ static void render(int16_t* out, int frames)
                 v->recent[0] = v->recent[1];
                 v->recent[1] = v->recent[2];
                 v->recent[2] = v->recent[3];
-                v->recent[3] = v->decoded[v->blockIndex];
-                if (++v->blockIndex >= 28) {
+                /* Leave the block only when its next sample is needed (this
+                 * is also when loop-end flags take effect). */
+                if (v->blockIndex >= 28) {
                     v->blockIndex = 0;
                     next_block(v, i);
                 }
+                v->recent[3] = v->decoded[v->blockIndex++];
             }
         }
         {
