@@ -13,6 +13,7 @@
 #include "pc_cd.h"
 #include "pc_events.h"
 #include "pc_gpu.h"
+#include "pc_pad.h"
 #include "pc_platform.h"
 #include "pc_spu.h"
 #include "pc_timing.h"
@@ -83,6 +84,7 @@ void pc_timing_poll(void)
     while (vblankCount < due && burst++ < 8) {
         ++vblankCount;
         pc_cd_pump();
+        pc_pad_poll();
         if (vsyncCallback != NULL) {
             vsyncCallback();
         }

@@ -4,13 +4,6 @@
 #include "pc_platform.h"
 
 int CdMix() { PC_STUB("CdMix"); return 0; }
-int PadGetState() { PC_STUB("PadGetState"); return 0; }
-int PadInfoMode() { PC_STUB("PadInfoMode"); return 0; }
-int PadInitDirect() { PC_STUB("PadInitDirect"); return 0; }
-int PadSetAct() { PC_STUB("PadSetAct"); return 0; }
-int PadSetActAlign() { PC_STUB("PadSetActAlign"); return 0; }
-int PadSetMainMode() { PC_STUB("PadSetMainMode"); return 0; }
-int PadStartCom() { PC_STUB("PadStartCom"); return 0; }
 int ResetCallback() { PC_STUB("ResetCallback"); return 0; }
 int SpuGetReverbModeType() { PC_STUB("SpuGetReverbModeType"); return 0; }
 int SpuGetVoiceEnvelope() { PC_STUB("SpuGetVoiceEnvelope"); return 0; }

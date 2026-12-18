@@ -1,18 +1,20 @@
 cmake_minimum_required(VERSION 3.25)
-project(VagrantStoryPC C)
 
 # Phase 1: 32-bit build so PS1 pointer/u_long assumptions hold unchanged.
+# Set before project() so CMake detects a 32-bit compiler (pointer size 4),
+# which find_package needs to accept 32-bit libraries such as SDL3.
 option(VS_PORT_M32 "Build as 32-bit x86" ON)
+if(VS_PORT_M32)
+    set(CMAKE_C_FLAGS_INIT "-m32")
+    set(CMAKE_EXE_LINKER_FLAGS_INIT "-m32")
+endif()
+project(VagrantStoryPC C)
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 # Optimised with debug info unless asked otherwise (FORTIFY needs -O).
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
-endif()
-if(VS_PORT_M32)
-    add_compile_options(-m32)
-    add_link_options(-m32)
 endif()
 
 # Flags for the decompiled game sources (kept close to the original build).
@@ -69,7 +71,10 @@ target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall -Wextra
     -fstack-protector-strong $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>
     $<$<COMPILE_LANGUAGE:C>:-idirafter ${ROOT}/include/psx>)
 # Executable placed inside the PS1 24-bit address window (see pc_platform.h).
-target_link_libraries(vagrantstory PRIVATE m)
+# SDL3 (32-bit): window and input. Point CMAKE_PREFIX_PATH at a 32-bit SDL3
+# install, e.g. -DCMAKE_PREFIX_PATH=$HOME/.local/opt/sdl3-32.
+find_package(SDL3 REQUIRED CONFIG COMPONENTS SDL3-shared)
+target_link_libraries(vagrantstory PRIVATE m SDL3::SDL3)
 target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
     -Wl,-z,relro,-z,now,-z,noexecstack
     -Wl,--defsym=vs_scratch=0x1F800000

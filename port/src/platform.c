@@ -6,6 +6,7 @@
 #include "pc_gpu.h"
 #include "pc_platform.h"
 #include "pc_timing.h"
+#include "pc_window.h"
 #include <execinfo.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -186,9 +187,11 @@ void vs_overlay_wait(void) {}
 static void usage(const char* argv0)
 {
     fprintf(stderr,
-        "usage: %s [--disc PATH] [--dump-frames DIR] [--dump-every N] [--max-frames N]\n"
+        "usage: %s [--disc PATH] [--headless] [--dump-frames DIR] [--dump-every N]\n"
+        "          [--max-frames N] [--dump-vram FILE]\n"
         "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
+        "  --headless         no window (for tests; use with --dump-frames)\n"
         "  --dump-frames DIR  write displayed frames as PPM images into DIR\n"
         "  --dump-every N     only dump every N-th frame (default 1)\n"
         "  --max-frames N     exit after N displayed frames (for tests)\n"
@@ -211,6 +214,7 @@ static long parse_count(const char* s)
 /* Runs after every VSync wait: one displayed frame. */
 static void present_frame(void)
 {
+    pc_window_present();
     pc_frame_dump_frame();
     if (maxFrames > 0 && ++framesShown >= maxFrames) {
         pc_log("reached --max-frames %ld, exiting", maxFrames);
@@ -226,11 +230,14 @@ int main(int argc, char** argv)
     const char* disc = getenv("VS_DISC");
     const char* dumpDir = NULL;
     long dumpEvery = 1;
+    int headless = 0;
     int i;
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
             disc = argv[++i];
+        } else if (strcmp(argv[i], "--headless") == 0) {
+            headless = 1;
         } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
             dumpDir = argv[++i];
         } else if (strcmp(argv[i], "--dump-vram") == 0 && i + 1 < argc) {
@@ -263,6 +270,9 @@ int main(int argc, char** argv)
     }
     if (dumpDir != NULL && !pc_frame_dump_init(dumpDir, (int)dumpEvery)) {
         return 2;
+    }
+    if (!headless && !pc_window_open()) {
+        pc_log("no window available: running headless");
     }
     pc_gpu_reset();
     pc_timing_set_present_hook(present_frame);
