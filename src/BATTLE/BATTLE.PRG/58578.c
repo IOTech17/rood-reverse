@@ -1405,6 +1405,28 @@ void func_800C2E24(SVECTOR* position, MATRIX* m, int scale)
 // Projects both ends of the tile edge packed in key (start x/z in bits 0-3/4-7, end x/z
 // in bits 8-11/12-15) at height vy. BEGIN leaves the start in fx0 (x << 16) and y0 and
 // the end's rtps in flight.
+#ifdef PLATFORM_PC
+#define PROJECT_EDGE_BEGIN(key, vy)                                                      \
+    fx0 = vs_getXY_2(x + (((key) & 0xF) << 7), vy);                                      \
+    y0 = z + (((key) << 3) & 0x780);                                                     \
+    pc_gte_mtc2(0, fx0);                                                                 \
+    pc_gte_mtc2(1, y0);                                                                  \
+    y1 = (((key) >> 5) & 0x780) + z;                                                     \
+    pc_gte_rtps(1, 0);                                                                   \
+    fx1 = vs_getXY_2(x + (((key) >> 1) & 0x780), vy);                                    \
+    fx0 = pc_gte_mfc2(14);                                                               \
+    pc_gte_mtc2(0, fx1);                                                                 \
+    pc_gte_mtc2(1, y1);                                                                  \
+    y0 = (int)fx0 >> 16;                                                                 \
+    fx0 = fx0 << 16;                                                                     \
+    pc_gte_rtps(1, 0)
+
+#define PROJECT_EDGE_END()                                                               \
+    fx1 = pc_gte_mfc2(14);                                                               \
+    fx0 += 0x8000;                                                                       \
+    y1 = (int)fx1 >> 16;                                                                 \
+    fx1 = (fx1 << 16) + 32768
+#else
 #define PROJECT_EDGE_BEGIN(key, vy)                                                      \
     fx0 = vs_getXY_2(x + (((key) & 0xF) << 7), vy);                                      \
     __asm__ volatile("sll   $2, %2, 3;"                                                  \
@@ -1436,6 +1458,7 @@ void func_800C2E24(SVECTOR* position, MATRIX* m, int scale)
                      "sra   %2, %0, 16"                                                  \
         : "=&r"(fx1), "+r"(fx0), "=r"(y1));                                              \
     fx1 = (fx1 << 16) + 32768
+#endif
 
     for (i = 0; i < 180; ++i) {
         if (edgeFlags[i] == 0) {

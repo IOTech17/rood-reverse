@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef PLATFORM_PC
+#include "pc_gte.h"
+#else
+
 #define gte_SetTransVector2(r0) __asm__ volatile (		\
 	"lw	$12, 0( %0 );"					\
 	"lw	$13, 4( %0 );"					\
@@ -144,3 +148,5 @@
     "mfc2 %0, $9;" \
     "mfc2 %1, $10" \
     : "=r"( r0 ), "=r"( r1 ) )
+
+#endif // PLATFORM_PC

@@ -332,6 +332,23 @@ void func_800D6E44(func_800D2904_t* node)
         // C but some asm will always necessarily remain, and this is the most legible
         // variant of that.
 
+#ifdef PLATFORM_PC
+        {
+            /* C equivalent of the hand-scheduled div/mult block below. */
+            int quotient = sz != 0 ? projection / sz : (projection >= 0 ? -1 : 1);
+            pc_gte_ctc2(13, (int)(short)xy);
+            pc_gte_ctc2(14, xy >> 16);
+            pc_gte_ctc2(15, 0);
+            info = node->unk3C.textureFrame;
+            texture = &D_800F569C->textureRects[info->firstRect];
+            xy = quotient;
+            cos = rcos(node->unk3C.angle) * node->scale / 4;
+            cos = xy * cos;
+            sin = rsin(node->unk3C.angle) * node->scale / 4;
+            sin = (xy * sin) >> 12;
+            cos = (cos >> 12) & 0xFFFF;
+        }
+#else
         __asm__ volatile("div $zero,%1,%2;"
                          "sll $2,%0,16;"
                          "sra $3,$2,16;"
@@ -365,6 +382,7 @@ void func_800D6E44(func_800D2904_t* node)
             : "=r"(sin), "+r"(cos)
             : "r"(xy), "r"(sin));
 
+#endif
         xy = cos | (-sin << 16);
 
         gte_ldcr(xy, 8);

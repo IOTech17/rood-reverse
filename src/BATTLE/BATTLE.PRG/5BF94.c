@@ -1860,6 +1860,52 @@ void printVariableWidthFont(vs_TextBox* arg0)
 
 // Looks like some unholy union of hasm and compiled code, leaving as raw asm
 int printFixedWidthFontChar(int charId, int x, int y, int width, int height, int scale);
+#ifdef PLATFORM_PC
+/* C translation of the raw asm below: emits one textured quad (POLY_FT4) per glyph
+ * and returns the x position of the next glyph (16.16 fixed point). */
+int printFixedWidthFontChar(int charId, int x, int y, int width, int height, int scale)
+{
+    u_int* scratch = (u_int*)0x1F800000;
+    u_int* prim = (u_int*)scratch[0];
+    u_int glyph, row, col, left, right, top, bottom, x0, clut, tpage, u0, u1, v0, v1;
+    u_int* otSlot;
+    int next;
+
+    if (charId == 0x8F) {
+        return x + scale * 6;
+    }
+    right = (u_int)(width + x) >> 16;
+    bottom = (u_int)((height + y) >> 16) << 16;
+    top = (u_int)(y >> 16) << 16;
+    glyph = charId + fontTable * 189;
+    clut = (((((D_800F4CB8 << 4) + 0x340) >> 4) & 0x3F) | 0x3780) << 16;
+    next = x + (u_char)vs_battle_characterWidths[glyph] * scale;
+    otSlot = (u_int*)((char*)D_800F51B8 + ((D_800F4E80 << 4) | 0xC));
+    x0 = (u_int)x >> 16;
+
+    row = glyph / 21;
+    col = glyph % 21;
+    u0 = col * 12;
+    u1 = u0 + 12;
+    v0 = row * 0xC00;
+    v1 = v0 + 0xC00;
+    tpage = 0xD0000;
+
+    prim[0] = (*otSlot & 0xFFFFFF) | 0x09000000;
+    prim[1] = fontBrightness;
+    prim[2] = x0 | top;
+    prim[3] = u0 | v0 | clut;
+    prim[4] = right | top;
+    prim[5] = u1 | v0 | tpage;
+    prim[6] = x0 | bottom;
+    prim[7] = u0 | v1;
+    prim[8] = right | bottom;
+    prim[9] = u1 | v1;
+    *otSlot = (u_int)prim & 0xFFFFFF;
+    scratch[0] = (u_int)(prim + 10);
+    return next;
+}
+#else
 __asm__("glabel printFixedWidthFontChar;"
         "addu       $sp, -8;"
         "addu       $t7, $a0, $zero;"
@@ -1977,6 +2023,7 @@ __asm__("glabel printFixedWidthFontChar;"
         "j          $ra;"
         "addiu      $sp, 0x8;"
         "endlabel printFixedWidthFontChar;");
+#endif // PLATFORM_PC
 
 #pragma vsstring(start)
 void printFixedWidthFont(vs_TextBox* ctx, int scale)

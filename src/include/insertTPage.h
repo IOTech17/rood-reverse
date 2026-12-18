@@ -1,5 +1,21 @@
 #pragma once
 
+#ifdef PLATFORM_PC
+/* Links a DR_TPAGE packet (tpage arg1) after OT slot `after`; same effect as the asm below. */
+#define insertTPage(after, arg1)                                                        \
+    do {                                                                                 \
+        unsigned int* _scr = (unsigned int*)0x1F800000;                                  \
+        unsigned int* _slot = (unsigned int*)_scr[1] + (after);                          \
+        unsigned int* _pkt = (unsigned int*)_scr[0];                                     \
+        unsigned int _link = *_slot;                                                     \
+        _pkt[1] = 0xE1000200 | ((arg1) & 0x1FF);                                         \
+        _pkt[2] = 0;                                                                     \
+        _pkt[0] = 0x02000000 | (_link & 0xFFFFFF);                                       \
+        *_slot = (_link & 0xFF000000) | ((unsigned int)_pkt & 0xFFFFFF);                 \
+        _scr[0] = (unsigned int)(_pkt + 3);                                              \
+    } while (0)
+#else
+
 #define insertTPage(after, arg1)                                                        \
     __asm__("scratch = $t3;"                                                             \
             "tpageOp = $t4;"                                                             \
@@ -30,3 +46,5 @@
             :                                                                            \
             : "r"(after), "r"(arg1)                                                      \
             : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7")
+
+#endif // PLATFORM_PC
