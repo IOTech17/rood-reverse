@@ -388,7 +388,14 @@ static int getBonePosition(int actorId, int bone, SVECTOR* position, enum BonePo
     SVECTOR local;
     VECTOR transformed;
     D_800F4538_t* actor = D_800F4538[actorId];
+#ifdef PLATFORM_PC
+    /* Game bug: the field is read before the NULL check below. On the PS1
+     * that reads low RAM harmlessly and the value is replaced on the NULL
+     * path anyway; read it only when the actor exists. */
+    D_800F4538_unk68* model = actor != NULL ? actor->unk0.unk68 : NULL;
+#else
     D_800F4538_unk68* model = actor->unk0.unk68;
+#endif
     MATRIX* matrix;
 
     if (actor == NULL) {

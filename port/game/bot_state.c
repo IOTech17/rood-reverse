@@ -11,10 +11,12 @@
 #include "common.h"
 #include "src/BATTLE/BATTLE.PRG/146C.h"
 #include "src/BATTLE/BATTLE.PRG/30DB0.h"
+#include "src/SLUS_010.40/gameState.h"
 
 #include <stdio.h>
 
 extern int inGame;          /* main.c: 1 once the battle program runs */
+extern u_int D_800F196C;    /* 146C.c: field/battle UI state (5 = menu open) */
 short getEventState(void);  /* 4DEA8.c: 4 while event scripts run */
 
 /* Emulated PS1 RAM (pc_platform.h): heap objects live here. */
@@ -43,7 +45,12 @@ static int put(char* buf, int len, int cap, const char* text)
  *   hp, mp    Ashley's [current, max]
  *   pos       Ashley's world position [x, y, z]
  *   drawn     1 when Ashley's weapon is drawn (battle mode)
+ *   room      [zone, room] most recently entered (vs_battle_spawnPoint)
+ *   ui        the battle loop's UI state (146C.c D_800F196C; 1 = free
+ *             control, 5 = a menu is open)
+ *   delay     Ashley's action delay (menus and attacks wait for 0)
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
+ *   items     [[id, count], ...] misc (consumable) items carried
  * Returns the length written to buf. */
 int pc_bot_state(char* buf, int cap, long frame)
 {
@@ -60,13 +67,16 @@ int pc_bot_state(char* buf, int cap, long frame)
     if (!inGame) {
         return put(buf, len, cap, "}");
     }
-    snprintf(item, sizeof item, ",\"event\":%d", getEventState());
+    snprintf(item, sizeof item, ",\"event\":%d,\"ui\":%u,\"room\":[%d,%d]", getEventState(),
+        D_800F196C, vs_battle_spawnPoint.zndId, vs_battle_spawnPoint.mpdId);
     len = put(buf, len, cap, item);
 
     ashley = vs_battle_actors[0];
     if (in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)) {
         snprintf(item, sizeof item, ",\"hp\":[%d,%d],\"mp\":[%d,%d]", ashley->stats->currentHP,
             ashley->stats->maxHP, ashley->stats->currentMP, ashley->stats->maxMP);
+        len = put(buf, len, cap, item);
+        snprintf(item, sizeof item, ",\"delay\":%u", ashley->stats->actionDelay);
         len = put(buf, len, cap, item);
     }
     model = D_800F4538[0];
@@ -93,6 +103,17 @@ int pc_bot_state(char* buf, int cap, long frame)
             snprintf(item, sizeof item, "%s[%d,%d,%d,null,null,null,%d]", first ? "" : ",", i,
                 a->stats->currentHP, a->stats->maxHP, a->role);
         }
+        len = put(buf, len, cap, item);
+        first = 0;
+    }
+    len = put(buf, len, cap, "],\"items\":[");
+    first = 1;
+    for (i = 0; i < (int)(sizeof vs_main_inventory.misc / sizeof vs_main_inventory.misc[0]); ++i) {
+        vs_InventoryMisc* m = &vs_main_inventory.misc[i];
+        if (m->id == 0 || m->count <= 0) {
+            continue;
+        }
+        snprintf(item, sizeof item, "%s[%d,%d]", first ? "" : ",", m->id, m->count);
         len = put(buf, len, cap, item);
         first = 0;
     }

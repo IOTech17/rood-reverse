@@ -26,6 +26,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,7 @@ import time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # PC_BTN_* bits (port/include/psxsys/pc_pad.h).
-BTN = {"circle": 1 << 5, "cross": 1 << 6, "start": 1 << 11, "up": 1 << 12,
+BTN = {"l2": 1 << 0, "circle": 1 << 5, "cross": 1 << 6, "start": 1 << 11, "up": 1 << 12,
        "right": 1 << 13, "down": 1 << 14, "left": 1 << 15}
 # The 8 D-pad directions, in rotation order (used by the direction search).
 DIRECTIONS = [("up",), ("up", "right"), ("right",), ("down", "right"),
@@ -43,10 +44,31 @@ DIRECTIONS = [("up",), ("up", "right"), ("right",), ("down", "right"),
 
 NEW_GAME_FRAME = 1760   # title screen accepts Start from here
 START_RETRY = 600       # frames between Start presses while still on the title
-REACH = 330             # world units: attacks landed from about this far
+REACH = 330             # world units: starting guess for the attack reach
+MIN_REACH = 96          # never close in further than this
+MISSES_TO_SHRINK = 2    # attacks in a row that hurt nobody before closing in
 ATTACK_PERIOD = 45      # frames between attack attempts
 TRY_FRAMES = 12         # frames to hold a direction before judging it
 MIN_FIGHT_FRAMES = 30   # shorter "fights" are scene-transition noise
+EXPLORE_TURN = 240      # frames before picking a new exploration direction
+STUCK_FRAMES = 24       # frames without moving that count as blocked
+TILE = 128              # world units per floor tile (used to track visits)
+HEAL_BELOW = 0.5        # heal when HP drops under this share of max HP
+HEAL_COOLDOWN = 600     # frames before trying again after a failed heal
+
+# Healing through the Items shortcut: holding L2 (only accepted with free
+# control and no action delay) enters the shortcut state, where D-pad Up
+# opens the item list (146C.c vs_battle_exec, 5BF94.c
+# validateShortcutSelection: shortcut 5). Circle picks the highlighted item
+# and circle confirms Ashley as the target. The bot follows the game's UI
+# state ("ui": 1 = free control, 6 = shortcut, 5 = menu open) and watches
+# HP to know whether the heal worked. (The COMMAND menu's ITEMS entry only
+# leads to equipment, so it cannot be used for this.)
+UI_FREE, UI_MENU, UI_SHORTCUT = 1, 5, 6
+HEAL_OPEN_FRAMES = 60   # give up if the menu has not opened by then
+HEAL_PRESS_GAP = 30     # frames between circle presses inside the menu
+HEAL_PRESSES = 4        # circle presses before judging the attempt
+HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 
 
 def buttons(*names):
@@ -66,16 +88,38 @@ class Bot:
         self.last_hp = {}
         self.last_ashley_hp = None
         self.stats = {"kills": 0, "damage_dealt": 0, "damage_taken": 0, "attacks": 0,
-                      "deaths": 0, "fights": 0, "frames_in_fight": 0}
+                      "deaths": 0, "fights": 0, "frames_in_fight": 0,
+                      "heals": 0, "heals_failed": 0, "hp_healed": 0,
+                      "missed_attacks": 0, "rooms": 0, "tiles_explored": 0}
         self.events = []
         self.in_fight = False
+        self.heal_start = None     # frame a heal attempt started
+        self.heal_hp = 0           # HP when it started
+        self.heal_retry = 0        # no new attempt before this frame
+        self.backing_out = 0       # frames of menu back-out left
+        self.reach = REACH         # adapts: shrinks while attacks hurt nobody
+        self.misses = 0
+        self.attack_hp = None      # enemy HP total when an attack started
+        self.visited = set()       # (room, tile x, tile z) seen while exploring
+        self.rooms = set()
+        self.explore_dir = 0
+        self.explore_since = 0
+        self.last_pos = None
+        self.still_frames = 0
+        import random
+        self.rng = random.Random(1)  # fixed seed: runs stay reproducible
         self.fight_start = self.fight_enemies = 0
 
     def log(self, frame, text):
         self.events.append("%d: %s" % (frame, text))
 
     def track(self, s, frame):
-        """Bookkeeping: damage, kills, deaths, fight start/end."""
+        """Bookkeeping: damage, kills, deaths, fight start/end, rooms."""
+        room = tuple(s["room"]) if s.get("room") else None
+        if room and s.get("in_game") and room not in self.rooms:
+            self.rooms.add(room)
+            self.stats["rooms"] = len(self.rooms)
+            self.log(frame, "entered zone %d room %d" % room)
         hp = s.get("hp")
         if hp:
             if self.last_ashley_hp is not None and hp[0] < self.last_ashley_hp:
@@ -107,9 +151,63 @@ class Bot:
         self.in_fight = fight
         self.stats["frames_in_fight"] += fight
 
+    def heal(self, s, frame):
+        """Runs the heal sequence; returns buttons, or None when not healing."""
+        hp = s.get("hp")
+        ui = s.get("ui")
+        if self.backing_out > 0:
+            # Leave any open menu: cross until free control comes back.
+            self.backing_out -= 1
+            if ui == UI_FREE:
+                self.backing_out = 0
+                return 0
+            return buttons("cross") if self.backing_out % 10 < 3 else 0
+        if self.heal_start is None:
+            if (not hp or hp[1] <= 0 or hp[0] <= 0 or hp[0] >= hp[1] * HEAL_BELOW
+                    or frame < self.heal_retry or not s.get("items")
+                    or s.get("event") == 4 or ui != UI_FREE or s.get("delay", 1) != 0):
+                return None
+            self.heal_start, self.heal_hp = frame, hp[0]
+            self.heal_presses, self.heal_menu_frame = 0, None
+            self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
+        t = frame - self.heal_start
+        if hp and hp[0] > self.heal_hp:
+            self.stats["heals"] += 1
+            self.stats["hp_healed"] += hp[0] - self.heal_hp
+            self.log(frame, "healed to %d/%d HP" % (hp[0], hp[1]))
+            self.heal_start = None
+            self.backing_out = HEAL_BACK_OUT * 10
+            return 0
+        if self.heal_menu_frame is None:
+            if ui == UI_MENU:
+                self.heal_menu_frame = frame
+            elif t >= HEAL_OPEN_FRAMES:
+                return self.heal_failed(frame, "the menu did not open")
+            elif ui == UI_SHORTCUT:
+                return buttons("l2", "up") if t % 10 < 3 else buttons("l2")
+            else:
+                return buttons("l2")
+        since = frame - self.heal_menu_frame
+        if self.heal_presses >= HEAL_PRESSES and since >= (HEAL_PRESSES + 2) * HEAL_PRESS_GAP:
+            return self.heal_failed(frame, "HP did not rise")
+        if since > 0 and since % HEAL_PRESS_GAP == 0 and self.heal_presses < HEAL_PRESSES:
+            self.heal_presses += 1
+        return buttons("circle") if since % HEAL_PRESS_GAP < 3 and since >= HEAL_PRESS_GAP else 0
+
+    def heal_failed(self, frame, why):
+        self.stats["heals_failed"] += 1
+        self.log(frame, "heal attempt failed: %s" % why)
+        self.heal_start, self.heal_retry = None, frame + HEAL_COOLDOWN
+        self.backing_out = HEAL_BACK_OUT * 10
+        return 0
+
     def decide(self, s):
         frame = s["frame"]
         self.track(s, frame)
+        if s.get("in_game"):
+            healing = self.heal(s, frame)
+            if healing is not None:
+                return healing
         # Title screen and anything before the game proper.
         if not s.get("in_game"):
             # Retry in case the title was not taking input yet (e.g. with
@@ -117,22 +215,35 @@ class Bot:
             late = frame - NEW_GAME_FRAME
             return buttons("start") if late >= 0 and late % START_RETRY < 4 else 0
         enemies = [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None]
-        if s.get("event") == 4 or not enemies or "pos" not in s:
-            # Cutscene, dialogue or exploration without enemies: advance.
+        ui = s.get("ui")
+        attacking = self.attack_step > 0  # the targeting sphere changes ui
+        if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking):
+            # Cutscene, dialogue or a menu: advance it.
+            self.attack_step = 0
             return buttons("circle") if frame % 90 < 4 else 0
+        if not enemies:
+            # Free control and nobody to fight: explore. (Circle here would
+            # swing the weapon, not advance anything.)
+            self.attack_step = 0
+            return self.explore(s, frame)
         if not s.get("drawn"):
             return buttons("circle") if frame % 30 < 4 else 0
 
-        ax, _, az = s["pos"]
-        target = min(enemies, key=lambda e: math.hypot(e[3] - ax, e[5] - az))
-        dist = math.hypot(target[3] - ax, target[5] - az)
+        ax, ay, az = s["pos"]
+        dist3 = lambda e: math.sqrt((e[3] - ax) ** 2 + (e[4] - ay) ** 2 + (e[5] - az) ** 2)
+        target = min(enemies, key=dist3)
+        dist = dist3(target)
+        enemy_hp = sum(e[1] for e in enemies)
 
-        if dist <= REACH:
-            # Attack: circle opens the targeting sphere, circle confirms.
+        if dist <= self.reach:
+            # Attack: circle opens the targeting sphere (the weapon's range),
+            # circle confirms. An attack that hurts nobody means the target
+            # was outside that sphere: close in further next time.
             if frame >= self.next_attack:
                 self.attack_step += 1
                 if self.attack_step == 1:
                     self.stats["attacks"] += 1
+                    self.attack_hp = enemy_hp
                     return buttons("circle")
                 if self.attack_step < 12:
                     return 0
@@ -140,10 +251,14 @@ class Bot:
                     return buttons("circle")
                 self.attack_step = 0
                 self.next_attack = frame + ATTACK_PERIOD
+            elif self.attack_hp is not None and frame >= self.next_attack - 5:
+                self.judge_attack(enemy_hp, frame)
             return 0
 
         # Walk toward the target, learning which D-pad direction works.
         self.attack_step = 0
+        if self.attack_hp is not None:
+            self.judge_attack(enemy_hp, frame)
         if self.dir_start_dist is None:
             self.dir_start_dist, self.dir_since = dist, frame
         elif frame - self.dir_since >= TRY_FRAMES:
@@ -151,6 +266,39 @@ class Bot:
                 self.dir_index = (self.dir_index + 1) % len(DIRECTIONS)
             self.dir_start_dist, self.dir_since = dist, frame
         return buttons(*DIRECTIONS[self.dir_index])
+
+    def judge_attack(self, enemy_hp, frame):
+        """After an attack: if no enemy lost HP, it missed (out of range)."""
+        if enemy_hp < self.attack_hp:
+            self.misses = 0
+        else:
+            self.misses += 1
+            self.stats["missed_attacks"] += 1
+            if self.misses >= MISSES_TO_SHRINK and self.reach > MIN_REACH:
+                self.reach = max(MIN_REACH, int(self.reach * 0.75))
+                self.misses = 0
+                self.log(frame, "attacks miss: closing in to %d units" % self.reach)
+        self.attack_hp = None
+
+    def explore(self, s, frame):
+        """Wanders the room: keeps a direction while it leads to unvisited
+        tiles, turns when blocked or after a while, preferring directions
+        not tried recently. Doors and stairs are taken by walking into them."""
+        x, _, z = s["pos"]
+        room = tuple(s.get("room", (0, 0)))
+        tile = (room, x // TILE, z // TILE)
+        if tile not in self.visited:
+            self.visited.add(tile)
+            self.stats["tiles_explored"] = len(self.visited)
+            self.explore_since = frame  # progress: keep going this way
+        moved = self.last_pos is None or abs(x - self.last_pos[0]) + abs(z - self.last_pos[1]) > 2
+        self.still_frames = 0 if moved else self.still_frames + 1
+        self.last_pos = (x, z)
+        if self.still_frames >= STUCK_FRAMES or frame - self.explore_since >= EXPLORE_TURN:
+            # Blocked or nothing new for a while: turn by 90-180 degrees.
+            self.explore_dir = (self.explore_dir + self.rng.choice((2, 3, 4, 5, 6))) % len(DIRECTIONS)
+            self.explore_since, self.still_frames = frame, 0
+        return buttons(*DIRECTIONS[self.explore_dir])
 
 
 def open_fifo(path, mode, game):
@@ -195,6 +343,8 @@ def main():
     p.add_argument("--exe", default=os.path.join(ROOT, "build-pc", "vagrantstory"))
     p.add_argument("--out", default=os.path.join(ROOT, "build-pc", "qa", "bot"))
     p.add_argument("--realtime", action="store_true", help="run on the host clock")
+    p.add_argument("--shots", type=int, default=0, metavar="N",
+                   help="save a screenshot every N frames in OUT/frames (PPM)")
     args = p.parse_args()
     if not os.access(args.exe, os.X_OK):
         sys.exit("game executable not found: %s (build it first)" % args.exe)
@@ -209,6 +359,11 @@ def main():
            "--bot-state", state_path, "--bot-input", input_path]
     if not args.realtime:
         cmd.insert(2, "--deterministic")
+    if args.shots > 0:
+        frames_dir = os.path.join(args.out, "frames")
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        os.makedirs(frames_dir)  # the game does not create it
+        cmd += ["--dump-frames", frames_dir, "--dump-every", str(args.shots)]
 
     bot, start, last = Bot(), time.time(), None
     try:
@@ -256,6 +411,11 @@ def main():
              "- fights: %d, kills: %d, deaths: %d" % (s["fights"], s["kills"], s["deaths"]),
              "- attacks: %d, damage dealt: %d, damage taken: %d" % (
                  s["attacks"], s["damage_dealt"], s["damage_taken"]),
+             "- heals: %d (+%d HP), failed heal attempts: %d" % (
+                 s["heals"], s["hp_healed"], s["heals_failed"]),
+             "- attacks that hit nobody: %d, final reach: %d units" % (
+                 s["missed_attacks"], bot.reach),
+             "- rooms entered: %d, floor tiles explored: %d" % (s["rooms"], s["tiles_explored"]),
              "", "## Events", ""] + ["- " + e for e in
                                      sorted(bot.events, key=lambda e: int(e.split(":")[0]))]
     if result["backtrace"]:
