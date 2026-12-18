@@ -25,6 +25,7 @@ static u_char spuRam[SPU_RAM_BYTES];
 static u_long transferAddr;              /* byte address in SPU RAM */
 static SpuTransferCallbackProc transferCallback;
 static int transferPending;              /* a completion is waiting for the poll */
+static uint32_t irqAddr;                 /* SpuSetIRQAddr, byte address */
 
 const u_char* pc_spu_ram(void) { return spuRam; }
 
@@ -108,8 +109,38 @@ long SpuIsTransferCompleted(long flag)
     return !transferPending;
 }
 
+static SpuIRQCallbackProc irqCallback;
+
+long SpuSetIRQ(long mode)
+{
+    if (mode == SPU_OFF) {
+        pc_spu_set_irq(0, irqAddr);
+    } else if (mode == SPU_ON || mode == SPU_RESET) {
+        pc_spu_set_irq(1, irqAddr); /* RESET: acknowledge and re-arm */
+    }
+    return mode;
+}
+
+/* Byte address in SPU RAM (the hardware register holds address / 8). */
+u_long SpuSetIRQAddr(u_long addr)
+{
+    irqAddr = (uint32_t)(addr & (SPU_RAM_BYTES - 1) & ~7ul);
+    return irqAddr;
+}
+
+SpuIRQCallbackProc SpuSetIRQCallback(SpuIRQCallbackProc func)
+{
+    SpuIRQCallbackProc old = irqCallback;
+    irqCallback = func;
+    return old;
+}
+
 void pc_spu_poll(void)
 {
+    /* SPU interrupt (sample streaming: a voice reached the IRQ address). */
+    if (pc_spu_take_irq() && irqCallback != NULL) {
+        irqCallback();
+    }
     /* Cleared first: the callback may start the next transfer (streaming). */
     if (transferPending) {
         SpuTransferCallbackProc cb = transferCallback;

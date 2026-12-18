@@ -10,6 +10,7 @@
 #include "pc_timing.h"
 #include "pc_window.h"
 #include <execinfo.h>
+#include <limits.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -235,7 +236,8 @@ static int parse_presses(const char* spec)
         char* end;
         long frame = strtol(p, &end, 10);
         uint16_t buttons = 0;
-        if (end == p || *end != ':' || frame < 0 || pressCount >= MAX_PRESSES) {
+        if (end == p || *end != ':' || frame < 0 || frame > LONG_MAX - PRESS_FRAMES
+            || *p < '0' || *p > '9' || pressCount >= MAX_PRESSES) {
             return 0;
         }
         p = end + 1;
@@ -263,6 +265,11 @@ static int parse_presses(const char* spec)
         ++pressCount;
         if (*p == ',') {
             ++p;
+            if (*p == '\0') {
+                return 0; /* trailing comma */
+            }
+        } else if (*p != '\0') {
+            return 0;
         }
     }
     return 1;
@@ -298,7 +305,8 @@ static void present_frame(void)
     }
     pc_window_present();
     pc_frame_dump_frame();
-    if (maxFrames > 0 && ++framesShown >= maxFrames) {
+    ++framesShown; /* counted always: --press relies on it */
+    if (maxFrames > 0 && framesShown >= maxFrames) {
         pc_log("reached --max-frames %ld, exiting", maxFrames);
         if (vramDumpPath != NULL) {
             pc_vram_dump(vramDumpPath);
@@ -371,7 +379,8 @@ int main(int argc, char** argv)
     if (audioDumpPath != NULL && !pc_audio_dump_open(audioDumpPath)) {
         return 2;
     }
-    atexit(pc_audio_close); /* finishes the WAV file on every exit path */
+    atexit(pc_audio_close); /* finishes the WAV file on normal exits (it is also
+                             * kept valid every second in case of a crash) */
     pc_gpu_reset();
     pc_timing_set_present_hook(present_frame);
     pc_timing_init();

@@ -67,6 +67,15 @@ static int64_t counter_ticks(int i)
         + (elapsed % 1000000000LL) * (SYSCLOCK_HZ / 8) / 1000000000LL;
 }
 
+/* Host time at which interrupt number `n` of counter `i` was due. */
+static int64_t tick_time_ns(int i, int64_t n)
+{
+    int64_t ticks = n * counters[i].target;
+    const int64_t rate = SYSCLOCK_HZ / 8;
+    return counters[i].startNs + ticks / rate * 1000000000LL
+        + ticks % rate * 1000000000LL / rate;
+}
+
 static int counter_index(unsigned long spec)
 {
     int i = (int)(spec & 0xF);
@@ -233,10 +242,13 @@ void pc_events_poll(void)
             for (e = 0; e < MAX_EVENTS; ++e) {
                 if (events[e].used && events[e].enabled && events[e].handler != NULL
                     && counter_index(events[e].desc) == c) {
+                    /* The sound tick: render audio up to the moment this
+                     * tick was due (ticks arrive in bursts at poll points),
+                     * run it, then apply its key-on/off writes before the
+                     * next tick can overwrite them. */
+                    pc_spu_render_until(tick_time_ns(c, counters[c].fired));
                     events[e].handler();
-                    /* Apply the key-on/off writes of this sound tick before
-                     * the next one can overwrite them. */
-                    pc_spu_latch();
+                    pc_spu_apply_keys();
                 }
             }
         }

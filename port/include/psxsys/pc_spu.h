@@ -9,9 +9,25 @@ const unsigned char* pc_spu_ram(void);
 
 /* Mixer (port/src/spu_mix.c) ------------------------------------------- */
 
-/* Renders the samples due on the host clock, then applies and clears the
- * key-on/key-off registers. Called after every sound tick and every poll. */
+#include <stdint.h>
+
+/* Renders the samples due up to host time `untilNs` (CLOCK_MONOTONIC). */
+void pc_spu_render_until(int64_t untilNs);
+
+/* Applies and clears the key-on/key-off registers. */
+void pc_spu_apply_keys(void);
+
+/* Host time now (CLOCK_MONOTONIC, ns). */
+int64_t pc_spu_now_ns(void);
+
+/* Both, up to now: used at poll points outside the sound tick. */
 void pc_spu_latch(void);
+
+/* SPU interrupt: armed for SPU RAM byte address `addr`, fires once. */
+void pc_spu_set_irq(int enable, uint32_t addr);
+
+/* Returns 1 (once) if the interrupt fired since the last call. */
+int pc_spu_take_irq(void);
 
 /* Current envelope level (0..0x7FFF) of a voice. */
 int pc_spu_voice_level(int voice);

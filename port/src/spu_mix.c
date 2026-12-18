@@ -5,10 +5,15 @@
  * directly (src/include/hw.h). On PC those registers are plain memory at
  * 0x1F801C00 (pc_platform.h), so writes cannot be trapped. Instead:
  *  - key-on / key-off registers are "latched" (read, applied, cleared) after
- *    every sound tick and every poll, see pc_spu_latch();
+ *    every sound tick and every poll (pc_spu_apply_keys);
  *  - every other register is read when mixing.
- * Before a latch we first render the samples due up to that moment on the
- * host clock, so notes start and stop at the right time.
+ * Samples are rendered up to a point in time *before* the code that changes
+ * the registers runs: up to each sound tick's own due time (events.c), so the
+ * 240 Hz sequencer keeps its timing even though ticks are delivered in
+ * bursts at 60 Hz poll points, and up to "now" at other poll points.
+ *
+ * The SPU interrupt (used by the game's sample streaming) fires when a voice
+ * reads the block containing the IRQ address; spu.c delivers the callback.
  *
  * Implemented after the psx-spx hardware documentation ("Sound Processing
  * Unit"): ADPCM decoding with loop flags, pitch counter with FM, ADSR
@@ -93,6 +98,11 @@ static int64_t startNs;
 static int64_t samplesDone;
 static int running;
 
+/* SPU interrupt: fires once when a voice reads irqAddr, until re-armed. */
+static int irqEnabled;
+static uint32_t irqAddr;
+static int irqPending;
+
 /* ---- ADPCM ------------------------------------------------------------ */
 
 static const int filterPos[5] = { 0, 60, 115, 98, 122 };
@@ -102,6 +112,10 @@ static void decode_block(Voice* v)
 {
     const uint8_t* ram = pc_spu_ram();
     const uint8_t* b = ram + (v->addr & SPU_RAM_MASK & ~15u);
+    if (irqEnabled && (irqAddr & ~15u) == (v->addr & SPU_RAM_MASK & ~15u)) {
+        irqPending = 1;
+        irqEnabled = 0; /* latched until the game re-arms it */
+    }
     int shift = b[0] & 0x0F;
     int filter = (b[0] >> 4) & 7;
     int i;
@@ -128,7 +142,7 @@ static void decode_block(Voice* v)
 static void next_block(Voice* v, int index)
 {
     const uint8_t* ram = pc_spu_ram();
-    uint8_t flags = ram[(v->addr & SPU_RAM_MASK) + 1];
+    uint8_t flags = ram[(v->addr & SPU_RAM_MASK & ~15u) + 1];
     if (flags & 1) { /* loop end */
         endx |= 1u << index;
         v->addr = v->repeat;
@@ -158,7 +172,9 @@ static void env_step(Voice* v, int exponential, int decrease, int shift, int ste
         cycles *= 4;
     }
     if (exponential && decrease) {
-        delta = delta * v->level / 0x8000;
+        /* Arithmetic shift (rounds toward minus infinity): a division would
+         * round to 0 at low levels and the envelope would never end. */
+        delta = (delta * v->level) >> 15;
     }
     v->envWait = cycles - 1;
     v->level += delta;
@@ -181,7 +197,7 @@ static void envelope(Voice* v, int index)
         }
         break;
     case PH_DECAY:
-        env_step(v, 1, 1, ((lo >> 4) & 0xF) << 2, -8);
+        env_step(v, 1, 1, (lo >> 4) & 0xF, -8); /* decay shift 0..15 */
         if (v->level <= sustainLevel) {
             v->phase = PH_SUSTAIN;
             v->envWait = 0;
@@ -194,7 +210,7 @@ static void envelope(Voice* v, int index)
         break;
     }
     case PH_RELEASE:
-        env_step(v, (hi >> 5) & 1, 1, (hi & 0x1F) << 2, -8);
+        env_step(v, (hi >> 5) & 1, 1, hi & 0x1F, -8); /* release shift 0..31 */
         if (v->level == 0) {
             v->phase = PH_OFF;
         }
@@ -229,10 +245,11 @@ void pc_spu_set_noise_clock(int clock) { noiseClock = clock & 0x3F; }
 static void key_on(int i)
 {
     Voice* v = &voices[i];
-    v->addr = ((uint32_t)VOICE_REG(i, R_START) << 3) & SPU_RAM_MASK;
+    v->addr = ((uint32_t)VOICE_REG(i, R_START) << 3) & SPU_RAM_MASK & ~15u;
     v->repeatReg = VOICE_REG(i, R_REPEAT);
-    v->repeat = ((uint32_t)v->repeatReg << 3) & SPU_RAM_MASK;
+    v->repeat = ((uint32_t)v->repeatReg << 3) & SPU_RAM_MASK & ~15u;
     v->counter = 0;
+    v->blockIndex = 0;
     v->hist1 = v->hist2 = 0;
     v->prev = v->cur = 0;
     v->phase = PH_ATTACK;
@@ -243,7 +260,7 @@ static void key_on(int i)
 }
 
 /* Applies and clears the key-on/key-off registers. */
-static void apply_keys(void)
+void pc_spu_apply_keys(void)
 {
     uint32_t on = REG(R_KON_LO) | ((uint32_t)REG(R_KON_HI) << 16);
     uint32_t off = REG(R_KOFF_LO) | ((uint32_t)REG(R_KOFF_HI) << 16);
@@ -323,7 +340,7 @@ static void render(int16_t* out, int frames)
             /* A repeat address written by the game after key-on wins. */
             if (VOICE_REG(i, R_REPEAT) != v->repeatReg) {
                 v->repeatReg = VOICE_REG(i, R_REPEAT);
-                v->repeat = ((uint32_t)v->repeatReg << 3) & SPU_RAM_MASK;
+                v->repeat = ((uint32_t)v->repeatReg << 3) & SPU_RAM_MASK & ~15u;
             }
             /* Linear interpolation between the last two decoded samples. */
             frac = (int32_t)(v->counter & 0xFFF);
@@ -342,9 +359,9 @@ static void render(int16_t* out, int frames)
              * voice's output). */
             pitch = VOICE_REG(i, R_PITCH);
             if (i > 0 && (fm & (1u << i))) {
-                pitch = (uint32_t)(((int32_t)pitch * (0x8000 + voices[i - 1].out)) >> 15);
+                pitch = (uint32_t)(((int64_t)pitch * (0x8000 + voices[i - 1].out)) >> 15);
             }
-            if (pitch > 0x3FFF) pitch = 0x3FFF;
+            if (pitch > 0x4000) pitch = 0x4000; /* hardware limit: 4x */
             v->counter += pitch;
             while (v->counter >= 0x1000) {
                 v->counter -= 0x1000;
@@ -359,8 +376,10 @@ static void render(int16_t* out, int frames)
         {
             int32_t cdL, cdR;
             cd_sample(&cdL, &cdR);
-            out[f * 2] = clamp16(((accL * mainL) >> 15) + ((cdL * cdVolL) >> 15));
-            out[f * 2 + 1] = clamp16(((accR * mainR) >> 15) + ((cdR * cdVolR) >> 15));
+            /* The voice sum saturates to 16 bits before the main volume, as
+             * on hardware (and to keep the products inside 32 bits). */
+            out[f * 2] = clamp16(((clamp16(accL) * mainL) >> 15) + ((cdL * cdVolL) >> 15));
+            out[f * 2 + 1] = clamp16(((clamp16(accR) * mainR) >> 15) + ((cdR * cdVolR) >> 15));
         }
     }
     REG(R_ENDX_LO) = (uint16_t)endx;
@@ -374,19 +393,23 @@ static int64_t now_ns(void)
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-/* Renders every sample due on the host clock (capped at 100 ms after a
- * stall so the output does not lag behind forever). */
-static void render_due(void)
+/* Renders every sample due up to host time `untilNs` (capped at 100 ms
+ * after a stall so the output does not lag behind forever). */
+void pc_spu_render_until(int64_t untilNs)
 {
     int16_t buf[MAX_CHUNK * 2];
     int64_t due;
     if (!running) {
-        startNs = now_ns();
+        startNs = untilNs;
         samplesDone = 0;
         running = 1;
         return;
     }
-    due = (now_ns() - startNs) * SAMPLE_RATE / 1000000000LL;
+    if (untilNs <= startNs) {
+        return;
+    }
+    due = (untilNs - startNs) / 1000000000LL * SAMPLE_RATE
+        + (untilNs - startNs) % 1000000000LL * SAMPLE_RATE / 1000000000LL;
     if (due - samplesDone > SAMPLE_RATE / 10) {
         samplesDone = due - SAMPLE_RATE / 10;
     }
@@ -400,8 +423,23 @@ static void render_due(void)
 
 void pc_spu_latch(void)
 {
-    render_due();
-    apply_keys();
+    pc_spu_render_until(now_ns());
+    pc_spu_apply_keys();
+}
+
+int64_t pc_spu_now_ns(void) { return now_ns(); }
+
+void pc_spu_set_irq(int enable, uint32_t addr)
+{
+    irqAddr = addr & SPU_RAM_MASK;
+    irqEnabled = enable;
+}
+
+int pc_spu_take_irq(void)
+{
+    int pending = irqPending;
+    irqPending = 0;
+    return pending;
 }
 
 int pc_spu_voice_level(int voice)
@@ -414,4 +452,5 @@ void pc_spu_mix_reset(void)
     memset(voices, 0, sizeof voices);
     endx = 0;
     running = 0;
+    irqEnabled = irqPending = 0;
 }

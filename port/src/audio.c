@@ -13,11 +13,28 @@
 #include <string.h>
 
 #define SAMPLE_RATE   44100
-#define MAX_QUEUED_MS 120 /* drop audio rather than let latency grow */
+/* Output latency target: the queue is pre-filled to TARGET with silence
+ * (and refilled after an underrun), and never grows past MAX: samples that
+ * do not fit are dropped, so latency cannot creep up. */
+#define TARGET_QUEUED_MS 50
+#define MAX_QUEUED_MS    150
+#define BYTES_PER_MS     (SAMPLE_RATE * 4 / 1000)
 
 static SDL_AudioStream* stream;
 static FILE* wav;
 static uint32_t wavFrames;
+static uint32_t wavFramesAtHeader; /* header last rewritten at this count */
+
+static void prefill_silence(int ms)
+{
+    static const int16_t zeros[2 * 441] = { 0 };
+    int frames = SAMPLE_RATE * ms / 1000;
+    while (frames > 0) {
+        int n = frames > 441 ? 441 : frames;
+        SDL_PutAudioStreamData(stream, zeros, n * 4);
+        frames -= n;
+    }
+}
 
 int pc_audio_open(void)
 {
@@ -35,6 +52,7 @@ int pc_audio_open(void)
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return 0;
     }
+    prefill_silence(TARGET_QUEUED_MS);
     SDL_ResumeAudioStreamDevice(stream);
     pc_log("audio: %s output", SDL_GetCurrentAudioDriver());
     return 1;
@@ -73,7 +91,12 @@ int pc_audio_dump_open(const char* path)
         return 0;
     }
     wav_header(h, 0);
-    fwrite(h, 1, sizeof h, wav);
+    if (fwrite(h, 1, sizeof h, wav) != sizeof h) {
+        pc_log("audio: cannot write %s", path);
+        fclose(wav);
+        wav = NULL;
+        return 0;
+    }
     return 1;
 }
 
@@ -83,14 +106,33 @@ void pc_audio_push(const int16_t* frames, int count)
         return;
     }
     if (stream != NULL) {
-        int queuedMs = SDL_GetAudioStreamQueued(stream) / 4 * 1000 / SAMPLE_RATE;
-        if (queuedMs < MAX_QUEUED_MS) {
-            SDL_PutAudioStreamData(stream, frames, count * 4);
+        int queued = SDL_GetAudioStreamQueued(stream);
+        int room;
+        if (queued == 0) {
+            prefill_silence(TARGET_QUEUED_MS); /* underrun: rebuild the cushion */
+            queued = TARGET_QUEUED_MS * BYTES_PER_MS;
+        }
+        room = (MAX_QUEUED_MS * BYTES_PER_MS - queued) / 4;
+        if (room > 0) {
+            SDL_PutAudioStreamData(stream, frames, (count < room ? count : room) * 4);
         }
     }
-    if (wav != NULL) {
+    /* 2 GiB cap (about 3 h): ftell/fseek use a 32-bit long in this build. */
+    if (wav != NULL && wavFrames < 0x1FFF0000u - (uint32_t)count) {
         /* Little-endian host (x86), so the samples are written as is. */
         wavFrames += (uint32_t)fwrite(frames, 4, (size_t)count, wav);
+        /* Keep the header valid about once a second, so the file is usable
+         * even if the game crashes or is killed. */
+        if (wavFrames - wavFramesAtHeader >= SAMPLE_RATE) {
+            uint8_t h[44];
+            long end = ftell(wav);
+            wav_header(h, wavFrames);
+            if (end >= 0 && fseek(wav, 0, SEEK_SET) == 0) {
+                fwrite(h, 1, sizeof h, wav);
+                fseek(wav, end, SEEK_SET);
+            }
+            wavFramesAtHeader = wavFrames;
+        }
     }
 }
 

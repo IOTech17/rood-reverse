@@ -1161,6 +1161,14 @@ void func_800AEF94(MATRIX* camera)
             func_800AEEC4(actor);
 
             for (j = 0; j < i; ++j) {
+#ifdef PLATFORM_PC
+                /* Game bug: empty actor slots (NULL) are not skipped here,
+                 * unlike in the loop above. On the PS1 the read lands in
+                 * low RAM and is harmless; on PC it would crash. */
+                if (D_800F4538[j] == NULL) {
+                    continue;
+                }
+#endif
                 if (D_800F4538[j]->unk6E6 == actor->unk6E6) {
                     goto loaded;
                 }

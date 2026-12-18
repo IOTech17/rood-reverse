@@ -13,7 +13,8 @@
  *
  * Image format: a single-track "MODE2/2352" .bin (raw 2352-byte sectors), as
  * produced by common dumping tools. Only Mode 2 Form 1 data reads are
- * implemented; XA audio and movie streaming are delivered as "complete, no
+ * implemented, as are real-time XA audio (DslModeRT: music and voices,
+ * played through xa.c) and movie streaming. Previously XA was delivered as "complete, no
  * data" for now (see the TODOs). Movie streaming (DsRead2) hands video
  * sectors to stream.c, which assembles frames into the game's ring buffer,
  * and audio sectors to xa.c, which the SPU mixer plays.
@@ -63,6 +64,13 @@ static struct {
     int    sectorsLeft;     /* -1 = until stopped */
     int    vblankParity;
     int    streaming;       /* DsRead2: sectors go to the movie stream */
+    u_char mode;            /* last DslSetmode / DsPacket mode byte */
+
+    /* Real-time XA audio (DsPacket with DslModeRT and DslReadS): the drive
+     * plays the audio sectors matching the filter, nothing is delivered. */
+    int     xaPlaying;
+    DslFILTER xaFilter;     /* DslSetfilter: file and channel to play */
+    int64_t xaClockNs;      /* host time up to which XA sectors were read */
     int64_t streamClockNs;  /* host time up to which stream sectors were read */
 
     /* Last sector fetched, copied out by DsGetSector. */
@@ -183,16 +191,26 @@ static int execute(u_char com, u_char* param)
     case DslStop:
         cd.reading = 0;
         cd.streaming = 0;
+        cd.xaPlaying = 0;
         break;
     case DslReadN:
     case DslReadS:
         cd.reading = 1;
         cd.streaming = 0; /* an ordinary read ends a movie stream */
+        cd.xaPlaying = 0; /* ... and XA playback */
+        break;
+    case DslSetmode:
+        if (param != NULL) {
+            cd.mode = param[0];
+        }
+        break;
+    case DslSetfilter:
+        if (param != NULL) {
+            memcpy(&cd.xaFilter, param, sizeof cd.xaFilter);
+        }
         break;
     case DslSeekL:
     case DslSeekP:
-    case DslSetmode:
-    case DslSetfilter:
     case DslNop:
     case DslStandby:
     case DslMute:
@@ -232,14 +250,20 @@ int DsCommand(u_char com, u_char* param, DslCB cbsync, int count)
     return complete_later(cbsync);
 }
 
+static void start_xa(void);
+
 int DsPacket(u_char mode, DslLOC* pos, u_char com, DslCB func, int count)
 {
-    (void)mode;
     (void)count;
+    cd.mode = mode;
     if (pos != NULL) {
         execute(DslSetloc, (u_char*)pos);
     }
-    execute(com, NULL);
+    if (com == DslReadS && (mode & DslModeRT)) {
+        start_xa(); /* real-time audio: played, not delivered */
+    } else {
+        execute(com, NULL);
+    }
     return complete_later(func);
 }
 
@@ -317,6 +341,7 @@ int DsRead2(DslLOC* pos, int mode)
 #define SUBMODE_VIDEO 0x02
 #define SUBMODE_AUDIO 0x04
 #define SUBMODE_DATA  0x08
+#define SUBMODE_EOF   0x80
 
 /* Delivers up to `budget` stream sectors. Returns how many were consumed;
  * stops early when the ring is full (the drive waits for the game). */
@@ -370,6 +395,65 @@ void pc_cd_stream_poll(void)
     }
 }
 
+/* ---- Real-time XA audio ---------------------------------------------- */
+
+/* Sectors per second: double speed if DslModeSpeed is set. */
+static int64_t xa_sector_ns(void)
+{
+    return 1000000000LL / ((cd.mode & DslModeSpeed) ? 150 : 75);
+}
+
+static void start_xa(void)
+{
+    cd.reading = 0;
+    cd.streaming = 0;
+    cd.xaPlaying = 1;
+    cd.xaClockNs = now_ns();
+    pc_xa_reset();
+}
+
+/* Reads the XA sectors due on the host clock (at most a short burst after a
+ * stall) and plays those matching the filter. At the end of the track (a
+ * matching sector with the end-of-file flag) or of the disc, playback stops
+ * and the game's ready callback gets DslComplete, which its state machine
+ * treats as "track finished". */
+static void pump_xa(u_char* result)
+{
+    u_char raw[RAW_SECTOR_BYTES];
+    int64_t now = now_ns(), step = xa_sector_ns();
+    int ended = 0;
+
+    if (now - cd.xaClockNs > 16 * step) {
+        cd.xaClockNs = now - 16 * step;
+    }
+    while (cd.xaPlaying && now - cd.xaClockNs >= step) {
+        u_char submode;
+        cd.xaClockNs += step;
+        if (!read_raw(cd.lba, raw)) {
+            ended = 1; /* past the end of the image */
+            break;
+        }
+        ++cd.lba;
+        submode = raw[16 + 2];
+        if ((submode & SUBMODE_AUDIO)
+            && (!(cd.mode & DslModeSF)
+                || (raw[16] == cd.xaFilter.file && raw[16 + 1] == cd.xaFilter.chan))) {
+            pc_xa_sector(raw);
+            if (submode & SUBMODE_EOF) {
+                ended = 1;
+                break;
+            }
+        }
+    }
+    if (ended) {
+        DslCB cb = cd.readyCallbackLegacy;
+        cd.xaPlaying = 0;
+        if (cb != NULL) {
+            cb(DslComplete, result);
+        }
+    }
+}
+
 /* ---- Event delivery ---------------------------------------------------- */
 
 void pc_cd_pump(void)
@@ -388,13 +472,9 @@ void pc_cd_pump(void)
         }
     }
 
-    /* 2. XA / real-time streams (DsReadyCallback without the ready system).
-     *    TODO(audio): decode XA ADPCM; for now report the stream as ended so
-     *    the game's state machine returns to idle instead of waiting forever. */
-    if (cd.reading && !cd.readySystemOn && cd.readyCallbackLegacy != NULL) {
-        DslCB cb = cd.readyCallbackLegacy;
-        cd.reading = 0;
-        cb(DslComplete, result);
+    /* 2. Real-time XA audio (music, voices). */
+    if (cd.xaPlaying) {
+        pump_xa(result);
     }
 
     /* 3. Data sectors (ready system or movie stream), at the original drive

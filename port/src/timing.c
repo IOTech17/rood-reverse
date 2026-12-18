@@ -69,13 +69,17 @@ void pc_timing_poll(void)
      * masked inside handlers, so nothing else may run nested here. */
     if (inPoll) {
         pc_spu_poll();
+        pc_spu_apply_keys(); /* a stream callback may have keyed a voice */
         return;
     }
     inPoll = 1;
 
-    /* Interrupts not tied to the vblank: DMA completion and root counters. */
+    /* Interrupts not tied to the vblank: DMA completion and root counters.
+     * Audio is rendered up to now first, with the registers as they were,
+     * then callbacks run and their key-on/off writes are applied. */
+    pc_spu_render_until(pc_spu_now_ns());
     pc_spu_poll();
-    pc_spu_latch();
+    pc_spu_apply_keys();
     pc_events_poll();
     pc_gpu_poll_callbacks();
 
