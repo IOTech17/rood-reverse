@@ -11,6 +11,7 @@ if(VS_PORT_M32)
 endif()
 
 # Flags for the decompiled game sources (kept close to the original build).
+add_compile_options(-fno-pic -fno-stack-protector)
 set(GAME_FLAGS -std=gnu89 -w -fno-builtin -fno-strict-aliasing -fwrapv -fcommon
     -include ${CMAKE_CURRENT_SOURCE_DIR}/include/port_compat.h --embed-dir=${ROOT})
 set(GAME_DEFS PLATFORM_PC NON_MATCHING OBJDIFF _LANGUAGE_C)
@@ -35,3 +36,24 @@ foreach(u IN LISTS UNITS)
     target_include_directories(${u} SYSTEM AFTER PRIVATE ${ROOT}/include/psx)
 endforeach()
 set(VS_UNITS ${UNITS} CACHE INTERNAL "")
+
+# Platform layer and the executable.
+file(GLOB PORT_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+set(UNIT_OBJS "")
+foreach(u IN LISTS UNITS)
+    list(APPEND UNIT_OBJS $<TARGET_OBJECTS:${u}>)
+endforeach()
+add_executable(vagrantstory ${PORT_SRC} ${UNIT_OBJS})
+target_include_directories(vagrantstory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys)
+target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall)
+# Executable placed inside the PS1 24-bit address window (see pc_platform.h).
+target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
+    -Wl,--defsym=vs_scratch=0x1F800000
+    -Wl,--defsym=D_80030FE4=0x80030FE4 -Wl,--defsym=D_80069C0C=0x80069C0C
+    -Wl,--defsym=toVsStringPercentAlias=0x80106D5C)
+
+# Solus ships no 32-bit crt files without glibc-32bit-devel: allow a local copy.
+set(VS_GLIBC32_DIR "" CACHE PATH "Directory with 32-bit crt1.o/crti.o/libc.so script")
+if(VS_GLIBC32_DIR)
+    target_link_options(vagrantstory PRIVATE -B${VS_GLIBC32_DIR} -L${VS_GLIBC32_DIR})
+endif()
