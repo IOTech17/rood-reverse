@@ -2191,8 +2191,20 @@ static void drawScreen(void)
 {
     int temp_lo_5;
     int xOffset = (128 - screenAnimationStep);
+#ifdef PLATFORM_PC
+    /* Game bug: the preview model can be absent (seen when the menu is
+     * opened and changed quickly) and the camera fields are read through
+     * NULL. On the PS1 that reads low RAM at physical address 0; read the
+     * same memory (KSEG0 mirror, where the port maps RAM) instead of
+     * crashing. */
+    D_800F4538_t* model =
+        D_800F4538[1] != NULL ? D_800F4538[1] : (D_800F4538_t*)0x80000000;
+    int z = model->menuCameraDistance;
+    int x = model->menuCameraHeightOffset;
+#else
     int z = D_800F4538[1]->menuCameraDistance;
     int x = D_800F4538[1]->menuCameraHeightOffset;
+#endif
     vs_Camera* camera = &vs_scratch.camera;
 
     camera->lookAt.vx = ((-rsin(screenXPos) * xOffset) >> 8) * z;

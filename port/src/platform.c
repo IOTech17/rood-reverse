@@ -1,5 +1,6 @@
 /* PC entry point: PS1 memory map, overlay jumps and logging. */
 #define _GNU_SOURCE
+#include "pc_clock.h"
 #include "pc_assets.h"
 #include "pc_audio.h"
 #include "pc_cd.h"
@@ -198,11 +199,16 @@ static void usage(const char* argv0)
         "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
+        "  --deterministic    with --headless: virtual time, so a run depends only\n"
+        "                     on its input (reproducible tests), at full CPU speed\n"
         "  --dump-audio FILE  also write the game's audio to a WAV file\n"
         "  --press LIST       scripted input for tests: FRAME:BUTTON[+BUTTON][,...]\n"
         "                     e.g. 1800:start,1900:cross (held for 4 frames);\n"
         "                     FRAME:BUTTON/HOLD holds for HOLD frames (1-3600)\n"
         "  --press-file FILE  same list read from FILE (commas or one per line)\n"
+        "  --bot-state PATH   with --bot-input: lockstep link to a test bot; each\n"
+        "  --bot-input PATH   frame, state is written to the first and buttons\n"
+        "                     read from the second (usually FIFOs)\n"
         "  --dump-frames DIR  write displayed frames as PPM images into DIR\n"
         "  --dump-every N     only dump every N-th frame (default 1)\n"
         "  --max-frames N     exit after N displayed frames (for tests)\n"
@@ -365,10 +371,57 @@ static long parse_count(const char* s)
 }
 
 /* Runs after every VSync wait: one displayed frame. */
+/* --bot-state / --bot-input: lockstep link to a test bot (port/tools/
+ * bot.py). After every shown frame the game writes one line of JSON game
+ * state (port/game/bot_state.c) and waits for one line back: the buttons to
+ * hold (PC_BTN_* bits, decimal). EOF or a malformed line detaches the bot. */
+int pc_bot_state(char* buf, int cap, long frame); /* port/game/bot_state.c */
+void pc_overlay_data_init(void); /* overlay_data.c */
+static FILE* botState;
+static FILE* botInput;
+
+static void bot_detach(const char* why)
+{
+    pc_log("bot: %s, detaching", why);
+    if (botState != NULL) {
+        fclose(botState);
+    }
+    if (botInput != NULL) {
+        fclose(botInput);
+    }
+    botState = botInput = NULL;
+    pc_pad_set_script_buttons(0);
+}
+
+static void bot_exchange(long frame)
+{
+    char line[4096];
+    char* end;
+    long buttons;
+    pc_bot_state(line, (int)sizeof line, frame);
+    if (fprintf(botState, "%s\n", line) < 0 || fflush(botState) != 0) {
+        bot_detach("state pipe closed");
+        return;
+    }
+    if (fgets(line, sizeof line, botInput) == NULL) {
+        bot_detach("input pipe closed");
+        return;
+    }
+    buttons = strtol(line, &end, 10);
+    if (end == line || (*end != '\n' && *end != '\0') || buttons < 0 || buttons > 0xFFFF) {
+        bot_detach("malformed input line");
+        return;
+    }
+    pc_pad_set_script_buttons((uint16_t)buttons);
+}
+
 static void present_frame(void)
 {
     if (pressCount > 0) {
         apply_presses(framesShown);
+    }
+    if (botState != NULL) {
+        bot_exchange(framesShown); /* the bot's buttons win over --press */
     }
     pc_window_present();
     pc_frame_dump_frame();
@@ -388,6 +441,9 @@ int main(int argc, char** argv)
     const char* dumpDir = NULL;
     long dumpEvery = 1;
     int headless = 0;
+    int deterministic = 0; /* --deterministic */
+    const char* botStatePath = NULL;
+    const char* botInputPath = NULL;
     const char* audioDumpPath = NULL;
     int i;
 
@@ -401,12 +457,18 @@ int main(int argc, char** argv)
                 usage(argv[0]);
                 return 2;
             }
+        } else if (strcmp(argv[i], "--bot-state") == 0 && i + 1 < argc) {
+            botStatePath = argv[++i];
+        } else if (strcmp(argv[i], "--bot-input") == 0 && i + 1 < argc) {
+            botInputPath = argv[++i];
         } else if (strcmp(argv[i], "--press-file") == 0 && i + 1 < argc) {
             if (!load_press_file(argv[++i])) {
                 return 2;
             }
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = 1;
+        } else if (strcmp(argv[i], "--deterministic") == 0) {
+            deterministic = 1;
         } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
             dumpDir = argv[++i];
         } else if (strcmp(argv[i], "--dump-vram") == 0 && i + 1 < argc) {
@@ -437,8 +499,30 @@ int main(int argc, char** argv)
         pc_cd_close();
         return 1;
     }
+    pc_overlay_data_init(); /* before any game code changes overlay data */
     if (dumpDir != NULL && !pc_frame_dump_init(dumpDir, (int)dumpEvery)) {
         return 2;
+    }
+    if ((botStatePath == NULL) != (botInputPath == NULL)) {
+        pc_log("--bot-state and --bot-input go together");
+        return 2;
+    }
+    if (botStatePath != NULL) {
+        /* Open order matters with FIFOs: the bot opens state for reading
+         * first, then input for writing (port/tools/bot.py). */
+        botState = fopen(botStatePath, "w");
+        botInput = botState != NULL ? fopen(botInputPath, "r") : NULL;
+        if (botState == NULL || botInput == NULL) {
+            pc_log("bot: cannot open %s / %s", botStatePath, botInputPath);
+            return 2;
+        }
+    }
+    if (deterministic) {
+        if (!headless) {
+            pc_log("--deterministic needs --headless (sound and window run on real time)");
+            return 2;
+        }
+        pc_clock_set_virtual();
     }
     if (!headless && !pc_window_open()) {
         pc_log("no window available: running headless");

@@ -1811,7 +1811,16 @@ void func_800A48CC(int index, int direction, int distance)
 
 static inline SVECTOR* func_800A4A24(int arg0)
 {
+#ifdef PLATFORM_PC
+    /* On the PS1 this is inlined, so sp10 lives in the caller's frame and
+     * the returned pointer stays valid. In C the array dies on return and
+     * GCC may turn the returned address into NULL (crash in func_800A30A0
+     * when the menu loads Ashley's model). Static storage keeps the PS1
+     * behaviour: the result is valid until the next call. */
+    static SVECTOR sp10[4];
+#else
     SVECTOR sp10[4];
+#endif
     SVECTOR* result;
     int temp_v0;
     int i;
@@ -1826,7 +1835,16 @@ static inline SVECTOR* func_800A4A24(int arg0)
             return result;
         }
     }
+#ifdef PLATFORM_PC
+    /* Game bug: no anchor matches (seen with tile type 72 when the menu
+     * loads Ashley's model) and every caller reads through the result
+     * without a check. On the PS1, NULL is physical address 0, readable
+     * RAM; return the same memory (KSEG0 mirror, where the port maps RAM)
+     * so the game reads what it read on the console instead of crashing. */
+    return (SVECTOR*)0x80000000;
+#else
     return NULL;
+#endif
 }
 
 static void func_800A4A88(D_800F4538_t* actor, int mode)

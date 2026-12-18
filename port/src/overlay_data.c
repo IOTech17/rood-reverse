@@ -1,0 +1,78 @@
+/* Overlay data reset (see the "Overlay data reset" note in CMakeLists.txt).
+ *
+ * The PS1 reads each .PRG overlay from the disc whenever the game loads it,
+ * so the overlay's static variables start again from their initial values.
+ * The port links every overlay into the executable, so without help those
+ * variables would keep whatever the previous visit left. Example: closing
+ * the in-game menu waits for MAINMENU.PRG's quitDelay() counter to reach 5;
+ * it only returns to 0 because the menu overlay is reloaded, so on the PC
+ * the second menu close waited forever (found by the QA monkey run).
+ *
+ * At startup each overlay's data section (gathered by overlays.ld) is
+ * copied; when the game's CD queue finishes reading an overlay file
+ * (main.c processCdQueue), the copy is put back. */
+#include "pc_iso9660.h"
+#include "pc_platform.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    const char* discPath; /* file on the disc, e.g. "MENU/MAINMENU.PRG" */
+    char* start;          /* the overlay's data in the executable */
+    char* end;
+    void* snapshot;       /* initial contents, taken at startup */
+    uint32_t lba;         /* first sector of the file; 0 = not on the disc */
+} PcOverlay;
+
+/* Linker-script symbols (overlays.ld) for each overlay's data. */
+#define PC_OVERLAY(unit, path) extern char __vsovl_##unit##_start[], __vsovl_##unit##_end[];
+#include "pc_overlay_table.h"
+#undef PC_OVERLAY
+
+static PcOverlay overlays[] = {
+#define PC_OVERLAY(unit, path) { path, __vsovl_##unit##_start, __vsovl_##unit##_end, NULL, 0 },
+#include "pc_overlay_table.h"
+#undef PC_OVERLAY
+};
+
+#define OVERLAY_COUNT (sizeof overlays / sizeof overlays[0])
+
+/* Called once the disc image is open and before any game code runs. */
+void pc_overlay_data_init(void)
+{
+    size_t i;
+    for (i = 0; i < OVERLAY_COUNT; ++i) {
+        PcOverlay* o = &overlays[i];
+        size_t size = (size_t)(o->end - o->start);
+        uint32_t fileSize;
+        if (!pc_iso_find(o->discPath, &o->lba, &fileSize)) {
+            pc_log("overlay %s not found on the disc: its data is never reset", o->discPath);
+            o->lba = 0;
+            continue;
+        }
+        if (size == 0) {
+            continue;
+        }
+        o->snapshot = malloc(size);
+        if (o->snapshot == NULL) {
+            pc_log("out of memory saving overlay data");
+            exit(1);
+        }
+        memcpy(o->snapshot, o->start, size);
+    }
+}
+
+/* The game finished reading `lba` from the disc: reset that overlay's
+ * data if it is an overlay file. */
+void pc_overlay_loaded(unsigned int lba)
+{
+    size_t i;
+    for (i = 0; i < OVERLAY_COUNT; ++i) {
+        PcOverlay* o = &overlays[i];
+        if (o->lba != 0 && o->lba == lba && o->snapshot != NULL) {
+            memcpy(o->start, o->snapshot, (size_t)(o->end - o->start));
+        }
+    }
+}

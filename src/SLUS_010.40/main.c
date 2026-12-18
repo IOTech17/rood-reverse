@@ -2424,6 +2424,10 @@ void vs_main_cdEnqueuePriority(vs_CdQueueSlot* slot, void* vram)
 
 static UNUSED void nop4(void) { }
 
+#ifdef PLATFORM_PC
+void pc_overlay_loaded(unsigned int lba);
+#endif
+
 static void processCdQueue(void)
 {
     ++disk.framesSinceLastRead;
@@ -2454,6 +2458,12 @@ static void processCdQueue(void)
                 } else if (slot->state == CdQueueStateReading) {
                     slot->state = CdQueueStateLoaded;
                     --cdQueueCount.processing;
+#ifdef PLATFORM_PC
+                    /* Overlays are linked in on the PC: a load from the disc
+                     * resets their static data as on the PS1
+                     * (port/src/overlay_data.c). */
+                    pc_overlay_loaded(slot->cdFile.lba);
+#endif
                 }
             }
         }
