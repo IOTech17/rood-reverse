@@ -100,6 +100,8 @@ int pc_audio_dump_open(const char* path)
     return 1;
 }
 
+unsigned long pc_audio_dump_frames(void) { return wavFrames; }
+
 void pc_audio_push(const int16_t* frames, int count)
 {
     if (count <= 0) {

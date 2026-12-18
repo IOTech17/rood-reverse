@@ -16,8 +16,14 @@ and --dump-audio, watches it while it runs, then analyses what it produced:
                 time elapsed: the mixer drops time after a stall)
   - audio       clipping, clicks, drop-outs inside sound, DC offset
 
-Frames and audio are matched by wall-clock time (frame file times against
-the audio sample clock), so audio findings point at the nearest screenshot.
+Runs are deterministic by default (the game's --deterministic virtual
+clock): the same scenario and seed always play out the same way, faster
+than real time, so any finding can be replayed exactly. --realtime runs on
+the host clock instead (needed to measure speed).
+
+Audio findings point at the screenshot shown at that moment: the game's
+frame dumper writes frames/index.txt with the audio position of each
+dumped frame.
 
 The output directory holds report.md, report.json, the game log, the input
 script, and PNG screenshots around each finding. It contains images and
@@ -128,7 +134,7 @@ def newest_frame(frame_dir):
     return best
 
 
-def run_game(exe, out, frames, presses, every, hang_seconds, extra_args):
+def run_game(exe, out, frames, presses, every, hang_seconds, extra_args, realtime):
     """Runs one session; returns a dict describing how it ended."""
     frame_dir = os.path.join(out, "frames")
     os.makedirs(frame_dir, exist_ok=True)
@@ -137,6 +143,8 @@ def run_game(exe, out, frames, presses, every, hang_seconds, extra_args):
         f.write("".join("%d:%s/%d\n" % p for p in presses))
     cmd = [exe, "--headless", "--max-frames", str(frames), "--dump-frames", frame_dir,
            "--dump-every", str(every), "--dump-audio", os.path.join(out, "audio.wav")]
+    if not realtime:
+        cmd.append("--deterministic")
     if presses:
         cmd += ["--press-file", press_path]
     cmd += extra_args
@@ -173,22 +181,33 @@ def run_game(exe, out, frames, presses, every, hang_seconds, extra_args):
 # ---- Analysis -----------------------------------------------------------------
 
 def load_frames(frame_dir):
-    """[(frame number, wall time, mean level, picture hash, path)] in order."""
+    """[(frame number, audio frame position, mean level, picture hash, path)]
+    in order. The audio position comes from frames/index.txt."""
+    audio_pos = {}
+    try:
+        with open(os.path.join(frame_dir, "index.txt")) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2:
+                    audio_pos[int(parts[0])] = int(parts[1])
+    except FileNotFoundError:
+        pass
     result = []
     for name in sorted(os.listdir(frame_dir)):
         if not (name.startswith("frame_") and name.endswith(".ppm")):
             continue
         path = os.path.join(frame_dir, name)
         img = np.asarray(Image.open(path).convert("RGB"))
-        result.append((int(name[6:-4]), os.stat(path).st_mtime_ns / 1e9,
+        number = int(name[6:-4])
+        result.append((number, audio_pos.get(number, -1),
                        float(img.mean()), hash(img.tobytes()), path))
     return result
 
 
-def nearest_frame(frames, wall_time):
-    if not frames:
-        return None
-    return min(frames, key=lambda f: abs(f[1] - wall_time))
+def nearest_frame(frames, audio_frame):
+    """The last dumped frame shown before this audio position."""
+    shown = [f for f in frames if 0 <= f[1] <= audio_frame]
+    return shown[-1] if shown else (frames[0] if frames else None)
 
 
 def analyse_log(log_path, findings):
@@ -222,10 +241,12 @@ def analyse_frames(frames, every, findings):
             if fr is not None and predicate(fr, run):
                 run.append(fr)
                 continue
-            if len(run) >= 2 and run[-1][1] - run[0][1] >= limit:
+            # Duration from the audio position of the frames (44.1 kHz).
+            seconds = (run[-1][1] - run[0][1]) / 44100.0 if len(run) >= 2 else 0.0
+            if seconds >= limit:
                 findings.append({"kind": kind, "severity": "warning",
                                  "detail": "%s for %.0f s (frames %d-%d)" % (
-                                     what, run[-1][1] - run[0][1], run[0][0], run[-1][0]),
+                                     what, seconds, run[0][0], run[-1][0]),
                                  "frame": run[0][0], "shot": run[len(run) // 2][4]})
             run = [fr] if fr is not None and predicate(fr, []) else []
     report_runs(lambda fr, run: not run or fr[3] == run[0][3], "frozen", FROZEN_SECONDS,
@@ -248,7 +269,7 @@ def analyse_audio(wav_path, start_time, frames, findings, stats):
 
     def where(sample):
         t = sample / sr
-        fr = nearest_frame(frames, start_time + t)
+        fr = nearest_frame(frames, sample)
         return t, fr
 
     clipped = int((np.abs(a) >= 32767).sum())
@@ -356,7 +377,8 @@ def run_scenario(name, args):
     presses = script(frames, random.Random(args.seed))
     print("[qa] %s: %d frames, %d inputs -> %s" % (name, frames, len(presses), out), flush=True)
 
-    run = run_game(args.exe, out, frames, presses, args.every, args.hang_seconds, args.game_args)
+    run = run_game(args.exe, out, frames, presses, args.every, args.hang_seconds, args.game_args,
+                   args.realtime)
     findings, stats = [], {}
     backtrace = analyse_log(os.path.join(out, "game.log"), findings)
     frame_list = load_frames(os.path.join(out, "frames"))
@@ -382,7 +404,8 @@ def run_scenario(name, args):
     # real time, skipping time it fell more than 100 ms behind. So audio
     # produced vs. wall time shows stalls. (Shown frames are no measure:
     # the game often presents a frame every 2nd or 3rd vblank.)
-    if run["wall_seconds"] > 30 and stats.get("audio_seconds", 0) / run["wall_seconds"] < SLOW_RATIO:
+    if args.realtime and run["wall_seconds"] > 30 \
+            and stats.get("audio_seconds", 0) / run["wall_seconds"] < SLOW_RATIO:
         findings.append({"kind": "slow", "severity": "warning",
                          "detail": "only %.0f s of audio in %.0f s: the game stalled or ran slow" % (
                              stats.get("audio_seconds", 0), run["wall_seconds"])})
@@ -409,6 +432,8 @@ def main():
     p.add_argument("--exe", default=os.path.join(ROOT, "build-pc", "vagrantstory"))
     p.add_argument("--out", default=os.path.join(ROOT, "build-pc", "qa"))
     p.add_argument("--keep-frames", action="store_true", help="keep all dumped frames")
+    p.add_argument("--realtime", action="store_true",
+                   help="run on the host clock (not reproducible; needed for speed checks)")
     p.add_argument("game_args", nargs="*", help="extra arguments for the game (after --)")
     args = p.parse_args()
     if not os.access(args.exe, os.X_OK):

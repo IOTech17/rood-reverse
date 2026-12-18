@@ -10,6 +10,7 @@
  * CD interrupts) runs here, once per elapsed blank, on the game thread.
  */
 #define _POSIX_C_SOURCE 200809L
+#include "pc_clock.h"
 #include "pc_cd.h"
 #include "pc_events.h"
 #include "pc_gpu.h"
@@ -31,21 +32,10 @@ static int64_t lastWaitNs;    /* host time of the previous VSync wait */
 static void (*vsyncCallback)(void);
 static void (*presentHook)(void);
 
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-}
+/* Real or virtual time (pc_clock.h). */
+static int64_t now_ns(void) { return pc_clock_ns(); }
 
-static void sleep_until(int64_t targetNs)
-{
-    struct timespec ts;
-    ts.tv_sec = (time_t)(targetNs / 1000000000LL);
-    ts.tv_nsec = (long)(targetNs % 1000000000LL);
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
-    }
-}
+static void sleep_until(int64_t targetNs) { pc_clock_sleep_until(targetNs); }
 
 void pc_timing_init(void)
 {
@@ -73,6 +63,7 @@ void pc_timing_poll(void)
         return;
     }
     inPoll = 1;
+    pc_clock_poll_step(); /* deterministic runs: busy-wait loops see time pass */
 
     /* Interrupts not tied to the vblank: DMA completion and root counters.
      * Audio is rendered up to now first, with the registers as they were,

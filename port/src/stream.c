@@ -13,6 +13,7 @@
  *
  * TODO(audio): XA audio sectors of the movie are skipped for now.
  */
+#include "pc_clock.h"
 #include "pc_cd.h"
 #include "pc_platform.h"
 #include "pc_stream.h"
@@ -205,8 +206,7 @@ u_long StGetNext(u_long** addr, u_long** header)
      * the image, read error, pause) the game's retry loop must run out fast
      * instead of sleeping 2000 x 2000 times. */
     if (pc_cd_is_streaming()) {
-        struct timespec pause = { 0, 20000 };
-        nanosleep(&pause, NULL);
+        pc_clock_sleep_ns(20000);
     }
     return 1;
 }

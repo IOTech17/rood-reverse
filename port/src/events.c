@@ -17,6 +17,7 @@
  * it must not be called re-entrantly: a guard prevents that.
  */
 #define _POSIX_C_SOURCE 200809L
+#include "pc_clock.h"
 #include "pc_events.h"
 #include "pc_platform.h"
 #include "pc_spu.h"
@@ -50,12 +51,8 @@ static struct {
 
 static int inHandler;
 
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-}
+/* Real or virtual time (pc_clock.h). */
+static int64_t now_ns(void) { return pc_clock_ns(); }
 
 /* Counter 2 counts at system clock / 8 (the only one the game uses). */
 static int64_t counter_ticks(int i)

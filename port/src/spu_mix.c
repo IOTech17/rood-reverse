@@ -29,6 +29,7 @@
  * on a voice address), and the hardware's 39-tap reverb resampling filter
  * (the reverb runs at 22.05 kHz with plain averaging/interpolation here).
  */
+#include "pc_clock.h"
 #include "pc_audio.h"
 #include "pc_platform.h"
 #include "pc_spu.h"
@@ -631,12 +632,8 @@ static void render(int16_t* out, int frames)
     REG(R_ENDX_HI) = (uint16_t)(endx >> 16);
 }
 
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-}
+/* Real or virtual time (pc_clock.h). */
+static int64_t now_ns(void) { return pc_clock_ns(); }
 
 /* Renders every sample due up to host time `untilNs` (capped at 100 ms
  * after a stall so the output does not lag behind forever). */

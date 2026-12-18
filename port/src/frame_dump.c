@@ -1,5 +1,6 @@
 /* Optional frame dump for testing without a window: writes the displayed
  * image every N frames as binary PPM (convert with any image tool). */
+#include "pc_audio.h"
 #include "pc_frame_dump.h"
 #include "pc_gpu.h"
 #include "pc_platform.h"
@@ -12,6 +13,7 @@
 static char dumpDir[512];
 static int dumpEvery = 1;
 static long frameIndex;
+static FILE* indexFile; /* <dir>/index.txt, opened with the first image */
 /* RGB buffer large enough for the whole VRAM; heap-allocated only when a
  * dump is requested (large static buffers must be avoided, see platform.c). */
 #define RGB_BYTES (PC_VRAM_W * PC_VRAM_H * 3)
@@ -61,6 +63,17 @@ void pc_frame_dump_frame(void)
         pc_log("frame dump: short write to %s", path);
     }
     fclose(f);
+
+    /* index.txt: "<frame> <audio frames dumped so far>" per image, so a
+     * position in the audio dump can be matched to the picture shown. */
+    if (indexFile == NULL) {
+        snprintf(path, sizeof path, "%s/index.txt", dumpDir);
+        indexFile = fopen(path, "w");
+    }
+    if (indexFile != NULL) {
+        fprintf(indexFile, "%ld %lu\n", frameIndex - 1, pc_audio_dump_frames());
+        fflush(indexFile);
+    }
 }
 
 /* Writes the whole 1024x512 VRAM as a 15-bit colour image (debugging aid:

@@ -13,3 +13,7 @@ void pc_audio_push(const int16_t* frames, int count);
 
 /* Flushes the WAV file and closes the device. */
 void pc_audio_close(void);
+
+/* Stereo frames written to the --dump-audio file so far (0 without one):
+ * lets test tools match a dumped video frame to its place in the audio. */
+unsigned long pc_audio_dump_frames(void);

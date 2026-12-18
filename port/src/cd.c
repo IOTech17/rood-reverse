@@ -19,6 +19,7 @@
  * sectors to stream.c, which assembles frames into the game's ring buffer,
  * and audio sectors to xa.c, which the SPU mixer plays.
  */
+#include "pc_clock.h"
 #include "pc_cd.h"
 #include "pc_platform.h"
 #include "pc_stream.h"
@@ -331,12 +332,8 @@ int CdMix(CdlATV* vol)
 /* Read-ahead the drive may accumulate while the game is busy. */
 #define STREAM_MAX_BURST 16
 
-static int64_t now_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-}
+/* Real or virtual time (pc_clock.h). */
+static int64_t now_ns(void) { return pc_clock_ns(); }
 
 /* Starts streaming from `pos` (movies). Sectors are delivered to stream.c. */
 int DsRead2(DslLOC* pos, int mode)
