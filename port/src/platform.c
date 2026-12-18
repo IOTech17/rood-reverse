@@ -1,9 +1,11 @@
 /* PC entry point: PS1 memory map, overlay jumps and logging. */
 #define _GNU_SOURCE
 #include "pc_assets.h"
+#include "pc_audio.h"
 #include "pc_cd.h"
 #include "pc_frame_dump.h"
 #include "pc_gpu.h"
+#include "pc_pad.h"
 #include "pc_platform.h"
 #include "pc_timing.h"
 #include "pc_window.h"
@@ -191,7 +193,10 @@ static void usage(const char* argv0)
         "          [--max-frames N] [--dump-vram FILE]\n"
         "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
-        "  --headless         no window (for tests; use with --dump-frames)\n"
+        "  --headless         no window or sound (for tests; use with --dump-*)\n"
+        "  --dump-audio FILE  also write the game's audio to a WAV file\n"
+        "  --press LIST       scripted input for tests: FRAME:BUTTON[+BUTTON][,...]\n"
+        "                     e.g. 1800:start,1900:cross (held for 4 frames)\n"
         "  --dump-frames DIR  write displayed frames as PPM images into DIR\n"
         "  --dump-every N     only dump every N-th frame (default 1)\n"
         "  --max-frames N     exit after N displayed frames (for tests)\n"
@@ -200,6 +205,80 @@ static void usage(const char* argv0)
 }
 
 static long maxFrames;   /* 0 = run until the game exits */
+
+/* --press: scripted button presses for automated tests. Each press holds
+ * its buttons for PRESS_FRAMES displayed frames. */
+#define MAX_PRESSES  64
+#define PRESS_FRAMES 4
+static struct {
+    long frame;
+    uint16_t buttons;
+} presses[MAX_PRESSES];
+static int pressCount;
+
+static const struct {
+    const char* name;
+    uint16_t bit;
+} buttonNames[] = {
+    { "up", PC_BTN_UP }, { "down", PC_BTN_DOWN }, { "left", PC_BTN_LEFT },
+    { "right", PC_BTN_RIGHT }, { "cross", PC_BTN_CROSS }, { "circle", PC_BTN_CIRCLE },
+    { "square", PC_BTN_SQUARE }, { "triangle", PC_BTN_TRIANGLE }, { "l1", PC_BTN_L1 },
+    { "r1", PC_BTN_R1 }, { "l2", PC_BTN_L2 }, { "r2", PC_BTN_R2 },
+    { "start", PC_BTN_START }, { "select", PC_BTN_SELECT },
+};
+
+/* Parses "FRAME:BUTTON[+BUTTON...][,FRAME:BUTTON...]", e.g. "1800:start". */
+static int parse_presses(const char* spec)
+{
+    const char* p = spec;
+    while (*p != '\0') {
+        char* end;
+        long frame = strtol(p, &end, 10);
+        uint16_t buttons = 0;
+        if (end == p || *end != ':' || frame < 0 || pressCount >= MAX_PRESSES) {
+            return 0;
+        }
+        p = end + 1;
+        for (;;) {
+            size_t len = strcspn(p, "+,");
+            size_t i;
+            int found = 0;
+            for (i = 0; i < sizeof buttonNames / sizeof buttonNames[0]; ++i) {
+                if (strlen(buttonNames[i].name) == len && strncmp(p, buttonNames[i].name, len) == 0) {
+                    buttons |= buttonNames[i].bit;
+                    found = 1;
+                }
+            }
+            if (!found) {
+                return 0;
+            }
+            p += len;
+            if (*p != '+') {
+                break;
+            }
+            ++p;
+        }
+        presses[pressCount].frame = frame;
+        presses[pressCount].buttons = buttons;
+        ++pressCount;
+        if (*p == ',') {
+            ++p;
+        }
+    }
+    return 1;
+}
+
+static void apply_presses(long frame)
+{
+    uint16_t held = 0;
+    int i;
+    for (i = 0; i < pressCount; ++i) {
+        if (frame >= presses[i].frame && frame < presses[i].frame + PRESS_FRAMES) {
+            held |= presses[i].buttons;
+        }
+    }
+    pc_pad_set_script_buttons(held);
+}
 static const char* vramDumpPath; /* --dump-vram: written when exiting */
 static long framesShown;
 
@@ -214,6 +293,9 @@ static long parse_count(const char* s)
 /* Runs after every VSync wait: one displayed frame. */
 static void present_frame(void)
 {
+    if (pressCount > 0) {
+        apply_presses(framesShown);
+    }
     pc_window_present();
     pc_frame_dump_frame();
     if (maxFrames > 0 && ++framesShown >= maxFrames) {
@@ -231,11 +313,19 @@ int main(int argc, char** argv)
     const char* dumpDir = NULL;
     long dumpEvery = 1;
     int headless = 0;
+    const char* audioDumpPath = NULL;
     int i;
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
             disc = argv[++i];
+        } else if (strcmp(argv[i], "--dump-audio") == 0 && i + 1 < argc) {
+            audioDumpPath = argv[++i];
+        } else if (strcmp(argv[i], "--press") == 0 && i + 1 < argc) {
+            if (!parse_presses(argv[++i])) {
+                usage(argv[0]);
+                return 2;
+            }
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = 1;
         } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
@@ -273,7 +363,15 @@ int main(int argc, char** argv)
     }
     if (!headless && !pc_window_open()) {
         pc_log("no window available: running headless");
+        headless = 1;
     }
+    if (!headless) {
+        pc_audio_open(); /* silent if no sound card */
+    }
+    if (audioDumpPath != NULL && !pc_audio_dump_open(audioDumpPath)) {
+        return 2;
+    }
+    atexit(pc_audio_close); /* finishes the WAV file on every exit path */
     pc_gpu_reset();
     pc_timing_set_present_hook(present_frame);
     pc_timing_init();

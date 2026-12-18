@@ -6,13 +6,11 @@
 int CdMix() { PC_STUB("CdMix"); return 0; }
 int ResetCallback() { PC_STUB("ResetCallback"); return 0; }
 int SpuGetReverbModeType() { PC_STUB("SpuGetReverbModeType"); return 0; }
-int SpuGetVoiceEnvelope() { PC_STUB("SpuGetVoiceEnvelope"); return 0; }
 int SpuInitMalloc() { PC_STUB("SpuInitMalloc"); return 0; }
 int SpuSetCommonMasterVolume() { PC_STUB("SpuSetCommonMasterVolume"); return 0; }
 int SpuSetIRQ() { PC_STUB("SpuSetIRQ"); return 0; }
 int SpuSetIRQAddr() { PC_STUB("SpuSetIRQAddr"); return 0; }
 int SpuSetIRQCallback() { PC_STUB("SpuSetIRQCallback"); return 0; }
-int SpuSetNoiseClock() { PC_STUB("SpuSetNoiseClock"); return 0; }
 int SpuSetReverb() { PC_STUB("SpuSetReverb"); return 0; }
 int SpuSetReverbModeDepth() { PC_STUB("SpuSetReverbModeDepth"); return 0; }
 int SpuSetReverbModeType() { PC_STUB("SpuSetReverbModeType"); return 0; }

@@ -8,7 +8,9 @@
  * it later, and deliver the "transfer complete" callback on the next poll,
  * outside the SpuWrite call, like the asynchronous DMA interrupt.
  *
- * Voice, volume and reverb functions are still no-op stubs (stubs_psyq.c).
+ * The game drives the voices through the SPU registers directly; the voice
+ * emulation and mixer are in spu_mix.c. Reverb functions are still no-op
+ * stubs (stubs_psyq.c).
  */
 #include "pc_platform.h"
 #include "pc_spu.h"
@@ -26,7 +28,11 @@ static int transferPending;              /* a completion is waiting for the poll
 
 const u_char* pc_spu_ram(void) { return spuRam; }
 
-void SpuInit(void) { memset(spuRam, 0, sizeof spuRam); }
+void SpuInit(void)
+{
+    memset(spuRam, 0, sizeof spuRam);
+    pc_spu_mix_reset();
+}
 
 void SpuInitHot(void) {}
 
@@ -111,5 +117,18 @@ void pc_spu_poll(void)
         if (cb != NULL) {
             cb();
         }
+    }
+}
+
+long SpuSetNoiseClock(long clock)
+{
+    pc_spu_set_noise_clock((int)clock);
+    return clock;
+}
+
+void SpuGetVoiceEnvelope(int voice, short* envx)
+{
+    if (envx != NULL) {
+        *envx = (short)pc_spu_voice_level(voice);
     }
 }

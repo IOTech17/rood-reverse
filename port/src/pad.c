@@ -27,7 +27,8 @@
 
 static unsigned char* rxBuf[2];
 static int started;
-static uint16_t heldButtons; /* PC_BTN_* bits, 1 = pressed */
+static uint16_t heldButtons;   /* PC_BTN_* bits from the host, 1 = pressed */
+static uint16_t scriptButtons; /* from --press (automated tests) */
 
 /* Also refreshes the game's buffers right away: input is sampled when the
  * frame is presented, after this vblank's pc_pad_poll already ran, and the
@@ -36,6 +37,12 @@ static uint16_t heldButtons; /* PC_BTN_* bits, 1 = pressed */
 void pc_pad_set_buttons(uint16_t pressed)
 {
     heldButtons = pressed;
+    pc_pad_poll();
+}
+
+void pc_pad_set_script_buttons(uint16_t pressed)
+{
+    scriptButtons = pressed;
     pc_pad_poll();
 }
 
@@ -48,7 +55,7 @@ void pc_pad_poll(void)
         return;
     }
     if (rxBuf[0] != NULL) {
-        lines = (uint16_t)~heldButtons; /* active low */
+        lines = (uint16_t)~(heldButtons | scriptButtons); /* active low */
         rxBuf[0][0] = 0x00;
         rxBuf[0][1] = REPLY_DIGITAL;
         rxBuf[0][2] = (unsigned char)(lines >> 8);

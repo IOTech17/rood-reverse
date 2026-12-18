@@ -75,6 +75,7 @@ void pc_timing_poll(void)
 
     /* Interrupts not tied to the vblank: DMA completion and root counters. */
     pc_spu_poll();
+    pc_spu_latch();
     pc_events_poll();
     pc_gpu_poll_callbacks();
 

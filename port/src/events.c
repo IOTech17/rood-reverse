@@ -19,6 +19,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "pc_events.h"
 #include "pc_platform.h"
+#include "pc_spu.h"
 #include "psx_types.h"
 #include <kernel.h>
 #include <libapi.h>
@@ -233,6 +234,9 @@ void pc_events_poll(void)
                 if (events[e].used && events[e].enabled && events[e].handler != NULL
                     && counter_index(events[e].desc) == c) {
                     events[e].handler();
+                    /* Apply the key-on/off writes of this sound tick before
+                     * the next one can overwrite them. */
+                    pc_spu_latch();
                 }
             }
         }

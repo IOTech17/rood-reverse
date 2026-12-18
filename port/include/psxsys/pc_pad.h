@@ -28,3 +28,6 @@ void pc_pad_set_buttons(uint16_t pressed);
 
 /* Writes the controller replies into the game's buffers (once per vblank). */
 void pc_pad_poll(void);
+
+/* Buttons held by the --press test script, combined with the host input. */
+void pc_pad_set_script_buttons(uint16_t pressed);
