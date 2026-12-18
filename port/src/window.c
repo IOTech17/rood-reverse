@@ -8,7 +8,8 @@
  * Input: keyboard and any SDL gamepad, merged into one PS1 digital pad.
  *   Keyboard: arrows = D-pad, X = Cross, C = Circle, S = Square,
  *   D = Triangle, Q = L1, E = R1, 1 = L2, 3 = R2, Enter = Start,
- *   Backspace = Select. F11 toggles full screen, Escape quits.
+ *   Backspace = Select. F11 toggles full screen. Closing the window quits
+ *   (Escape is deliberately not bound to quit: players press it to cancel).
  */
 #include "pc_window.h"
 #include "pc_gpu.h"
@@ -77,6 +78,9 @@ static const PadBinding padBindings[] = {
 
 int pc_window_open(void)
 {
+    /* Keep the default Ctrl-C/SIGTERM behaviour: SDL's handlers would only
+     * queue a quit event, which a hung game never reads. */
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         pc_log("window: SDL_Init failed: %s", SDL_GetError());
         return 0;
@@ -97,6 +101,8 @@ int pc_window_open(void)
         pc_fatal("window: out of memory");
     }
     pc_log("window: %s renderer", SDL_GetRendererName(renderer));
+    /* Every exit path (window closed, --max-frames) shuts SDL down cleanly. */
+    atexit(pc_window_close);
     return 1;
 }
 
@@ -153,10 +159,6 @@ static void handle_key(const SDL_KeyboardEvent* k)
 {
     size_t i;
     if (k->down && !k->repeat) {
-        if (k->scancode == SDL_SCANCODE_ESCAPE) {
-            pc_log("window: quit");
-            exit(0);
-        }
         if (k->scancode == SDL_SCANCODE_F11) {
             SDL_SetWindowFullscreen(window,
                 (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
@@ -236,6 +238,9 @@ void pc_window_present(void)
 void pc_window_close(void)
 {
     size_t i;
+    if (window == NULL) {
+        return;
+    }
     for (i = 0; i < SDL_arraysize(gamepads); ++i) {
         if (gamepads[i] != NULL) {
             SDL_CloseGamepad(gamepads[i]);

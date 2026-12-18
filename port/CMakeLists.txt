@@ -9,6 +9,17 @@ if(VS_PORT_M32)
     set(CMAKE_EXE_LINKER_FLAGS_INIT "-m32")
 endif()
 project(VagrantStoryPC C)
+if(VS_PORT_M32)
+    # Also as explicit options: CMAKE_C_FLAGS_INIT is ignored when the user
+    # sets CMAKE_C_FLAGS or the cache already holds it.
+    add_compile_options(-m32)
+    add_link_options(-m32)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+        message(FATAL_ERROR "VS_PORT_M32 is on but the compiler was detected as "
+            "${CMAKE_SIZEOF_VOID_P}-byte pointers: configure a fresh build directory "
+            "without overriding CMAKE_C_FLAGS' -m32")
+    endif()
+endif()
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
