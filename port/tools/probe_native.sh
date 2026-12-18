@@ -8,7 +8,7 @@ OUT=build/port-probe/$BITS
 rm -rf "$OUT"; mkdir -p "$OUT"
 CFLAGS=(-std=gnu89 -fsyntax-only -m$BITS -w -fno-builtin
         -D PLATFORM_PC -D OBJDIFF -D_LANGUAGE_C
-        -include port/include/port_compat.h -I src/include -I . -idirafter include/psx --embed-dir=./)
+        -include port/include/port_compat.h -I port/include/psxsys -I src/include -I . -idirafter include/psx --embed-dir=./)
 ok=0; fail=0
 : > "$OUT/failed.txt"
 while IFS= read -r f; do

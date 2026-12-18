@@ -721,7 +721,7 @@ static void drawSprite(short* data)
 
             scratch = VS_SCRATCH;
             AddPrim(((u_long*)scratch->depthOt), sprite++);
-            ((u_long*)scratch->nextPrim) = (void*)sprite;
+            scratch->nextPrim = (void*)sprite;
             insertTPage(0, tPage);
         }
     }
@@ -742,7 +742,7 @@ static void setPageBg(int x, int y, int w, int h, int color)
 
     p = VS_SCRATCH;
     AddPrim(((u_long*)p->depthOt) + 7, poly++);
-    ((u_long*)p->nextPrim) = (u_long*)poly;
+    p->nextPrim = (u_long*)poly;
     insertTPage(7, getTPage(0, 3, 0, 0));
 }
 
@@ -891,7 +891,7 @@ static void drawPaginationArrow(enum arrowType_e arrowType)
     }
     p = VS_SCRATCH;
     AddPrim(((u_long*)p->depthOt) - 7, poly++);
-    ((u_long*)p->nextPrim) = (void*)poly;
+    p->nextPrim = (void*)poly;
 }
 
 static void drawContentLines(void)
