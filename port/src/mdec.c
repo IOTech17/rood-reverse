@@ -16,6 +16,7 @@
  * intra DCT coefficient table (ISO/IEC 11172-2 Table B.14).
  */
 #include "pc_platform.h"
+#include "pc_stream.h"
 #include "psx_types.h"
 #include <libpress.h>
 
@@ -24,7 +25,9 @@
 #include <string.h>
 
 #define EOB_CODE        0xFE00
-#define MAX_OUT_HALVES  (0x40000 / 2) /* hard cap on DecDCTvlc2 output */
+/* Hard cap on DecDCTvlc2 output: the game's run-level buffers are 0x23000
+ * bytes (TITLE.PRG 22C.c); a header asking for more is truncated. */
+#define MAX_OUT_HALVES  (0x23000 / 2)
 #define MAX_MACROBLOCKS (40 * 30)     /* 640x480 */
 
 /* ---- AC coefficient VLC table (MPEG-1 Table B.14, without sign bit) ---- */
@@ -229,6 +232,9 @@ int DecDCTvlc2(u_long* bs, u_long* buf, DECDCTTAB table)
     version = in[3];
     if (in[1] != 0x3800 || version < 1 || version > 3) {
         pc_log("mdec: unsupported frame (magic %04X, version %u)", in[1], version);
+        /* The game ignores the result and passes buf to DecDCTin: leave a
+         * valid empty command there rather than stale or uninitialised data. */
+        ((u_long*)buf)[0] = 0x3800ul << 16;
         return -1;
     }
     /* The header announces the decoded size; never write more than that. */
@@ -236,8 +242,11 @@ int DecDCTvlc2(u_long* bs, u_long* buf, DECDCTTAB table)
     if (outLimit > MAX_OUT_HALVES) {
         outLimit = MAX_OUT_HALVES;
     }
+    /* Never read past the frame: its size is known from the stream ring.
+     * Frames from elsewhere (none in this game) get a conservative bound. */
     br.words = in + 4;
-    br.count = 0x10000; /* bounded by codeCount below, frames are small */
+    br.count = pc_stream_frame_bytes(bs) / 2;
+    br.count = br.count > 4 ? br.count - 4 : (br.count == 0 ? 0x1000 : 0);
     br.pos = 0;
     br.overrun = 0;
 

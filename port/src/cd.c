@@ -185,6 +185,7 @@ static int execute(u_char com, u_char* param)
     case DslReadN:
     case DslReadS:
         cd.reading = 1;
+        cd.streaming = 0; /* an ordinary read ends a movie stream */
         break;
     case DslSeekL:
     case DslSeekP:
@@ -337,6 +338,8 @@ static int pump_stream(int budget)
     }
     return done;
 }
+
+int pc_cd_is_streaming(void) { return cd.streaming; }
 
 /* Movie streaming runs on the host clock rather than per vblank: the game
  * polls for frames in tight loops (StGetNext) whose duration on the PS1 gave

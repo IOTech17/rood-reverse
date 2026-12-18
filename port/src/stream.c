@@ -27,6 +27,10 @@
 #define MAX_SECTORS    64   /* a frame larger than this is rejected */
 #define MAX_QUEUED     16   /* frames waiting in the ring */
 #define STR_MAGIC      0x0160
+/* Largest movie frame: the game's decode buffers are sized for 320x224, and
+ * the header's width/height decide how much the MDEC writes into them. */
+#define MAX_WIDTH      320
+#define MAX_HEIGHT     224
 
 /* Ring storage given by the game. */
 static u_char* ring;
@@ -48,7 +52,7 @@ static struct {
     uint32_t frameCount;
     int      nSectors;
     int      received;
-    uint32_t got;           /* bitmask of secCount values seen (<= 64) */
+    uint64_t got;           /* bitmask of secCount values seen (< 64) */
     u_char   header[HEADER_BYTES];
     u_char   data[MAX_SECTORS * SECTOR_PAYLOAD];
 } build;
@@ -106,7 +110,10 @@ static int ring_alloc(uint32_t bytes, uint32_t* outOffset)
     }
     start = queue[queueCount - 1].offset + queue[queueCount - 1].bytes;
     oldest = queue[0].offset;
-    if (start >= oldest) {
+    /* "Wrapped" means the newest frame lies before the oldest one. It cannot
+     * be decided from start >= oldest: after a wrap the newest frame may end
+     * exactly at the oldest one (start == oldest, no free space). */
+    if (queue[queueCount - 1].offset >= oldest) {
         /* Free space: [start, end of ring) and [0, oldest). */
         if (start + bytes <= ringBytes) {
             *outOffset = start;
@@ -139,7 +146,8 @@ int pc_stream_sector(int lba, const u_char* data, int isVideo)
     }
     memcpy(&h, data, sizeof h);
     if (h.id != STR_MAGIC || h.nSectors == 0 || h.nSectors > MAX_SECTORS
-        || h.secCount >= h.nSectors) {
+        || h.secCount >= h.nSectors || h.width == 0 || h.height == 0 || (h.width & 15) != 0
+        || (h.height & 15) != 0 || h.width > MAX_WIDTH || h.height > MAX_HEIGHT) {
         return 1; /* not a video sector we understand: skip it */
     }
     if (!build.active || build.frameCount != h.frameCount || build.nSectors != h.nSectors) {
@@ -150,8 +158,8 @@ int pc_stream_sector(int lba, const u_char* data, int isVideo)
         build.got = 0;
         memcpy(build.header, data, HEADER_BYTES);
     }
-    if (!(build.got & (1u << h.secCount))) {
-        build.got |= 1u << h.secCount;
+    if (!(build.got & (1ull << h.secCount))) {
+        build.got |= 1ull << h.secCount;
         memcpy(build.data + (size_t)h.secCount * SECTOR_PAYLOAD, data + HEADER_BYTES, SECTOR_PAYLOAD);
         ++build.received;
     }
@@ -193,11 +201,25 @@ u_long StGetNext(u_long** addr, u_long** header)
             return 0;
         }
     }
-    {
+    /* Wait only if the drive is still reading: if the stream stopped (end of
+     * the image, read error, pause) the game's retry loop must run out fast
+     * instead of sleeping 2000 x 2000 times. */
+    if (pc_cd_is_streaming()) {
         struct timespec pause = { 0, 20000 };
         nanosleep(&pause, NULL);
     }
     return 1;
+}
+
+uint32_t pc_stream_frame_bytes(const void* data)
+{
+    int i;
+    for (i = 0; i < queueCount; ++i) {
+        if ((const u_char*)data == ring + queue[i].offset + HEADER_BYTES) {
+            return queue[i].bytes - HEADER_BYTES;
+        }
+    }
+    return 0;
 }
 
 /* Releases the frame whose data starts at `base` (frames are freed in order). */

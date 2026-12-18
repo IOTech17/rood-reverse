@@ -14,3 +14,6 @@ void pc_cd_pump(void);
 
 /* Delivers the movie-stream sectors due by the host clock (150/s). */
 void pc_cd_stream_poll(void);
+
+/* 1 while a movie stream (DsRead2) is being read. */
+int pc_cd_is_streaming(void);

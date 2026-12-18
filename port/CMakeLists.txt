@@ -5,6 +5,11 @@ project(VagrantStoryPC C)
 option(VS_PORT_M32 "Build as 32-bit x86" ON)
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+# Optimised with debug info unless asked otherwise (FORTIFY needs -O).
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
 if(VS_PORT_M32)
     add_compile_options(-m32)
     add_link_options(-m32)
