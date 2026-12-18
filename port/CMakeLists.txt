@@ -41,6 +41,12 @@ set(GAME_FLAGS -std=gnu89 -w -fno-builtin -fno-strict-aliasing -fwrapv -fcommon 
 set(GAME_DEFS PLATFORM_PC NON_MATCHING OBJDIFF _LANGUAGE_C const=)
 set(GAME_INCS ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys ${ROOT}/src/include ${ROOT})
 
+# Game sources are compiled through port/tools/vs_cc.py, which encodes the
+# string/character literals of `#pragma vsstring` blocks in the game's font
+# encoding, like the PS1 build (needs Python 3 with PyYAML).
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(VS_CC_LAUNCHER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py)
+
 # One object library per PS1 binary (main executable and each overlay).
 file(GLOB_RECURSE GAME_C RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/*.c)
 list(FILTER GAME_C EXCLUDE REGEX "/lib[a-z]+/")   # PsyQ libs: replaced by port/src
@@ -58,6 +64,7 @@ foreach(u IN LISTS UNITS)
     target_compile_definitions(${u} PRIVATE ${GAME_DEFS})
     target_include_directories(${u} PRIVATE ${GAME_INCS})
     target_include_directories(${u} SYSTEM AFTER PRIVATE ${ROOT}/include/psx)
+    set_target_properties(${u} PROPERTIES C_COMPILER_LAUNCHER "${VS_CC_LAUNCHER}")
 endforeach()
 set(VS_UNITS ${UNITS} CACHE INTERNAL "")
 
