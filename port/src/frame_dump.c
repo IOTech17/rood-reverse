@@ -6,12 +6,16 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static char dumpDir[512];
 static int dumpEvery = 1;
 static long frameIndex;
-static uint8_t image[PC_VRAM_W * PC_VRAM_H * 3];
+/* RGB buffer large enough for the whole VRAM; heap-allocated only when a
+ * dump is requested (large static buffers must be avoided, see platform.c). */
+#define RGB_BYTES (PC_VRAM_W * PC_VRAM_H * 3)
+static uint8_t* image;
 
 int pc_frame_dump_init(const char* dir, int every)
 {
@@ -22,6 +26,10 @@ int pc_frame_dump_init(const char* dir, int every)
     len = strlen(dir);
     if (len == 0 || len >= sizeof dumpDir - 32) {
         pc_log("frame dump: directory path is empty or too long");
+        return 0;
+    }
+    if (image == NULL && (image = malloc(RGB_BYTES)) == NULL) {
+        pc_log("frame dump: out of memory");
         return 0;
     }
     memcpy(dumpDir, dir, len + 1);
@@ -38,7 +46,7 @@ void pc_frame_dump_frame(void)
     if (dumpDir[0] == '\0' || frameIndex++ % dumpEvery != 0) {
         return;
     }
-    if (!pc_gpu_snapshot(image, (int)sizeof image, &w, &h)) {
+    if (!pc_gpu_snapshot(image, RGB_BYTES, &w, &h)) {
         return;
     }
     snprintf(path, sizeof path, "%s/frame_%06ld.ppm", dumpDir, frameIndex - 1);
@@ -59,10 +67,15 @@ void pc_frame_dump_frame(void)
  * shows textures, palettes and both frame buffers). */
 int pc_vram_dump(const char* path)
 {
-    static uint8_t rgb[PC_VRAM_W * PC_VRAM_H * 3];
+    uint8_t* rgb;
     FILE* f;
-    int x, y;
+    int x, y, ok;
     if (path == NULL || *path == '\0') {
+        return 0;
+    }
+    rgb = malloc(RGB_BYTES);
+    if (rgb == NULL) {
+        pc_log("vram dump: out of memory");
         return 0;
     }
     for (y = 0; y < PC_VRAM_H; ++y) {
@@ -77,10 +90,15 @@ int pc_vram_dump(const char* path)
     f = fopen(path, "wb");
     if (f == NULL) {
         pc_log("vram dump: cannot write %s: %s", path, strerror(errno));
+        free(rgb);
         return 0;
     }
     fprintf(f, "P6\n%d %d\n255\n", PC_VRAM_W, PC_VRAM_H);
-    fwrite(rgb, 3, sizeof rgb / 3, f);
-    fclose(f);
-    return 1;
+    ok = fwrite(rgb, 1, RGB_BYTES, f) == RGB_BYTES;
+    ok = (fclose(f) == 0) && ok;
+    if (!ok) {
+        pc_log("vram dump: short write to %s", path);
+    }
+    free(rgb);
+    return ok;
 }

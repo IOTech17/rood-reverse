@@ -60,7 +60,10 @@ static int64_t now_ns(void)
 static int64_t counter_ticks(int i)
 {
     int64_t elapsed = now_ns() - counters[i].startNs;
-    return elapsed * (SYSCLOCK_HZ / 8) / 1000000000LL;
+    /* Whole seconds and the remainder separately: elapsed * rate would
+     * overflow int64 after about 36 minutes. */
+    return (elapsed / 1000000000LL) * (SYSCLOCK_HZ / 8)
+        + (elapsed % 1000000000LL) * (SYSCLOCK_HZ / 8) / 1000000000LL;
 }
 
 static int counter_index(unsigned long spec)

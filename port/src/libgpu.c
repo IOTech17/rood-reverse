@@ -103,8 +103,10 @@ DISPENV* PutDispEnv(DISPENV* env)
     if (env == NULL) {
         return NULL;
     }
-    pc_display.x = env->disp.x;
-    pc_display.y = env->disp.y;
+    /* Masked to VRAM like the hardware's display-area registers, so the
+     * snapshot never indexes outside pc_vram. */
+    pc_display.x = env->disp.x & (PC_VRAM_W - 1);
+    pc_display.y = env->disp.y & (PC_VRAM_H - 1);
     pc_display.w = env->disp.w > 0 ? env->disp.w : 320;
     /* screen.h is the number of lines actually shown (e.g. 224 of 240). */
     pc_display.h = env->screen.h > 0 ? env->screen.h : env->disp.h;

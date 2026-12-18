@@ -2281,6 +2281,17 @@ static void func_80015220(void)
         g_Sound_GlobalFlags.UpdateFlags &= ~0x10;
     }
     if (Flags & 0x100) {
+#ifdef PLATFORM_PC
+        /* Game bug: with no suspended music this reads through a NULL
+         * pointer. On the PS1 address 0 is mapped (it mirrors RAM), so the
+         * read silently returns BIOS data; on PC it would crash. Read an
+         * empty context instead (no channels flagged). */
+        static FSoundMusicContext emptyContext;
+        FSoundMusicContext* savedSuspended = g_pSuspendedMusicContext;
+        if (g_pSuspendedMusicContext == NULL) {
+            g_pSuspendedMusicContext = &emptyContext;
+        }
+#endif
         Sound_BuildVoiceModeMask(&g_Sound_VoiceModeFlags.Noise,
             g_pSuspendedMusicContext->NoiseChannelFlags,
             g_pActiveMusicContext->NoiseChannelFlags, g_Sound_SfxState.NoiseVoiceFlags);
@@ -2290,6 +2301,9 @@ static void func_80015220(void)
         Sound_BuildVoiceModeMask(&g_Sound_VoiceModeFlags.Fm,
             g_pSuspendedMusicContext->FmChannelFlags,
             g_pActiveMusicContext->FmChannelFlags, g_Sound_SfxState.FmVoiceFlags);
+#ifdef PLATFORM_PC
+        g_pSuspendedMusicContext = savedSuspended;
+#endif
         SetVoiceReverbMode(g_Sound_VoiceModeFlags.Reverb);
         SetVoiceNoiseMode(g_Sound_VoiceModeFlags.Noise);
         SetVoiceFmMode(g_Sound_VoiceModeFlags.Fm);

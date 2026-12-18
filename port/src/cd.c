@@ -14,10 +14,12 @@
  * Image format: a single-track "MODE2/2352" .bin (raw 2352-byte sectors), as
  * produced by common dumping tools. Only Mode 2 Form 1 data reads are
  * implemented; XA audio and movie streaming are delivered as "complete, no
- * data" for now (see the TODOs).
+ * data" for now (see the TODOs). Movie streaming (DsRead2) hands sectors to
+ * stream.c, which assembles frames into the game's ring buffer.
  */
 #include "pc_cd.h"
 #include "pc_platform.h"
+#include "pc_stream.h"
 #include "psx_types.h"
 #include <libds.h>
 
@@ -25,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #define RAW_SECTOR_BYTES  2352 /* sync + header + subheader + data + EDC/ECC */
 #define DATA_OFFSET       24   /* 12 sync + 4 header + 8 subheader (Mode 2) */
@@ -57,6 +60,8 @@ static struct {
     int    readySystemOn;
     int    sectorsLeft;     /* -1 = until stopped */
     int    vblankParity;
+    int    streaming;       /* DsRead2: sectors go to the movie stream */
+    int64_t streamClockNs;  /* host time up to which stream sectors were read */
 
     /* Last sector fetched, copied out by DsGetSector. */
     u_char sector[DATA_BYTES];
@@ -74,8 +79,12 @@ int pc_cd_open(const char* path)
         pc_log("cd: no disc image given (use --disc PATH or VS_DISC)");
         return 0;
     }
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
-        pc_log("cd: cannot use '%s': %s", path, strerror(errno ? errno : EINVAL));
+    if (stat(path, &st) != 0) {
+        pc_log("cd: cannot use '%s': %s", path, strerror(errno));
+        return 0;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        pc_log("cd: cannot use '%s': not a regular file", path);
         return 0;
     }
     if (st.st_size <= 0 || st.st_size % RAW_SECTOR_BYTES != 0) {
@@ -101,16 +110,21 @@ void pc_cd_close(void)
     }
 }
 
-int pc_cd_read_sector(int lba, void* out)
+/* Reads a full 2352-byte raw sector (sync, header, subheader, data). */
+static int read_raw(int lba, u_char raw[RAW_SECTOR_BYTES])
 {
-    u_char raw[RAW_SECTOR_BYTES];
-
     if (cd.image == NULL || lba < 0 || lba >= cd.sectorCount) {
         return 0;
     }
     /* 64-bit offset: a 700 MiB image overflows a 32-bit long on -m32. */
-    if (fseeko(cd.image, (off_t)lba * RAW_SECTOR_BYTES, SEEK_SET) != 0
-        || fread(raw, 1, sizeof raw, cd.image) != sizeof raw) {
+    return fseeko(cd.image, (off_t)lba * RAW_SECTOR_BYTES, SEEK_SET) == 0
+        && fread(raw, 1, RAW_SECTOR_BYTES, cd.image) == RAW_SECTOR_BYTES;
+}
+
+int pc_cd_read_sector(int lba, void* out)
+{
+    u_char raw[RAW_SECTOR_BYTES];
+    if (out == NULL || !read_raw(lba, raw)) {
         return 0;
     }
     memcpy(out, raw + DATA_OFFSET, DATA_BYTES);
@@ -166,6 +180,7 @@ static int execute(u_char com, u_char* param)
     case DslPause:
     case DslStop:
         cd.reading = 0;
+        cd.streaming = 0;
         break;
     case DslReadN:
     case DslReadS:
@@ -268,6 +283,85 @@ int DsMix(DslATV* vol)
     return 1;
 }
 
+/* Double speed: 150 sectors per second. */
+#define STREAM_SECTOR_NS (1000000000LL / 150)
+/* Read-ahead the drive may accumulate while the game is busy. */
+#define STREAM_MAX_BURST 16
+
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+/* Starts streaming from `pos` (movies). Sectors are delivered to stream.c. */
+int DsRead2(DslLOC* pos, int mode)
+{
+    (void)mode;
+    if (pos == NULL || cd.image == NULL) {
+        return 0;
+    }
+    cd.lba = DsPosToInt(pos);
+    cd.streaming = 1;
+    cd.reading = 0;
+    cd.streamClockNs = now_ns();
+    return 1;
+}
+
+/* Subheader submode bits (CD-ROM XA). */
+#define SUBMODE_VIDEO 0x02
+#define SUBMODE_AUDIO 0x04
+#define SUBMODE_DATA  0x08
+
+/* Delivers up to `budget` stream sectors. Returns how many were consumed;
+ * stops early when the ring is full (the drive waits for the game). */
+static int pump_stream(int budget)
+{
+    u_char raw[RAW_SECTOR_BYTES];
+    int done = 0;
+    while (done < budget && cd.streaming && pc_stream_wants_data()) {
+        int submode;
+        if (!read_raw(cd.lba, raw)) {
+            pc_log("cd: stream read error at LBA %d", cd.lba);
+            cd.streaming = 0;
+            return done;
+        }
+        submode = raw[16 + 2];
+        if (!pc_stream_sector(cd.lba, raw + DATA_OFFSET,
+                (submode & (SUBMODE_VIDEO | SUBMODE_DATA)) && !(submode & SUBMODE_AUDIO))) {
+            return done; /* ring full: deliver this sector again next time */
+        }
+        ++cd.lba;
+        ++done;
+    }
+    return done;
+}
+
+/* Movie streaming runs on the host clock rather than per vblank: the game
+ * polls for frames in tight loops (StGetNext) whose duration on the PS1 gave
+ * the drive time to read, so sectors must be able to arrive between vblanks. */
+void pc_cd_stream_poll(void)
+{
+    int64_t now, due;
+    if (!cd.streaming) {
+        return;
+    }
+    now = now_ns();
+    if (now - cd.streamClockNs > STREAM_MAX_BURST * STREAM_SECTOR_NS) {
+        cd.streamClockNs = now - STREAM_MAX_BURST * STREAM_SECTOR_NS;
+    }
+    due = (now - cd.streamClockNs) / STREAM_SECTOR_NS;
+    if (due > 0) {
+        int done = pump_stream((int)due);
+        if (done < due) {
+            cd.streamClockNs = now; /* stalled on a full ring: no credit */
+        } else {
+            cd.streamClockNs += due * STREAM_SECTOR_NS;
+        }
+    }
+}
+
 /* ---- Event delivery ---------------------------------------------------- */
 
 void pc_cd_pump(void)
@@ -295,9 +389,14 @@ void pc_cd_pump(void)
         cb(DslComplete, result);
     }
 
-    /* 3. Data sectors for the ready system, at the original drive speed. */
+    /* 3. Data sectors (ready system or movie stream), at the original drive
+     *    speed. */
     cd.vblankParity ^= 1;
     budget = cd.vblankParity ? (SECTORS_PER_VBLANK_X2 + 1) / 2 : SECTORS_PER_VBLANK_X2 / 2;
+    if (cd.streaming) {
+        pc_cd_stream_poll();
+        return;
+    }
     while (budget-- > 0 && cd.reading && cd.readySystemOn && cd.readyCallback != NULL) {
         DslRCB cb = cd.readyCallback;
         if (cd.sectorsLeft == 0) {

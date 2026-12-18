@@ -59,8 +59,18 @@ void pc_timing_set_present_hook(void (*hook)(void)) { presentHook = hook; }
  * callbacks at once. */
 void pc_timing_poll(void)
 {
+    static int inPoll;
     int64_t due = (now_ns() - bootNs) / NTSC_VBLANK_NS;
     int burst = 0;
+
+    /* Called from inside a delivered callback (e.g. the sound tick waiting
+     * for an SPU transfer): only complete the DMA. On the PS1 interrupts are
+     * masked inside handlers, so nothing else may run nested here. */
+    if (inPoll) {
+        pc_spu_poll();
+        return;
+    }
+    inPoll = 1;
 
     /* Interrupts not tied to the vblank: DMA completion and root counters. */
     pc_spu_poll();
@@ -77,6 +87,7 @@ void pc_timing_poll(void)
             vsyncCallback();
         }
     }
+    inPoll = 0;
 }
 
 int VSync(int mode)

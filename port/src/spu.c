@@ -61,7 +61,10 @@ SpuTransferCallbackProc SpuSetTransferCallback(SpuTransferCallbackProc func)
 /* Clamps a transfer to the end of SPU RAM. */
 static u_long clamp_size(u_long size)
 {
-    if (transferAddr + size > SPU_RAM_BYTES) {
+    /* Subtraction, not transferAddr + size: the sum can wrap around in 32
+     * bits (sizes come from sound data on the disc). transferAddr is always
+     * < SPU_RAM_BYTES (checked by SpuSetTransferStartAddr). */
+    if (size > SPU_RAM_BYTES - transferAddr) {
         pc_log("spu: transfer of %lu bytes at 0x%lX truncated", size, transferAddr);
         return SPU_RAM_BYTES - transferAddr;
     }
@@ -93,11 +96,10 @@ u_long SpuRead(u_char* addr, u_long size)
 /* flag 0: return status; flag 1: wait for completion. Ours are instant. */
 long SpuIsTransferCompleted(long flag)
 {
+    /* Only reports: completion callbacks are delivered by pc_spu_poll from
+     * the timing layer, never from inside a library call. */
     (void)flag;
-    if (transferPending) {
-        pc_spu_poll();
-    }
-    return 1;
+    return !transferPending;
 }
 
 void pc_spu_poll(void)

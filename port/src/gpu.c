@@ -23,6 +23,7 @@
 #include "pc_gpu.h"
 #include "pc_platform.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 uint16_t pc_vram[PC_VRAM_H][PC_VRAM_W];
@@ -325,8 +326,10 @@ static void decode_color(uint32_t w, Vertex* v)
 
 static void decode_xy(uint32_t w, Vertex* v)
 {
-    v->x = sext11(sext11(w) + st.offsetX);
-    v->y = sext11(sext11(w >> 16) + st.offsetY);
+    /* The vertex is 11-bit signed; the drawing offset is added without
+     * wrapping (out-of-range results are clipped, as on hardware). */
+    v->x = sext11(w) + st.offsetX;
+    v->y = sext11(w >> 16) + st.offsetY;
 }
 
 static void decode_uv(uint32_t w, Vertex* v)
@@ -537,9 +540,13 @@ void pc_gpu_store(int x, int y, int w, int h, uint16_t* dst)
 
 void pc_gpu_move(int sx, int sy, int dx, int dy, int w, int h)
 {
-    static uint16_t tmp[PC_VRAM_H * PC_VRAM_W];
+    /* Heap, not static: see the address window check in platform.c. */
+    static uint16_t* tmp;
     if (w <= 0 || h <= 0 || w > PC_VRAM_W || h > PC_VRAM_H) {
         return;
+    }
+    if (tmp == NULL && (tmp = malloc(sizeof(uint16_t) * PC_VRAM_W * PC_VRAM_H)) == NULL) {
+        pc_fatal("gpu: out of memory");
     }
     /* Through a temporary so overlapping copies behave like a snapshot. */
     pc_gpu_store(sx, sy, w, h, tmp);

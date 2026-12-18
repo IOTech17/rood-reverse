@@ -15,6 +15,9 @@
 #define PC_SPU_REGS_BASE  0x1F801C00u /* 24 voices x 16 bytes, then globals */
 
 void pc_log(const char* fmt, ...);
+
+/* Logs a message and exits: for conditions the port cannot recover from. */
+__attribute__((noreturn)) void pc_fatal(const char* fmt, ...);
 void pc_stub_hit(const char* name);
 #define PC_STUB(name)                                                                    \
     do {                                                                                 \

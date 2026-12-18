@@ -4,13 +4,6 @@
 #include "pc_platform.h"
 
 int CdMix() { PC_STUB("CdMix"); return 0; }
-int DecDCTin() { PC_STUB("DecDCTin"); return 0; }
-int DecDCTout() { PC_STUB("DecDCTout"); return 0; }
-int DecDCToutCallback() { PC_STUB("DecDCToutCallback"); return 0; }
-int DecDCTReset() { PC_STUB("DecDCTReset"); return 0; }
-int DecDCTvlc2() { PC_STUB("DecDCTvlc2"); return 0; }
-int DecDCTvlcBuild() { PC_STUB("DecDCTvlcBuild"); return 0; }
-int DsRead2() { PC_STUB("DsRead2"); return 0; }
 int PadGetState() { PC_STUB("PadGetState"); return 0; }
 int PadInfoMode() { PC_STUB("PadInfoMode"); return 0; }
 int PadInitDirect() { PC_STUB("PadInitDirect"); return 0; }
@@ -30,12 +23,4 @@ int SpuSetNoiseClock() { PC_STUB("SpuSetNoiseClock"); return 0; }
 int SpuSetReverb() { PC_STUB("SpuSetReverb"); return 0; }
 int SpuSetReverbModeDepth() { PC_STUB("SpuSetReverbModeDepth"); return 0; }
 int SpuSetReverbModeType() { PC_STUB("SpuSetReverbModeType"); return 0; }
-int StCdInterrupt() { PC_STUB("StCdInterrupt"); return 0; }
-int StCdIntrFlag() { PC_STUB("StCdIntrFlag"); return 0; }
-int StFreeRing() { PC_STUB("StFreeRing"); return 0; }
-int StGetBackloc() { PC_STUB("StGetBackloc"); return 0; }
-int StGetNext() { PC_STUB("StGetNext"); return 0; }
-int StSetRing() { PC_STUB("StSetRing"); return 0; }
-int StSetStream() { PC_STUB("StSetStream"); return 0; }
-int StUnSetRing() { PC_STUB("StUnSetRing"); return 0; }
 int SystemError() { PC_STUB("SystemError"); return 0; }

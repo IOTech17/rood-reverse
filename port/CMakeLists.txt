@@ -12,9 +12,15 @@ endif()
 
 # Flags for the decompiled game sources (kept close to the original build).
 add_compile_options(-fno-pic -fno-stack-protector)
-set(GAME_FLAGS -std=gnu89 -w -fno-builtin -fno-strict-aliasing -fwrapv -fcommon
+# -funsigned-char: the PS1 compiler treats plain `char` as unsigned (it
+# loads bytes with lbu); x86 GCC defaults to signed, which turns data bytes
+# >= 0x80 into negative indices (e.g. sound sequence opcodes).
+set(GAME_FLAGS -std=gnu89 -w -fno-builtin -fno-strict-aliasing -fwrapv -fcommon -funsigned-char
     -include ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys/port_compat.h --embed-dir=${ROOT})
-set(GAME_DEFS PLATFORM_PC NON_MATCHING OBJDIFF _LANGUAGE_C)
+# const= : the PS1 has no write protection, and some objects the
+# decompilation declares `const` are written at run time (e.g. the battle
+# skybox primitives). Dropping the qualifier puts them in writable data.
+set(GAME_DEFS PLATFORM_PC NON_MATCHING OBJDIFF _LANGUAGE_C const=)
 set(GAME_INCS ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys ${ROOT}/src/include ${ROOT})
 
 # One object library per PS1 binary (main executable and each overlay).
@@ -52,10 +58,15 @@ add_executable(vagrantstory ${PORT_SRC} ${UNIT_OBJS})
 # Platform sources include the PsyQ headers (after the system ones) so they
 # implement the libraries with the exact PS1 types and constants.
 target_include_directories(vagrantstory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys)
+# The platform layer parses untrusted input (the disc image): harden it.
+# (The game objects keep -fno-stack-protector, closer to the original.)
 target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall -Wextra
+    -fstack-protector-strong $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>
     $<$<COMPILE_LANGUAGE:C>:-idirafter ${ROOT}/include/psx>)
 # Executable placed inside the PS1 24-bit address window (see pc_platform.h).
+target_link_libraries(vagrantstory PRIVATE m)
 target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
+    -Wl,-z,relro,-z,now,-z,noexecstack
     -Wl,--defsym=vs_scratch=0x1F800000
     -Wl,--defsym=D_80030FE4=0x80030FE4 -Wl,--defsym=D_80069C0C=0x80069C0C
     -Wl,--defsym=toVsStringPercentAlias=0x80106D5C)

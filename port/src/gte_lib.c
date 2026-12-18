@@ -11,8 +11,10 @@
 
 /* PsyQ defaults set by InitGeom: projection distance and average-Z factors. */
 #define DEFAULT_H    1000
-#define DEFAULT_ZSF3 0x155 /* 1/3 in 1.12 fixed point */
-#define DEFAULT_ZSF4 0x100 /* 1/4 */
+/* Average-Z scale factors (1.12 fixed point): 0x155 ~ 1/12 and 0x100 = 1/16,
+ * i.e. the average of 3 or 4 Z values divided by 4 (the OT depth). */
+#define DEFAULT_ZSF3 0x155
+#define DEFAULT_ZSF4 0x100
 
 void InitGeom(void)
 {

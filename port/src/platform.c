@@ -36,6 +36,17 @@ void pc_log(const char* fmt, ...)
     va_end(ap);
 }
 
+void pc_fatal(const char* fmt, ...)
+{
+    va_list ap;
+    fputs("[vs] fatal: ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    exit(1);
+}
+
 void pc_stub_hit(const char* name) { pc_log("stub: %s", name); }
 
 static void map_fixed(uint32_t base, uint32_t size, const char* what)
@@ -48,20 +59,45 @@ static void map_fixed(uint32_t base, uint32_t size, const char* what)
     }
 }
 
-/* Prints the fault address and a raw backtrace (resolve the addresses with
- * addr2line -e vagrantstory). Only async-signal-safe calls are used. */
+/* Appends `v` in hexadecimal (async-signal-safe, unlike snprintf). */
+static char* put_hex(char* p, uintptr_t v)
+{
+    int shift;
+    *p++ = '0';
+    *p++ = 'x';
+    for (shift = (int)sizeof v * 8 - 4; shift >= 0; shift -= 4) {
+        *p++ = "0123456789abcdef"[(v >> shift) & 0xF];
+    }
+    return p;
+}
+
+/* Prints the signal, the fault address and a raw backtrace (resolve the
+ * addresses with addr2line -e vagrantstory). Only async-signal-safe calls are
+ * made: backtrace() is safe here because install_crash_handler calls it once
+ * beforehand, which loads libgcc while it is still safe to do so. Runs on an
+ * alternate stack so a stack overflow is reported too. */
 static void crash_handler(int sig, siginfo_t* info, void* ctx)
 {
     static const char msg[] = "\n[vs] fatal signal, backtrace:\n";
     void* frames[64];
     char line[64];
+    char* p = line;
     int n;
     (void)ctx;
     if (write(STDERR_FILENO, msg, sizeof msg - 1) < 0) {
         _exit(128 + sig);
     }
-    n = snprintf(line, sizeof line, "[vs] signal %d at address %p\n", sig, info->si_addr);
-    if (n > 0 && write(STDERR_FILENO, line, (size_t)n) < 0) {
+    memcpy(p, "[vs] signal ", 12);
+    p += 12;
+    if (sig >= 10) {
+        *p++ = (char)('0' + sig / 10);
+    }
+    *p++ = (char)('0' + sig % 10);
+    memcpy(p, " at address ", 12);
+    p += 12;
+    p = put_hex(p, (uintptr_t)info->si_addr);
+    *p++ = '\n';
+    if (write(STDERR_FILENO, line, (size_t)(p - line)) < 0) {
         _exit(128 + sig);
     }
     n = backtrace(frames, 64);
@@ -71,18 +107,46 @@ static void crash_handler(int sig, siginfo_t* info, void* ctx)
 
 static void install_crash_handler(void)
 {
+    static char altStack[64 * 1024];
+    stack_t ss;
     struct sigaction sa;
+    void* warmup[1];
+
+    backtrace(warmup, 1); /* see crash_handler */
+
+    ss.ss_sp = altStack;
+    ss.ss_size = sizeof altStack;
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+
     memset(&sa, 0, sizeof sa);
+    sigemptyset(&sa.sa_mask);
     sa.sa_sigaction = crash_handler;
-    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
 }
 
+/* End of the executable's data, from the linker. */
+extern char _end[];
+
+/* The game keeps 24-bit pointers (ordering-table links, DMA chains) and
+ * rebuilds them as 0x80000000 | addr. Anything it points at -- emulated RAM
+ * and every global of the game, which is linked at 0x80400000 -- must
+ * therefore stay below 0x81000000. Large port-only buffers go on the heap
+ * for this reason; this check catches the mistake at startup instead of as
+ * random corruption later. */
+#define PC_24BIT_LIMIT 0x81000000u
+
 __attribute__((constructor)) static void pc_memory_init(void)
 {
+    if ((uintptr_t)_end > PC_24BIT_LIMIT) {
+        pc_fatal("executable data ends at %p, past the 24-bit address window (0x%X); "
+                 "move large static buffers to the heap",
+            (void*)_end, PC_24BIT_LIMIT);
+    }
     map_fixed(PC_PSX_RAM_BASE, PC_PSX_RAM_SIZE, "PS1 RAM");
     map_fixed(PC_SCRATCH_BASE, PC_SCRATCH_SIZE, "scratchpad and I/O ports");
 }
