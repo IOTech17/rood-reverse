@@ -343,6 +343,9 @@ def main():
     p.add_argument("--exe", default=os.path.join(ROOT, "build-pc", "vagrantstory"))
     p.add_argument("--out", default=os.path.join(ROOT, "build-pc", "qa", "bot"))
     p.add_argument("--realtime", action="store_true", help="run on the host clock")
+    p.add_argument("--window", action="store_true",
+                   help="show the game in a window with sound while the bot plays "
+                        "(real time, so runs are not reproducible)")
     p.add_argument("--shots", type=int, default=0, metavar="N",
                    help="save a screenshot every N frames in OUT/frames (PPM)")
     args = p.parse_args()
@@ -355,10 +358,12 @@ def main():
     os.mkfifo(state_path)
     os.mkfifo(input_path)
     log_path = os.path.join(args.out, "game.log")
-    cmd = [args.exe, "--headless", "--max-frames", str(args.frames),
+    cmd = [args.exe, "--max-frames", str(args.frames),
            "--bot-state", state_path, "--bot-input", input_path]
-    if not args.realtime:
-        cmd.insert(2, "--deterministic")
+    if not args.window:
+        cmd.insert(1, "--headless")
+        if not args.realtime:
+            cmd.insert(2, "--deterministic")  # needs --headless
     if args.shots > 0:
         frames_dir = os.path.join(args.out, "frames")
         shutil.rmtree(frames_dir, ignore_errors=True)

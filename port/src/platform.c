@@ -206,6 +206,8 @@ static void usage(const char* argv0)
         "                     e.g. 1800:start,1900:cross (held for 4 frames);\n"
         "                     FRAME:BUTTON/HOLD holds for HOLD frames (1-3600)\n"
         "  --press-file FILE  same list read from FILE (commas or one per line)\n"
+        "  --dither           PS1 dithering (off by default: it shows as a dot grid\n"
+        "                     when the picture is enlarged)\n"
         "  --bot-state PATH   with --bot-input: lockstep link to a test bot; each\n"
         "  --bot-input PATH   frame, state is written to the first and buttons\n"
         "                     read from the second (usually FIFOs)\n"
@@ -464,6 +466,8 @@ int main(int argc, char** argv)
                 usage(argv[0]);
                 return 2;
             }
+        } else if (strcmp(argv[i], "--dither") == 0) {
+            pc_gpu_dither_enabled = 1;
         } else if (strcmp(argv[i], "--bot-state") == 0 && i + 1 < argc) {
             botStatePath = argv[++i];
         } else if (strcmp(argv[i], "--bot-input") == 0 && i + 1 < argc) {

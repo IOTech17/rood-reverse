@@ -27,6 +27,11 @@ extern PcDisplay pc_display;
 
 void pc_gpu_reset(void);
 
+/* PS1 dithering (4x4 ordered pattern on shaded and colour-modulated
+ * polygons). Off by default on the PC: magnified on a modern display it
+ * shows as a dot grid. --dither turns it back on for the original look. */
+extern int pc_gpu_dither_enabled;
+
 /* Executes `words` 32-bit words of GP0 commands (one OT packet body). */
 void pc_gpu_exec(const uint32_t* words, int count);
 

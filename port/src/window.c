@@ -27,6 +27,15 @@ static SDL_Window* window;
 static SDL_Renderer* renderer;
 static SDL_Texture* texture;
 static int texW, texH;
+/* Sharp-bilinear scaling: the game picture is first enlarged by a whole
+ * factor with nearest-neighbour (every PS1 pixel the same size, edges
+ * crisp), then only the remaining fractional step to the window size is
+ * smoothed. Plain nearest-neighbour at a non-whole factor makes some pixels
+ * one screen pixel wider than others, which looks like wobbling lines. */
+static SDL_Texture* upscaled;
+static int upW, upH;
+#define MAX_UPSCALED 4096 /* cap on the intermediate texture's width */
+static void draw_sharp(int w, int h);
 static uint8_t* rgb; /* display snapshot, heap (see the 24-bit window check) */
 static uint16_t keyboardButtons;
 static SDL_Gamepad* gamepads[4];
@@ -230,9 +239,55 @@ void pc_window_present(void)
             texH = h;
         }
         SDL_UpdateTexture(texture, NULL, rgb, w * 3);
-        SDL_RenderTexture(renderer, texture, NULL, NULL); /* stretched to 4:3 */
+        draw_sharp(w, h);
     }
     SDL_RenderPresent(renderer);
+}
+
+/* Draws the game texture (w x h) into the 4:3 area with sharp-bilinear
+ * scaling; falls back to a plain stretch if the GPU refuses a target. */
+static void draw_sharp(int w, int h)
+{
+    int outW = 0, outH = 0, k, kx, ky;
+    /* Size of the letterboxed 4:3 area on screen, in real pixels. */
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &outW, &outH) || outW <= 0 || outH <= 0) {
+        SDL_RenderTexture(renderer, texture, NULL, NULL);
+        return;
+    }
+    if (outW * 3 > outH * 4) {
+        outW = outH * 4 / 3; /* pillarboxed */
+    } else {
+        outH = outW * 3 / 4; /* letterboxed */
+    }
+    /* Smallest whole factor that reaches the output size on both axes. */
+    kx = (outW + w - 1) / w;
+    ky = (outH + h - 1) / h;
+    k = kx > ky ? kx : ky;
+    if (k < 1) k = 1;
+    while (k > 1 && w * k > MAX_UPSCALED) --k;
+    if (k == 1) {
+        SDL_RenderTexture(renderer, texture, NULL, NULL);
+        return;
+    }
+    if (upscaled == NULL || upW != w * k || upH != h * k) {
+        SDL_DestroyTexture(upscaled);
+        upscaled = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+            SDL_TEXTUREACCESS_TARGET, w * k, h * k);
+        if (upscaled == NULL) {
+            upW = upH = 0;
+            SDL_RenderTexture(renderer, texture, NULL, NULL);
+            return;
+        }
+        SDL_SetTextureScaleMode(upscaled, SDL_SCALEMODE_LINEAR);
+        upW = w * k;
+        upH = h * k;
+    }
+    /* Pass 1: whole-factor nearest-neighbour enlargement. */
+    SDL_SetRenderTarget(renderer, upscaled);
+    SDL_RenderTexture(renderer, texture, NULL, NULL);
+    SDL_SetRenderTarget(renderer, NULL);
+    /* Pass 2: smooth the small remaining step into the 4:3 area. */
+    SDL_RenderTexture(renderer, upscaled, NULL, NULL);
 }
 
 void pc_window_close(void)
@@ -247,6 +302,8 @@ void pc_window_close(void)
             gamepads[i] = NULL;
         }
     }
+    SDL_DestroyTexture(upscaled);
+    upscaled = NULL;
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

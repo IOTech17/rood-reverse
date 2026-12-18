@@ -54,6 +54,8 @@ typedef struct {
     int u, v;
 } Vertex;
 
+int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
+
 static const int ditherTable[4][4] = {
     { -4, 0, -3, 1 },
     { 2, -2, 3, -1 },
@@ -253,7 +255,7 @@ static void draw_triangle(const PrimInfo* p, Vertex a, Vertex b, Vertex c)
     if (maxX > st.clipX1) maxX = st.clipX1;
     if (maxY > st.clipY1) maxY = st.clipY1;
 
-    dither = st.dither && (p->gouraud || (p->textured && !p->raw));
+    dither = pc_gpu_dither_enabled && st.dither && (p->gouraud || (p->textured && !p->raw));
     for (y = minY; y <= maxY; ++y) {
         for (x = minX; x <= maxX; ++x) {
             int64_t w0 = edge(&b, &c, x, y);
@@ -290,7 +292,7 @@ static void draw_line(const PrimInfo* p, Vertex a, Vertex b)
     int dx = b.x - a.x, dy = b.y - a.y;
     int steps = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
     int i;
-    int dither = st.dither && p->gouraud;
+    int dither = pc_gpu_dither_enabled && st.dither && p->gouraud;
 
     if ((dx < 0 ? -dx : dx) > 1023 || (dy < 0 ? -dy : dy) > 511) {
         return;
