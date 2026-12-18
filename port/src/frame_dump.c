@@ -1,0 +1,86 @@
+/* Optional frame dump for testing without a window: writes the displayed
+ * image every N frames as binary PPM (convert with any image tool). */
+#include "pc_frame_dump.h"
+#include "pc_gpu.h"
+#include "pc_platform.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+static char dumpDir[512];
+static int dumpEvery = 1;
+static long frameIndex;
+static uint8_t image[PC_VRAM_W * PC_VRAM_H * 3];
+
+int pc_frame_dump_init(const char* dir, int every)
+{
+    size_t len;
+    if (dir == NULL) {
+        return 0;
+    }
+    len = strlen(dir);
+    if (len == 0 || len >= sizeof dumpDir - 32) {
+        pc_log("frame dump: directory path is empty or too long");
+        return 0;
+    }
+    memcpy(dumpDir, dir, len + 1);
+    dumpEvery = every > 0 ? every : 1;
+    return 1;
+}
+
+void pc_frame_dump_frame(void)
+{
+    char path[sizeof dumpDir + 32];
+    int w, h;
+    FILE* f;
+
+    if (dumpDir[0] == '\0' || frameIndex++ % dumpEvery != 0) {
+        return;
+    }
+    if (!pc_gpu_snapshot(image, (int)sizeof image, &w, &h)) {
+        return;
+    }
+    snprintf(path, sizeof path, "%s/frame_%06ld.ppm", dumpDir, frameIndex - 1);
+    f = fopen(path, "wb");
+    if (f == NULL) {
+        pc_log("frame dump: cannot write %s: %s", path, strerror(errno));
+        dumpDir[0] = '\0'; /* stop trying */
+        return;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    if (fwrite(image, 3, (size_t)w * (size_t)h, f) != (size_t)w * (size_t)h) {
+        pc_log("frame dump: short write to %s", path);
+    }
+    fclose(f);
+}
+
+/* Writes the whole 1024x512 VRAM as a 15-bit colour image (debugging aid:
+ * shows textures, palettes and both frame buffers). */
+int pc_vram_dump(const char* path)
+{
+    static uint8_t rgb[PC_VRAM_W * PC_VRAM_H * 3];
+    FILE* f;
+    int x, y;
+    if (path == NULL || *path == '\0') {
+        return 0;
+    }
+    for (y = 0; y < PC_VRAM_H; ++y) {
+        for (x = 0; x < PC_VRAM_W; ++x) {
+            uint16_t c = pc_vram[y][x];
+            uint8_t* o = rgb + (y * PC_VRAM_W + x) * 3;
+            o[0] = (uint8_t)((c & 0x1F) << 3);
+            o[1] = (uint8_t)(((c >> 5) & 0x1F) << 3);
+            o[2] = (uint8_t)(((c >> 10) & 0x1F) << 3);
+        }
+    }
+    f = fopen(path, "wb");
+    if (f == NULL) {
+        pc_log("vram dump: cannot write %s: %s", path, strerror(errno));
+        return 0;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", PC_VRAM_W, PC_VRAM_H);
+    fwrite(rgb, 3, sizeof rgb / 3, f);
+    fclose(f);
+    return 1;
+}

@@ -6,8 +6,13 @@
  * ordering-table links and fixed addresses keep working unchanged. */
 #define PC_PSX_RAM_BASE   0x80000000u
 #define PC_PSX_RAM_SIZE   0x00400000u /* 2 MiB PS1 RAM + headroom */
+/* Scratchpad (0x1F800000, 1 KiB) and the hardware I/O ports right after it
+ * (0x1F801000-0x1F802FFF). The game writes the SPU voice registers directly
+ * (src/include/hw.h); here they are plain memory that the sound emulation
+ * reads, the way the chip latches the values the CPU stores. */
 #define PC_SCRATCH_BASE   0x1F800000u
-#define PC_SCRATCH_SIZE   0x00001000u
+#define PC_SCRATCH_SIZE   0x00003000u
+#define PC_SPU_REGS_BASE  0x1F801C00u /* 24 voices x 16 bytes, then globals */
 
 void pc_log(const char* fmt, ...);
 void pc_stub_hit(const char* name);

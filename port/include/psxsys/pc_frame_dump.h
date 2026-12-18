@@ -1,0 +1,12 @@
+/* Frame dump to image files (port/src/frame_dump.c). */
+#pragma once
+
+/* Enables dumping every `every`-th displayed frame into directory `dir`
+ * (which must exist). Returns 1 on success. */
+int pc_frame_dump_init(const char* dir, int every);
+
+/* Called once per displayed frame. */
+void pc_frame_dump_frame(void);
+
+/* Writes the whole VRAM as a PPM image. Returns 1 on success. */
+int pc_vram_dump(const char* path);

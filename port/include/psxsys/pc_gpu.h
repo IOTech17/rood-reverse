@@ -1,0 +1,47 @@
+/* PS1 GPU emulation (port/src/gpu.c) and frame output.
+ *
+ * The game builds GPU command packets in RAM and hands them to libgpu
+ * (DrawOTag/DrawPrim). This module executes them against an emulated
+ * 1024x512 16-bit VRAM with a software rasterizer that follows the hardware
+ * rules (affine texturing, CLUTs, semi-transparency, mask bit, dithering).
+ *
+ * It is the reference implementation: the OpenGL and Vulkan renderers will be
+ * validated against its output.
+ */
+#pragma once
+#include <stdint.h>
+
+#define PC_VRAM_W 1024
+#define PC_VRAM_H 512
+
+/* Display configuration set by PutDispEnv / SetDispMask. */
+typedef struct {
+    int x, y;      /* top-left of the displayed area in VRAM */
+    int w, h;      /* visible size in pixels */
+    int rgb24;     /* 24-bit mode (movies): 3 bytes per pixel in VRAM */
+    int enabled;   /* SetDispMask(1) */
+} PcDisplay;
+
+extern uint16_t pc_vram[PC_VRAM_H][PC_VRAM_W];
+extern PcDisplay pc_display;
+
+void pc_gpu_reset(void);
+
+/* Executes `words` 32-bit words of GP0 commands (one OT packet body). */
+void pc_gpu_exec(const uint32_t* words, int count);
+
+/* Walks an ordering table linked list starting at `packet` (a RAM pointer). */
+void pc_gpu_draw_list(const uint32_t* packet);
+
+/* VRAM transfers (rect in VRAM pixels, data packed as 16-bit pixels). */
+void pc_gpu_load(int x, int y, int w, int h, const uint16_t* src);
+void pc_gpu_store(int x, int y, int w, int h, uint16_t* dst);
+void pc_gpu_move(int sx, int sy, int dx, int dy, int w, int h);
+void pc_gpu_fill(int x, int y, int w, int h, uint32_t rgb24);
+
+/* Converts the displayed area to 8-bit RGB (w*h*3 bytes, w/h from
+ * pc_display). Returns 0 if the display is off or the buffer is too small. */
+int pc_gpu_snapshot(uint8_t* rgb, int capacity, int* w, int* h);
+
+/* Delivers the DrawSync callback after a list has been drawn. */
+void pc_gpu_poll_callbacks(void);

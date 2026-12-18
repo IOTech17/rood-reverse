@@ -13,7 +13,7 @@ endif()
 # Flags for the decompiled game sources (kept close to the original build).
 add_compile_options(-fno-pic -fno-stack-protector)
 set(GAME_FLAGS -std=gnu89 -w -fno-builtin -fno-strict-aliasing -fwrapv -fcommon
-    -include ${CMAKE_CURRENT_SOURCE_DIR}/include/port_compat.h --embed-dir=${ROOT})
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys/port_compat.h --embed-dir=${ROOT})
 set(GAME_DEFS PLATFORM_PC NON_MATCHING OBJDIFF _LANGUAGE_C)
 set(GAME_INCS ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys ${ROOT}/src/include ${ROOT})
 
@@ -37,6 +37,11 @@ foreach(u IN LISTS UNITS)
 endforeach()
 set(VS_UNITS ${UNITS} CACHE INTERNAL "")
 
+# The PS1 build passes the byte size of the titleScreenBg block (TITLE.PRG,
+# measured from the converted asset); same value as in src/assets_list.h.
+set_source_files_properties(${ROOT}/src/TITLE/TITLE.PRG/22C.c
+    PROPERTIES COMPILE_DEFINITIONS MENUBGSZ=0x366D4)
+
 # Platform layer and the executable.
 file(GLOB PORT_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 set(UNIT_OBJS "")
@@ -44,8 +49,11 @@ foreach(u IN LISTS UNITS)
     list(APPEND UNIT_OBJS $<TARGET_OBJECTS:${u}>)
 endforeach()
 add_executable(vagrantstory ${PORT_SRC} ${UNIT_OBJS})
+# Platform sources include the PsyQ headers (after the system ones) so they
+# implement the libraries with the exact PS1 types and constants.
 target_include_directories(vagrantstory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys)
-target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall)
+target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall -Wextra
+    $<$<COMPILE_LANGUAGE:C>:-idirafter ${ROOT}/include/psx>)
 # Executable placed inside the PS1 24-bit address window (see pc_platform.h).
 target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
     -Wl,--defsym=vs_scratch=0x1F800000

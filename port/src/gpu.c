@@ -1,0 +1,701 @@
+/* Software PS1 GPU: GP0 command interpreter and rasterizer.
+ *
+ * Reference for the hardware behaviour: psx-spx, "GPU Render Polygon / Line /
+ * Rectangle Commands", "GPU Rendering Attributes", "GPU Memory Transfer
+ * Commands". Summary of the rules implemented here:
+ *
+ *  - VRAM is 1024x512 pixels of 15-bit BGR555 colour + 1 mask bit (bit 15).
+ *  - Vertex coordinates are signed 11-bit; the drawing offset (E5) is added
+ *    and the result is clipped to the drawing area (E3/E4).
+ *  - Polygons are drawn as triangles (a quad is v0v1v2 + v1v2v3). Pixels on
+ *    the right and bottom edges are not drawn. Polygons larger than 1023x511
+ *    are rejected, as on hardware.
+ *  - Texturing is affine (no perspective correction) from a 256x256 texture
+ *    page in 4-bit or 8-bit palette mode (palette = CLUT row in VRAM) or
+ *    direct 15-bit mode. Texel 0x0000 is transparent. Colour modulation is
+ *    texel * vertex colour / 128.
+ *  - Semi-transparency (4 blend modes) applies to untextured semi-transparent
+ *    primitives, and to textured ones only for texels with bit 15 set.
+ *  - Mask bit: E6 can force bit 15 on written pixels and/or protect pixels
+ *    whose bit 15 is already set.
+ *  - Dithering (E1 bit 9) applies to shaded / modulated primitives.
+ */
+#include "pc_gpu.h"
+#include "pc_platform.h"
+
+#include <string.h>
+
+uint16_t pc_vram[PC_VRAM_H][PC_VRAM_W];
+PcDisplay pc_display;
+
+/* Rendering state set by the E1-E6 environment commands. */
+static struct {
+    int texPageX, texPageY;   /* texture page base in VRAM pixels */
+    int texDepth;             /* 0: 4-bit CLUT, 1: 8-bit CLUT, 2: 15-bit direct */
+    int blendMode;            /* semi-transparency mode 0-3 */
+    int dither;
+    int drawToDisplay;        /* unused: we never skip display lines */
+    int texWinMaskX, texWinMaskY, texWinOffX, texWinOffY; /* in 8-pixel units */
+    int clipX0, clipY0, clipX1, clipY1; /* inclusive drawing area */
+    int offsetX, offsetY;
+    int setMask, checkMask;
+} st;
+
+/* Attributes of the primitive being drawn. */
+typedef struct {
+    int textured, raw, semi, gouraud;
+    int clutX, clutY;
+} PrimInfo;
+
+typedef struct {
+    int x, y;
+    int r, g, b;
+    int u, v;
+} Vertex;
+
+static const int ditherTable[4][4] = {
+    { -4, 0, -3, 1 },
+    { 2, -2, 3, -1 },
+    { -3, 1, -4, 0 },
+    { 3, -1, 2, -2 },
+};
+
+void pc_gpu_reset(void)
+{
+    memset(&st, 0, sizeof st);
+    st.clipX1 = PC_VRAM_W - 1;
+    st.clipY1 = PC_VRAM_H - 1;
+    memset(&pc_display, 0, sizeof pc_display);
+    pc_display.w = 320;
+    pc_display.h = 240;
+}
+
+/* ---- Small helpers ------------------------------------------------------ */
+
+static int sext11(uint32_t v) { return (int)((v & 0x7FF) ^ 0x400) - 0x400; }
+
+static int clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+static uint16_t rgb24_to_15(uint32_t c)
+{
+    return (uint16_t)(((c >> 3) & 0x1F) | (((c >> 11) & 0x1F) << 5) | (((c >> 19) & 0x1F) << 10));
+}
+
+static void set_tpage(uint32_t v)
+{
+    st.texPageX = (int)(v & 0xF) * 64;
+    st.texPageY = (int)((v >> 4) & 1) * 256;
+    st.blendMode = (int)(v >> 5) & 3;
+    st.texDepth = (int)(v >> 7) & 3;
+    if (st.texDepth == 3) {
+        st.texDepth = 2; /* reserved value behaves as 15-bit */
+    }
+    st.dither = (int)(v >> 9) & 1;
+    st.drawToDisplay = (int)(v >> 10) & 1;
+}
+
+/* Reads one texel (as stored in VRAM) at texture coordinates u, v. */
+static uint16_t fetch_texel(const PrimInfo* p, int u, int v)
+{
+    int x, y;
+    u &= 0xFF;
+    v &= 0xFF;
+    /* Texture window: replaces the masked bits with the offset bits. */
+    u = (u & ~(st.texWinMaskX * 8)) | ((st.texWinOffX & st.texWinMaskX) * 8);
+    v = (v & ~(st.texWinMaskY * 8)) | ((st.texWinOffY & st.texWinMaskY) * 8);
+    y = (st.texPageY + v) & (PC_VRAM_H - 1);
+    switch (st.texDepth) {
+    case 0: { /* 4 bits per pixel: 4 texels per VRAM word */
+        uint16_t word = pc_vram[y][(st.texPageX + u / 4) & (PC_VRAM_W - 1)];
+        int index = (word >> ((u & 3) * 4)) & 0xF;
+        return pc_vram[p->clutY & (PC_VRAM_H - 1)][(p->clutX + index) & (PC_VRAM_W - 1)];
+    }
+    case 1: { /* 8 bits per pixel: 2 texels per VRAM word */
+        uint16_t word = pc_vram[y][(st.texPageX + u / 2) & (PC_VRAM_W - 1)];
+        int index = (word >> ((u & 1) * 8)) & 0xFF;
+        return pc_vram[p->clutY & (PC_VRAM_H - 1)][(p->clutX + index) & (PC_VRAM_W - 1)];
+    }
+    default:
+        x = (st.texPageX + u) & (PC_VRAM_W - 1);
+        return pc_vram[y][x];
+    }
+}
+
+static uint16_t blend(uint16_t back, uint16_t front)
+{
+    int br = back & 0x1F, bg = (back >> 5) & 0x1F, bb = (back >> 10) & 0x1F;
+    int fr = front & 0x1F, fg = (front >> 5) & 0x1F, fb = (front >> 10) & 0x1F;
+    int r, g, b;
+    switch (st.blendMode) {
+    case 0:
+        r = (br + fr) >> 1;
+        g = (bg + fg) >> 1;
+        b = (bb + fb) >> 1;
+        break;
+    case 1:
+        r = br + fr;
+        g = bg + fg;
+        b = bb + fb;
+        break;
+    case 2:
+        r = br - fr;
+        g = bg - fg;
+        b = bb - fb;
+        break;
+    default:
+        r = br + (fr >> 2);
+        g = bg + (fg >> 2);
+        b = bb + (fb >> 2);
+        break;
+    }
+    r = r < 0 ? 0 : r > 31 ? 31 : r;
+    g = g < 0 ? 0 : g > 31 ? 31 : g;
+    b = b < 0 ? 0 : b > 31 ? 31 : b;
+    return (uint16_t)(r | (g << 5) | (b << 10) | (front & 0x8000));
+}
+
+/* Writes one pixel with colour (r, g, b in 0-255) or texel, applying
+ * modulation, dithering, semi-transparency and the mask bit. */
+static void plot(const PrimInfo* p, int x, int y, int r, int g, int b, int u, int v, int dither)
+{
+    uint16_t* dst;
+    uint16_t out;
+    int semi = p->semi;
+
+    if (x < st.clipX0 || x > st.clipX1 || y < st.clipY0 || y > st.clipY1) {
+        return;
+    }
+    dst = &pc_vram[y][x];
+    if (st.checkMask && (*dst & 0x8000)) {
+        return;
+    }
+    if (p->textured) {
+        uint16_t t = fetch_texel(p, u, v);
+        if (t == 0) {
+            return; /* fully transparent texel */
+        }
+        semi = semi && (t & 0x8000);
+        if (p->raw) {
+            out = t;
+        } else {
+            /* Expand to 8 bits, modulate (128 = 1.0), dither, back to 5. */
+            int tr = (t & 0x1F) << 3, tg = ((t >> 5) & 0x1F) << 3, tb = ((t >> 10) & 0x1F) << 3;
+            int d = dither ? ditherTable[y & 3][x & 3] : 0;
+            tr = clamp255((tr * r >> 7) + d);
+            tg = clamp255((tg * g >> 7) + d);
+            tb = clamp255((tb * b >> 7) + d);
+            out = (uint16_t)((tr >> 3) | ((tg >> 3) << 5) | ((tb >> 3) << 10) | (t & 0x8000));
+        }
+    } else {
+        int d = dither ? ditherTable[y & 3][x & 3] : 0;
+        r = clamp255(r + d);
+        g = clamp255(g + d);
+        b = clamp255(b + d);
+        out = (uint16_t)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
+    }
+    if (semi) {
+        out = blend(*dst, out);
+    }
+    if (st.setMask) {
+        out |= 0x8000;
+    }
+    *dst = out;
+}
+
+/* ---- Triangles ---------------------------------------------------------- */
+
+/* Twice the signed area of (a, b, c); positive when counter-clockwise in
+ * screen space (y down). */
+static int64_t edge(const Vertex* a, const Vertex* b, int x, int y)
+{
+    return (int64_t)(b->x - a->x) * (y - a->y) - (int64_t)(b->y - a->y) * (x - a->x);
+}
+
+/* Top-left fill rule: pixels exactly on a right or bottom edge are skipped. */
+static int is_top_left(const Vertex* a, const Vertex* b)
+{
+    int dx = b->x - a->x, dy = b->y - a->y;
+    return (dy < 0) || (dy == 0 && dx > 0);
+}
+
+static int64_t interp(int64_t w0, int64_t w1, int64_t w2, int a0, int a1, int a2, int64_t area)
+{
+    return (w0 * a0 + w1 * a1 + w2 * a2) / area;
+}
+
+static void draw_triangle(const PrimInfo* p, Vertex a, Vertex b, Vertex c)
+{
+    int minX, minY, maxX, maxY, x, y;
+    int64_t area;
+    int dither;
+
+    /* Hardware rejects triangles spanning more than 1023 x 511 pixels. */
+    minX = a.x < b.x ? (a.x < c.x ? a.x : c.x) : (b.x < c.x ? b.x : c.x);
+    maxX = a.x > b.x ? (a.x > c.x ? a.x : c.x) : (b.x > c.x ? b.x : c.x);
+    minY = a.y < b.y ? (a.y < c.y ? a.y : c.y) : (b.y < c.y ? b.y : c.y);
+    maxY = a.y > b.y ? (a.y > c.y ? a.y : c.y) : (b.y > c.y ? b.y : c.y);
+    if (maxX - minX > 1023 || maxY - minY > 511) {
+        return;
+    }
+    area = edge(&a, &b, c.x, c.y);
+    if (area == 0) {
+        return;
+    }
+    if (area < 0) { /* make the winding counter-clockwise */
+        Vertex t = b;
+        b = c;
+        c = t;
+        area = -area;
+    }
+    if (minX < st.clipX0) minX = st.clipX0;
+    if (minY < st.clipY0) minY = st.clipY0;
+    if (maxX > st.clipX1) maxX = st.clipX1;
+    if (maxY > st.clipY1) maxY = st.clipY1;
+
+    dither = st.dither && (p->gouraud || (p->textured && !p->raw));
+    for (y = minY; y <= maxY; ++y) {
+        for (x = minX; x <= maxX; ++x) {
+            int64_t w0 = edge(&b, &c, x, y);
+            int64_t w1 = edge(&c, &a, x, y);
+            int64_t w2 = edge(&a, &b, x, y);
+            int r, g, bl, u, v;
+            if (w0 < 0 || w1 < 0 || w2 < 0) {
+                continue;
+            }
+            if ((w0 == 0 && !is_top_left(&b, &c)) || (w1 == 0 && !is_top_left(&c, &a))
+                || (w2 == 0 && !is_top_left(&a, &b))) {
+                continue;
+            }
+            if (p->gouraud) {
+                r = (int)interp(w0, w1, w2, a.r, b.r, c.r, area);
+                g = (int)interp(w0, w1, w2, a.g, b.g, c.g, area);
+                bl = (int)interp(w0, w1, w2, a.b, b.b, c.b, area);
+            } else {
+                r = a.r;
+                g = a.g;
+                bl = a.b;
+            }
+            u = p->textured ? (int)interp(w0, w1, w2, a.u, b.u, c.u, area) : 0;
+            v = p->textured ? (int)interp(w0, w1, w2, a.v, b.v, c.v, area) : 0;
+            plot(p, x, y, r, g, bl, u, v, dither);
+        }
+    }
+}
+
+/* ---- Lines and rectangles ---------------------------------------------- */
+
+static void draw_line(const PrimInfo* p, Vertex a, Vertex b)
+{
+    int dx = b.x - a.x, dy = b.y - a.y;
+    int steps = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+    int i;
+    int dither = st.dither && p->gouraud;
+
+    if ((dx < 0 ? -dx : dx) > 1023 || (dy < 0 ? -dy : dy) > 511) {
+        return;
+    }
+    for (i = 0; i <= steps; ++i) {
+        int x = steps ? a.x + (dx * i + (dx >= 0 ? steps / 2 : -steps / 2)) / steps : a.x;
+        int y = steps ? a.y + (dy * i + (dy >= 0 ? steps / 2 : -steps / 2)) / steps : a.y;
+        int r = steps ? a.r + (b.r - a.r) * i / steps : a.r;
+        int g = steps ? a.g + (b.g - a.g) * i / steps : a.g;
+        int bl = steps ? a.b + (b.b - a.b) * i / steps : a.b;
+        plot(p, x, y, r, g, bl, 0, 0, dither);
+    }
+}
+
+static void draw_rect(const PrimInfo* p, Vertex a, int w, int h)
+{
+    int x, y;
+    for (y = 0; y < h; ++y) {
+        for (x = 0; x < w; ++x) {
+            plot(p, a.x + x, a.y + y, a.r, a.g, a.b, a.u + x, a.v + y, 0);
+        }
+    }
+}
+
+/* ---- Command decoding --------------------------------------------------- */
+
+static void decode_color(uint32_t w, Vertex* v)
+{
+    v->r = (int)(w & 0xFF);
+    v->g = (int)((w >> 8) & 0xFF);
+    v->b = (int)((w >> 16) & 0xFF);
+}
+
+static void decode_xy(uint32_t w, Vertex* v)
+{
+    v->x = sext11(sext11(w) + st.offsetX);
+    v->y = sext11(sext11(w >> 16) + st.offsetY);
+}
+
+static void decode_uv(uint32_t w, Vertex* v)
+{
+    v->u = (int)(w & 0xFF);
+    v->v = (int)((w >> 8) & 0xFF);
+}
+
+/* Number of words of the GP0 command starting with `cmd` (polylines: minimum). */
+static int command_words(uint32_t cmd)
+{
+    int op = (int)(cmd >> 24);
+    if (op >= 0x20 && op < 0x40) {
+        int verts = (op & 0x08) ? 4 : 3;
+        int tex = (op & 0x04) ? 1 : 0;
+        int shaded = (op & 0x10) ? 1 : 0;
+        return 1 + verts * (1 + tex) + (shaded ? verts - 1 : 0);
+    }
+    if (op >= 0x40 && op < 0x60) {
+        return (op & 0x10) ? 4 : 3;
+    }
+    if (op >= 0x60 && op < 0x80) {
+        return 2 + ((op & 0x04) ? 1 : 0) + (((op >> 3) & 3) == 0 ? 1 : 0);
+    }
+    switch (op) {
+    case 0x02: return 3;
+    default:
+        if (op >= 0x80 && op < 0xA0) return 4;
+        if (op >= 0xA0 && op < 0xE0) return 3; /* plus data for 0xA0 */
+        return 1;
+    }
+}
+
+static int exec_polygon(const uint32_t* w, int avail)
+{
+    uint32_t cmd = w[0];
+    int op = (int)(cmd >> 24);
+    PrimInfo p;
+    Vertex v[4];
+    int verts = (op & 0x08) ? 4 : 3;
+    int i, k = 1;
+    int need = command_words(cmd);
+
+    if (need > avail) {
+        return avail;
+    }
+    p.gouraud = (op & 0x10) != 0;
+    p.textured = (op & 0x04) != 0;
+    p.semi = (op & 0x02) != 0;
+    p.raw = (op & 0x01) != 0;
+    p.clutX = p.clutY = 0;
+    memset(v, 0, sizeof v);
+    for (i = 0; i < verts; ++i) {
+        if (i == 0) {
+            decode_color(cmd, &v[0]);
+        } else if (p.gouraud) {
+            decode_color(w[k++], &v[i]);
+        } else {
+            v[i].r = v[0].r;
+            v[i].g = v[0].g;
+            v[i].b = v[0].b;
+        }
+        decode_xy(w[k++], &v[i]);
+        if (p.textured) {
+            uint32_t uv = w[k++];
+            decode_uv(uv, &v[i]);
+            if (i == 0) { /* CLUT in the first UV word */
+                p.clutX = (int)((uv >> 16) & 0x3F) * 16;
+                p.clutY = (int)((uv >> 22) & 0x1FF);
+            } else if (i == 1) { /* texture page in the second */
+                uint32_t tp = (uv >> 16) & 0x1FF;
+                set_tpage((tp & 0x1FF) | ((uint32_t)st.dither << 9));
+            }
+        }
+    }
+    if (p.textured && p.raw) {
+        for (i = 0; i < verts; ++i) {
+            v[i].r = v[i].g = v[i].b = 128;
+        }
+    }
+    draw_triangle(&p, v[0], v[1], v[2]);
+    if (verts == 4) {
+        draw_triangle(&p, v[1], v[2], v[3]);
+    }
+    return need;
+}
+
+static int exec_line(const uint32_t* w, int avail)
+{
+    uint32_t cmd = w[0];
+    int op = (int)(cmd >> 24);
+    PrimInfo p;
+    Vertex a, b;
+    int k = 1;
+
+    memset(&p, 0, sizeof p);
+    p.gouraud = (op & 0x10) != 0;
+    p.semi = (op & 0x02) != 0;
+    memset(&a, 0, sizeof a);
+    decode_color(cmd, &a);
+    if (k >= avail) {
+        return avail;
+    }
+    decode_xy(w[k++], &a);
+    for (;;) {
+        b = a;
+        if (p.gouraud) {
+            if (k >= avail) break;
+            if ((op & 0x08) && (w[k] & 0xF000F000) == 0x50005000) { ++k; break; }
+            decode_color(w[k++], &b);
+        }
+        if (k >= avail) break;
+        if ((op & 0x08) && (w[k] & 0xF000F000) == 0x50005000) { ++k; break; }
+        decode_xy(w[k++], &b);
+        draw_line(&p, a, b);
+        a = b;
+        if (!(op & 0x08)) {
+            break; /* single segment */
+        }
+    }
+    return k;
+}
+
+static int exec_rect(const uint32_t* w, int avail)
+{
+    uint32_t cmd = w[0];
+    int op = (int)(cmd >> 24);
+    PrimInfo p;
+    Vertex a;
+    int width, height, k = 1;
+    int need = command_words(cmd);
+
+    if (need > avail) {
+        return avail;
+    }
+    memset(&p, 0, sizeof p);
+    memset(&a, 0, sizeof a);
+    p.textured = (op & 0x04) != 0;
+    p.semi = (op & 0x02) != 0;
+    p.raw = (op & 0x01) != 0;
+    decode_color(cmd, &a);
+    decode_xy(w[k++], &a);
+    if (p.textured) {
+        uint32_t uv = w[k++];
+        decode_uv(uv, &a);
+        p.clutX = (int)((uv >> 16) & 0x3F) * 16;
+        p.clutY = (int)((uv >> 22) & 0x1FF);
+        if (p.raw) {
+            a.r = a.g = a.b = 128;
+        }
+    }
+    switch ((op >> 3) & 3) {
+    case 0:
+        width = (int)(w[k] & 0x3FF);
+        height = (int)((w[k] >> 16) & 0x1FF);
+        ++k;
+        break;
+    case 1: width = height = 1; break;
+    case 2: width = height = 8; break;
+    default: width = height = 16; break;
+    }
+    draw_rect(&p, a, width, height);
+    return k;
+}
+
+void pc_gpu_fill(int x, int y, int w, int h, uint32_t rgb24)
+{
+    uint16_t c = rgb24_to_15(rgb24);
+    int i, j;
+    /* Fill ignores the drawing area and mask; coordinates wrap in VRAM. */
+    for (j = 0; j < h; ++j) {
+        for (i = 0; i < w; ++i) {
+            pc_vram[(y + j) & (PC_VRAM_H - 1)][(x + i) & (PC_VRAM_W - 1)] = c;
+        }
+    }
+}
+
+void pc_gpu_load(int x, int y, int w, int h, const uint16_t* src)
+{
+    int i, j;
+    if (src == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    for (j = 0; j < h; ++j) {
+        for (i = 0; i < w; ++i) {
+            uint16_t* dst = &pc_vram[(y + j) & (PC_VRAM_H - 1)][(x + i) & (PC_VRAM_W - 1)];
+            uint16_t pix = *src++;
+            if (st.checkMask && (*dst & 0x8000)) {
+                continue;
+            }
+            *dst = st.setMask ? (uint16_t)(pix | 0x8000) : pix;
+        }
+    }
+}
+
+void pc_gpu_store(int x, int y, int w, int h, uint16_t* dst)
+{
+    int i, j;
+    if (dst == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    for (j = 0; j < h; ++j) {
+        for (i = 0; i < w; ++i) {
+            *dst++ = pc_vram[(y + j) & (PC_VRAM_H - 1)][(x + i) & (PC_VRAM_W - 1)];
+        }
+    }
+}
+
+void pc_gpu_move(int sx, int sy, int dx, int dy, int w, int h)
+{
+    static uint16_t tmp[PC_VRAM_H * PC_VRAM_W];
+    if (w <= 0 || h <= 0 || w > PC_VRAM_W || h > PC_VRAM_H) {
+        return;
+    }
+    /* Through a temporary so overlapping copies behave like a snapshot. */
+    pc_gpu_store(sx, sy, w, h, tmp);
+    pc_gpu_load(dx, dy, w, h, tmp);
+}
+
+/* Width/height fields of transfer commands: 0 means the maximum. */
+static int size_field(uint32_t v, int max) { return v == 0 ? max : (int)v; }
+
+void pc_gpu_exec(const uint32_t* w, int count)
+{
+    int i = 0;
+    while (i < count) {
+        uint32_t cmd = w[i];
+        int op = (int)(cmd >> 24);
+        int avail = count - i;
+        int used = 1;
+
+        if (op >= 0x20 && op < 0x40) {
+            used = exec_polygon(w + i, avail);
+        } else if (op >= 0x40 && op < 0x60) {
+            used = exec_line(w + i, avail);
+        } else if (op >= 0x60 && op < 0x80) {
+            used = exec_rect(w + i, avail);
+        } else if (op == 0x02 && avail >= 3) {
+            int x = (int)(w[i + 1] & 0x3F0), y = (int)((w[i + 1] >> 16) & 0x1FF);
+            int fw = (int)(((w[i + 2] & 0x3FF) + 15) & ~15u), fh = (int)((w[i + 2] >> 16) & 0x1FF);
+            pc_gpu_fill(x, y, fw, fh, cmd & 0xFFFFFF);
+            used = 3;
+        } else if (op >= 0x80 && op < 0xA0 && avail >= 4) {
+            pc_gpu_move((int)(w[i + 1] & 0x3FF), (int)((w[i + 1] >> 16) & 0x1FF),
+                (int)(w[i + 2] & 0x3FF), (int)((w[i + 2] >> 16) & 0x1FF),
+                size_field(w[i + 3] & 0x3FF, PC_VRAM_W), size_field((w[i + 3] >> 16) & 0x1FF, PC_VRAM_H));
+            used = 4;
+        } else if (op >= 0xA0 && op < 0xC0 && avail >= 3) {
+            /* CPU-to-VRAM transfer embedded in the packet. */
+            int x = (int)(w[i + 1] & 0x3FF), y = (int)((w[i + 1] >> 16) & 0x1FF);
+            int tw = size_field(w[i + 2] & 0x3FF, PC_VRAM_W);
+            int th = size_field((w[i + 2] >> 16) & 0x1FF, PC_VRAM_H);
+            int dataWords = (tw * th + 1) / 2;
+            if (dataWords > avail - 3) {
+                dataWords = avail - 3;
+                th = dataWords * 2 / tw;
+            }
+            pc_gpu_load(x, y, tw, th, (const uint16_t*)(w + i + 3));
+            used = 3 + dataWords;
+        } else {
+            switch (op) {
+            case 0xE1: set_tpage(cmd); break;
+            case 0xE2:
+                st.texWinMaskX = (int)(cmd & 0x1F);
+                st.texWinMaskY = (int)((cmd >> 5) & 0x1F);
+                st.texWinOffX = (int)((cmd >> 10) & 0x1F);
+                st.texWinOffY = (int)((cmd >> 15) & 0x1F);
+                break;
+            case 0xE3:
+                st.clipX0 = (int)(cmd & 0x3FF);
+                st.clipY0 = (int)((cmd >> 10) & 0x1FF);
+                break;
+            case 0xE4:
+                st.clipX1 = (int)(cmd & 0x3FF);
+                st.clipY1 = (int)((cmd >> 10) & 0x1FF);
+                break;
+            case 0xE5:
+                st.offsetX = sext11(cmd);
+                st.offsetY = sext11(cmd >> 11);
+                break;
+            case 0xE6:
+                st.setMask = (int)(cmd & 1);
+                st.checkMask = (int)((cmd >> 1) & 1);
+                break;
+            default:
+                break; /* 0x00 nop, 0x01 cache flush, 0x1F irq: nothing to do */
+            }
+        }
+        if (used <= 0) {
+            used = 1; /* always make progress */
+        }
+        i += used;
+    }
+}
+
+/* Valid packet addresses: emulated PS1 RAM and the executable's data. */
+extern char __executable_start[];
+extern char _end[];
+
+static int packet_ok(uint32_t addr, int words)
+{
+    uint32_t end = addr + (uint32_t)words * 4 + 4;
+    int inRam = addr >= PC_PSX_RAM_BASE && end <= PC_PSX_RAM_BASE + PC_PSX_RAM_SIZE;
+    int inExe = addr >= (uint32_t)__executable_start && end <= (uint32_t)_end;
+    return (addr & 3) == 0 && (inRam || inExe);
+}
+
+void pc_gpu_draw_list(const uint32_t* packet)
+{
+    /* Each packet: header word = (length in words << 24) | next address (24
+     * bits, 0xFFFFFF terminates), then `length` command words. The PS1 RAM
+     * window is 0x80000000-0x80FFFFFF, so the full pointer is 0x80xxxxxx. */
+    uint32_t addr = (uint32_t)packet;
+    int guard = 1 << 20; /* protects against a corrupted, cyclic list */
+
+    while (guard-- > 0) {
+        const uint32_t* p = (const uint32_t*)addr;
+        uint32_t header, next;
+        int len;
+        if (!packet_ok(addr, 0)) {
+            pc_log("gpu: bad packet address 0x%08X, list abandoned", addr);
+            return;
+        }
+        header = p[0];
+        len = (int)(header >> 24);
+        next = header & 0xFFFFFF;
+        if (len > 0) {
+            if (!packet_ok(addr, len)) {
+                pc_log("gpu: packet at 0x%08X overruns memory, list abandoned", addr);
+                return;
+            }
+            pc_gpu_exec(p + 1, len);
+        }
+        if (next == 0xFFFFFF) {
+            return;
+        }
+        addr = 0x80000000u | next;
+    }
+    pc_log("gpu: ordering table too long or cyclic, stopped");
+}
+
+int pc_gpu_snapshot(uint8_t* rgb, int capacity, int* outW, int* outH)
+{
+    int w = pc_display.w, h = pc_display.h, x, y;
+    if (w <= 0 || h <= 0 || w > PC_VRAM_W || h > PC_VRAM_H || capacity < w * h * 3) {
+        return 0;
+    }
+    for (y = 0; y < h; ++y) {
+        int vy = (pc_display.y + y) & (PC_VRAM_H - 1);
+        for (x = 0; x < w; ++x) {
+            uint8_t* o = rgb + (y * w + x) * 3;
+            if (!pc_display.enabled) {
+                o[0] = o[1] = o[2] = 0;
+            } else if (pc_display.rgb24) {
+                /* 24-bit: 3 bytes per pixel packed in the 16-bit VRAM row. */
+                const uint8_t* row = (const uint8_t*)pc_vram[vy];
+                int byte = pc_display.x * 2 + x * 3;
+                o[0] = row[(byte + 0) % (PC_VRAM_W * 2)];
+                o[1] = row[(byte + 1) % (PC_VRAM_W * 2)];
+                o[2] = row[(byte + 2) % (PC_VRAM_W * 2)];
+            } else {
+                uint16_t c = pc_vram[vy][(pc_display.x + x) & (PC_VRAM_W - 1)];
+                o[0] = (uint8_t)(((c & 0x1F) << 3) | ((c & 0x1F) >> 2));
+                o[1] = (uint8_t)((((c >> 5) & 0x1F) << 3) | (((c >> 5) & 0x1F) >> 2));
+                o[2] = (uint8_t)((((c >> 10) & 0x1F) << 3) | (((c >> 10) & 0x1F) >> 2));
+            }
+        }
+    }
+    *outW = w;
+    *outH = h;
+    return 1;
+}

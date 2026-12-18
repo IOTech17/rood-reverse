@@ -1,0 +1,113 @@
+/* SPU (sound chip) memory and transfers: the part of PsyQ libspu the game
+ * needs before any sound is played.
+ *
+ * The PS1 SPU has 512 KiB of its own RAM holding ADPCM samples, reverb work
+ * area and streaming buffers. The game uploads data with SpuWrite (DMA) and
+ * is told the transfer is over by the transfer callback. We keep a real copy
+ * of SPU RAM here, so the voice/mixer emulation (TODO(audio)) can play from
+ * it later, and deliver the "transfer complete" callback on the next poll,
+ * outside the SpuWrite call, like the asynchronous DMA interrupt.
+ *
+ * Voice, volume and reverb functions are still no-op stubs (stubs_psyq.c).
+ */
+#include "pc_platform.h"
+#include "pc_spu.h"
+#include "psx_types.h"
+#include <libspu.h>
+
+#include <string.h>
+
+#define SPU_RAM_BYTES (512 * 1024)
+
+static u_char spuRam[SPU_RAM_BYTES];
+static u_long transferAddr;              /* byte address in SPU RAM */
+static SpuTransferCallbackProc transferCallback;
+static int transferPending;              /* a completion is waiting for the poll */
+
+const u_char* pc_spu_ram(void) { return spuRam; }
+
+void SpuInit(void) { memset(spuRam, 0, sizeof spuRam); }
+
+void SpuInitHot(void) {}
+
+void SpuStart(void) {}
+
+void SpuQuit(void) { transferPending = 0; }
+
+long SpuSetTransferMode(long mode)
+{
+    (void)mode; /* DMA vs. I/O transfer: no difference on PC */
+    return 0;
+}
+
+/* Addresses are byte offsets into SPU RAM (the hardware uses 8-byte units). */
+u_long SpuSetTransferStartAddr(u_long addr)
+{
+    if (addr >= SPU_RAM_BYTES) {
+        pc_log("spu: transfer address 0x%lX out of range", addr);
+        return 0;
+    }
+    transferAddr = addr & ~7ul;
+    return transferAddr;
+}
+
+SpuTransferCallbackProc SpuSetTransferCallback(SpuTransferCallbackProc func)
+{
+    SpuTransferCallbackProc old = transferCallback;
+    transferCallback = func;
+    return old;
+}
+
+/* Clamps a transfer to the end of SPU RAM. */
+static u_long clamp_size(u_long size)
+{
+    if (transferAddr + size > SPU_RAM_BYTES) {
+        pc_log("spu: transfer of %lu bytes at 0x%lX truncated", size, transferAddr);
+        return SPU_RAM_BYTES - transferAddr;
+    }
+    return size;
+}
+
+u_long SpuWrite(u_char* addr, u_long size)
+{
+    if (addr == NULL) {
+        return 0;
+    }
+    size = clamp_size(size);
+    memcpy(spuRam + transferAddr, addr, size);
+    transferPending = 1;
+    return size;
+}
+
+u_long SpuRead(u_char* addr, u_long size)
+{
+    if (addr == NULL) {
+        return 0;
+    }
+    size = clamp_size(size);
+    memcpy(addr, spuRam + transferAddr, size);
+    transferPending = 1;
+    return size;
+}
+
+/* flag 0: return status; flag 1: wait for completion. Ours are instant. */
+long SpuIsTransferCompleted(long flag)
+{
+    (void)flag;
+    if (transferPending) {
+        pc_spu_poll();
+    }
+    return 1;
+}
+
+void pc_spu_poll(void)
+{
+    /* Cleared first: the callback may start the next transfer (streaming). */
+    if (transferPending) {
+        SpuTransferCallbackProc cb = transferCallback;
+        transferPending = 0;
+        if (cb != NULL) {
+            cb();
+        }
+    }
+}

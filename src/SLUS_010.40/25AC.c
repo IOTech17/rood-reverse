@@ -2,6 +2,9 @@
 // https://github.com/jdperos/chrono-cross-decomp/blob/master/src/slps_023.64/system/sound.c
 
 #include "common.h"
+#ifdef PLATFORM_PC
+#include "pc_timing.h"
+#endif
 #include "25ACPrivate.h"
 #include "hw.h"
 #include "src/include/sound.h"
@@ -1022,7 +1025,11 @@ static void WaitForSpuTransfer(void)
 {
     if (g_bSpuTransferring == 1) {
         do {
-
+#ifdef PLATFORM_PC
+            // The PS1 clears the flag from the DMA interrupt; on PC interrupts
+            // are delivered at poll points, so poll while waiting.
+            pc_timing_poll();
+#endif
         } while (g_bSpuTransferring == 1);
     }
 }
