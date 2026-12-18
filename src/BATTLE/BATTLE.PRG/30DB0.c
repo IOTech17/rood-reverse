@@ -3023,6 +3023,15 @@ int func_8009E4B0(int arg0)
 
 void func_8009E5C4(int actorId)
 {
+#ifdef PLATFORM_PC
+    /* Game bug: called for all 16 slots, empty ones included. On the PS1 the
+     * NULL read returns BIOS data (not 0x63/0xC7), so func_8009E700 runs, and
+     * it handles an empty slot itself. Do the same without the read. */
+    if (D_800F4538[actorId] == NULL) {
+        func_8009E700(actorId, 1);
+        return;
+    }
+#endif
     if ((D_800F4538[actorId]->animationId != 0x63)
         && (D_800F4538[actorId]->animationId != 0xC7)) {
         func_8009E700(actorId, 1);

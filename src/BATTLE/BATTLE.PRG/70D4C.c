@@ -6,6 +6,9 @@
 #include <abs.h>
 
 #ifdef NON_MATCHING
+/* Decompilation fix: the original code reads the actor's slot (field at
+ * offset 4, "lw ..., 0x4(...)") in this file's functions, not `id`
+ * (offset 0x18). Verified against the assembly of each function. */
 
 int func_800D954C(func_800E78F4_t* arg0, vs_TilePosition arg1)
 {
@@ -43,14 +46,14 @@ int func_800D954C(func_800E78F4_t* arg0, vs_TilePosition arg1)
         int dz;
         int radius;
 
-        if (actor->id == arg0->unk88) {
+        if (actor->slot == arg0->unk88) {
             continue;
         }
 
-        model = D_800F4538[actor->id];
-        other = ((func_800E78F4_t**)0x1F80037C)[actor->id];
+        model = D_800F4538[actor->slot];
+        other = ((func_800E78F4_t**)0x1F80037C)[actor->slot];
 
-        if (actor->id == 0 || (model->unk0.unkA_0 == 0 && model->unk0.unkA_3 == 0)) {
+        if (actor->slot == 0 || (model->unk0.unkA_0 == 0 && model->unk0.unkA_3 == 0)) {
             position = &model->unk0.position;
         } else {
             position = &other->unk174;
@@ -219,14 +222,14 @@ int func_800D98E8(func_800E78F4_t* arg0, int arg1)
         int dz;
         int radius;
 
-        if (actor->id == arg0->unk88) {
+        if (actor->slot == arg0->unk88) {
             continue;
         }
 
-        model = D_800F4538[actor->id];
-        other = ((func_800E78F4_t**)0x1F80037C)[actor->id];
+        model = D_800F4538[actor->slot];
+        other = ((func_800E78F4_t**)0x1F80037C)[actor->slot];
 
-        if (actor->id == 0 || (model->unk0.unkA_0 == 0 && model->unk0.unkA_3 == 0)) {
+        if (actor->slot == 0 || (model->unk0.unkA_0 == 0 && model->unk0.unkA_3 == 0)) {
             position = &model->unk0.position;
         } else {
             position = &other->unk174;
@@ -245,7 +248,7 @@ int func_800D98E8(func_800E78F4_t* arg0, int arg1)
 
         if (ABS(dx) <= radius && ABS(dz) <= radius
             && ABS(dy) <= (arg0->unkB8 + other->unkB8) >> 1) {
-            result = actor->id + 1;
+            result = actor->slot + 1;
             break;
         }
     }

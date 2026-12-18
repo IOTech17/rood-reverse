@@ -615,6 +615,14 @@ int removeActorById(u_int actorId, int arg1)
             func_800E7454(actor);
 
             for (i = 0; i < 16; ++i) {
+#ifdef PLATFORM_PC
+                /* Game bug: empty slots (NULL) are read too. On the PS1
+                 * address 0 is readable RAM whose contents never match an
+                 * actor, so skipping them is the same behaviour. */
+                if (vs_battle_actors[i] == NULL) {
+                    continue;
+                }
+#endif
                 if (vs_battle_actors[i]->next == actor) {
                     vs_battle_actors[i]->next = actor->next;
                     break;
@@ -3534,6 +3542,15 @@ void func_80070F28(int arg0)
     D_800F19CC->unk0 = 0;
 
     if (D_800F19CC->unk8.unk4.unk0.hit.targetActor == 0) {
+#ifdef PLATFORM_PC
+        /* Game bug: D_800F18EC is the menu the action was chosen from and is
+         * NULL for actions that did not come from a menu (scripted fights).
+         * On the PS1 this reads and clears a byte of low memory, which never
+         * holds 7 or 8, so nothing else happens: skip it here. */
+        if (D_800F18EC == NULL) {
+            goto pc_no_menu;
+        }
+#endif
         if (D_800F18EC->unk2 != 7) {
             if (D_800F18EC->unk2 == 8) {
                 removeMiscItem(D_800F18EC->executeAbility.u16[1]);
@@ -3543,6 +3560,9 @@ void func_80070F28(int arg0)
     } else {
         func_800D82A8(D_800F19CC->unk8.unk4.unk0.hit.targetActor);
     }
+#ifdef PLATFORM_PC
+pc_no_menu:
+#endif
     freeMenuItems();
     if (arg0 == 0) {
         func_80070CAC();

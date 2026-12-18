@@ -6,6 +6,9 @@
 #include <rand.h>
 
 #ifdef NON_MATCHING
+/* Decompilation fix: the original code reads the actor's slot (field at
+ * offset 4, "lw ..., 0x4(...)") in this file's functions, not `id`
+ * (offset 0x18). Verified against the assembly of each function. */
 
 void func_800DC19C(func_800E78F4_t* arg0)
 {
@@ -115,10 +118,10 @@ void func_800DC424(func_800DC888_t* arg0)
     Actor* actor = vs_battle_actors[0];
 
     do {
-        func_800DC888_t* row = &arg0[actor->id];
+        func_800DC888_t* row = &arg0[actor->slot];
         vs_ActorStats* stats = actor->stats;
 
-        row->unk0_0 = actor->id;
+        row->unk0_0 = actor->slot;
         row->unk0_4 = 0;
         row->unk4 = stats->currentHP;
         row->unk6 = stats->maxHP;
@@ -299,15 +302,17 @@ void func_800DC810(D_800F19CC_t2* arg0)
 {
     Actor* actor = vs_battle_actors[0];
 
+    /* Indexed by the actor's slot (field at offset 4, as in the original
+     * code: "lw $t0, 0x4($s0)"); `id` was a decompilation error. */
     do {
-        func_800DD000(D_800F5878[actor->id], arg0);
+        func_800DD000(D_800F5878[actor->slot], arg0);
         actor = actor->next;
     } while (actor != NULL);
 
     actor = vs_battle_actors[0];
 
     do {
-        func_800DD344(D_800F5878[actor->id]);
+        func_800DD344(D_800F5878[actor->slot]);
         actor = actor->next;
     } while (actor != NULL);
 }

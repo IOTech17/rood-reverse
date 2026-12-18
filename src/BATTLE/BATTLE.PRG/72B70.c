@@ -6,6 +6,9 @@
 #include <libgte.h>
 
 #ifdef NON_MATCHING
+/* Decompilation fix: the original code reads the actor's slot (field at
+ * offset 4, "lw ..., 0x4(...)") in this file's functions, not `id`
+ * (offset 0x18). Verified against the assembly of each function. */
 
 int func_800DB370(func_800E78F4_t* arg0, int arg1, int arg2, int arg3)
 {
@@ -171,8 +174,8 @@ int func_800DB61C(func_800E78F4_t* arg0, int arg1)
     int count = 0;
 
     do {
-        if (arg0->unk1A4[actor->id].unk0_5 && arg0->unk1A4[actor->id].unk0_6 == 3) {
-            entry = D_800F4538[actor->id];
+        if (arg0->unk1A4[actor->slot].unk0_5 && arg0->unk1A4[actor->slot].unk0_6 == 3) {
+            entry = D_800F4538[actor->slot];
             ++count;
             sumX += entry->unk0.position.vx;
             sumZ += entry->unk0.position.vz;
@@ -468,8 +471,8 @@ int func_800DBCEC(func_800E78F4_t* arg0, int arg1)
     // The walk starts at vs_battle_actors itself, so the first pass reads the array as an
     // actor and uses vs_battle_actors[1] as its id.
     for (actor = (Actor*)vs_battle_actors; actor != NULL; actor = actor->next) {
-        if (arg0->unk1A4[actor->id].unk0_6 == 3
-            && func_800E45F4(D_800F4538[actor->id]->unk0.currentTile,
+        if (arg0->unk1A4[actor->slot].unk0_6 == 3
+            && func_800E45F4(D_800F4538[actor->slot]->unk0.currentTile,
                    D_800F45E0[arg1]->unk0.currentTile)
                    < 3) {
             return 0;

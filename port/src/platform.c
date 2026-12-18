@@ -131,6 +131,9 @@ static void install_crash_handler(void)
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
+    /* abort(), failed fortify checks, and the QA tool's hang watchdog
+     * (port/tools/qa_play.py sends SIGABRT to see where the game is stuck). */
+    sigaction(SIGABRT, &sa, NULL);
 }
 
 /* End of the executable's data, from the linker. */
@@ -197,7 +200,9 @@ static void usage(const char* argv0)
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
         "  --dump-audio FILE  also write the game's audio to a WAV file\n"
         "  --press LIST       scripted input for tests: FRAME:BUTTON[+BUTTON][,...]\n"
-        "                     e.g. 1800:start,1900:cross (held for 4 frames)\n"
+        "                     e.g. 1800:start,1900:cross (held for 4 frames);\n"
+        "                     FRAME:BUTTON/HOLD holds for HOLD frames (1-3600)\n"
+        "  --press-file FILE  same list read from FILE (commas or one per line)\n"
         "  --dump-frames DIR  write displayed frames as PPM images into DIR\n"
         "  --dump-every N     only dump every N-th frame (default 1)\n"
         "  --max-frames N     exit after N displayed frames (for tests)\n"
@@ -207,15 +212,19 @@ static void usage(const char* argv0)
 
 static long maxFrames;   /* 0 = run until the game exits */
 
-/* --press: scripted button presses for automated tests. Each press holds
- * its buttons for PRESS_FRAMES displayed frames. */
-#define MAX_PRESSES  64
+/* --press / --press-file: scripted button presses for automated tests.
+ * Each press holds its buttons for `hold` displayed frames (default
+ * PRESS_FRAMES). The list grows as needed, up to MAX_PRESSES entries. */
+#define MAX_PRESSES  200000
 #define PRESS_FRAMES 4
-static struct {
+#define MAX_HOLD     3600
+typedef struct {
     long frame;
+    long hold;
     uint16_t buttons;
-} presses[MAX_PRESSES];
-static int pressCount;
+} Press;
+static Press* presses;
+static int pressCount, pressCapacity;
 
 static const struct {
     const char* name;
@@ -228,7 +237,9 @@ static const struct {
     { "start", PC_BTN_START }, { "select", PC_BTN_SELECT },
 };
 
-/* Parses "FRAME:BUTTON[+BUTTON...][,FRAME:BUTTON...]", e.g. "1800:start". */
+/* Parses "FRAME:BUTTON[+BUTTON...][/HOLD][,FRAME:...]", e.g. "1800:start" or
+ * "2000:up+cross/30" (held for 30 frames). Newlines also separate entries
+ * (for --press-file). */
 static int parse_presses(const char* spec)
 {
     const char* p = spec;
@@ -236,13 +247,14 @@ static int parse_presses(const char* spec)
         char* end;
         long frame = strtol(p, &end, 10);
         uint16_t buttons = 0;
-        if (end == p || *end != ':' || frame < 0 || frame > LONG_MAX - PRESS_FRAMES
+        long hold = PRESS_FRAMES;
+        if (end == p || *end != ':' || frame < 0 || frame > LONG_MAX - MAX_HOLD
             || *p < '0' || *p > '9' || pressCount >= MAX_PRESSES) {
             return 0;
         }
         p = end + 1;
         for (;;) {
-            size_t len = strcspn(p, "+,");
+            size_t len = strcspn(p, "+,/\n");
             size_t i;
             int found = 0;
             for (i = 0; i < sizeof buttonNames / sizeof buttonNames[0]; ++i) {
@@ -260,13 +272,34 @@ static int parse_presses(const char* spec)
             }
             ++p;
         }
+        if (*p == '/') {
+            hold = strtol(p + 1, &end, 10);
+            if (end == p + 1 || p[1] < '0' || p[1] > '9' || hold < 1 || hold > MAX_HOLD) {
+                return 0;
+            }
+            p = end;
+        }
+        if (pressCount == pressCapacity) {
+            int cap = pressCapacity ? pressCapacity * 2 : 64;
+            Press* grown = realloc(presses, (size_t)cap * sizeof *grown);
+            if (grown == NULL) {
+                return 0;
+            }
+            presses = grown;
+            pressCapacity = cap;
+        }
         presses[pressCount].frame = frame;
+        presses[pressCount].hold = hold;
         presses[pressCount].buttons = buttons;
         ++pressCount;
         if (*p == ',') {
             ++p;
             if (*p == '\0') {
                 return 0; /* trailing comma */
+            }
+        } else if (*p == '\n' || *p == '\r') {
+            while (*p == '\n' || *p == '\r') {
+                ++p; /* line end and blank lines (a final newline is fine) */
             }
         } else if (*p != '\0') {
             return 0;
@@ -275,12 +308,46 @@ static int parse_presses(const char* spec)
     return 1;
 }
 
+/* --press-file: reads the whole file (at most 8 MiB) and parses it like
+ * --press. */
+static int load_press_file(const char* path)
+{
+    enum { MAX_FILE = 8 * 1024 * 1024 };
+    FILE* f = fopen(path, "rb");
+    char* text;
+    size_t n;
+    int ok;
+    if (f == NULL) {
+        fprintf(stderr, "--press-file: cannot open %s\n", path);
+        return 0;
+    }
+    text = malloc(MAX_FILE + 1);
+    if (text == NULL) {
+        fclose(f);
+        return 0;
+    }
+    n = fread(text, 1, MAX_FILE + 1, f);
+    fclose(f);
+    if (n > MAX_FILE) {
+        fprintf(stderr, "--press-file: %s is larger than 8 MiB\n", path);
+        free(text);
+        return 0;
+    }
+    text[n] = '\0';
+    ok = parse_presses(text);
+    if (!ok) {
+        fprintf(stderr, "--press-file: invalid entry in %s\n", path);
+    }
+    free(text);
+    return ok;
+}
+
 static void apply_presses(long frame)
 {
     uint16_t held = 0;
     int i;
     for (i = 0; i < pressCount; ++i) {
-        if (frame >= presses[i].frame && frame < presses[i].frame + PRESS_FRAMES) {
+        if (frame >= presses[i].frame && frame < presses[i].frame + presses[i].hold) {
             held |= presses[i].buttons;
         }
     }
@@ -332,6 +399,10 @@ int main(int argc, char** argv)
         } else if (strcmp(argv[i], "--press") == 0 && i + 1 < argc) {
             if (!parse_presses(argv[++i])) {
                 usage(argv[0]);
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--press-file") == 0 && i + 1 < argc) {
+            if (!load_press_file(argv[++i])) {
                 return 2;
             }
         } else if (strcmp(argv[i], "--headless") == 0) {
