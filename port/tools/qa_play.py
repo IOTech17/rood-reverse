@@ -383,6 +383,11 @@ def run_scenario(name, args):
     backtrace = analyse_log(os.path.join(out, "game.log"), findings)
     frame_list = load_frames(os.path.join(out, "frames"))
     stats["frames_reached"] = run["last_frame"]
+    if frame_list and all(fr[1] < 0 for fr in frame_list):
+        # Without frames/index.txt the frozen/black durations read as 0 s,
+        # which would silently disable those checks: say so.
+        findings.append({"kind": "qa", "severity": "warning",
+                         "detail": "frames/index.txt missing: frozen and black screen checks skipped"})
 
     if run["hung"]:
         findings.append({"kind": "hang", "severity": "error",

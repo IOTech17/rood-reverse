@@ -58,7 +58,12 @@ static func_800AAE9C_t D_800E917C[][8] = {
 // Inlined copy of 3A1A0 func_800A4A24
 static inline SVECTOR* func_800A4A24(int id)
 {
+#ifdef PLATFORM_PC
+    /* See 38C1C.c func_800A4A24: the array must outlive the call. */
+    static SVECTOR platforms[4];
+#else
     SVECTOR platforms[4];
+#endif
     SVECTOR* result;
     int count;
     int i;
@@ -74,7 +79,13 @@ static inline SVECTOR* func_800A4A24(int id)
         }
     }
 
+#ifdef PLATFORM_PC
+    /* No match: the PS1 reads through NULL (address 0, readable RAM). See
+     * 38C1C.c func_800A4A24. */
+    return (SVECTOR*)0x80000000;
+#else
     return NULL;
+#endif
 }
 
 MpdTile* func_800A8D64(SVECTOR* arg0, int arg1)

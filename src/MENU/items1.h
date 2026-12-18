@@ -18,9 +18,18 @@ static void continueMenuTransition(int id);
 
 static int ashleyYOffset = 0;
 static int ashleyRenderState = 0;
+#ifdef PLATFORM_PC
+/* Defined static in toggleUi.h, which every includer of this header also
+ * includes: each overlay keeps its own copy, as on the PS1 (a shared
+ * global would let MENU3 and MENUB reset each other's state). */
+static char secondaryTitleEnabled;
+static char itemCategoryIconsEnabled;
+static char statusCommandState;
+#else
 extern char secondaryTitleEnabled;
 extern char itemCategoryIconsEnabled;
 extern char statusCommandState;
+#endif
 
 static void initMenuLayout(int selectedItem, int classAffinityType)
 {

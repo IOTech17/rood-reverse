@@ -29,6 +29,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -41,6 +42,7 @@ DIRECTIONS = [("up",), ("up", "right"), ("right",), ("down", "right"),
               ("down",), ("down", "left"), ("left",), ("up", "left")]
 
 NEW_GAME_FRAME = 1760   # title screen accepts Start from here
+START_RETRY = 600       # frames between Start presses while still on the title
 REACH = 330             # world units: attacks landed from about this far
 ATTACK_PERIOD = 45      # frames between attack attempts
 TRY_FRAMES = 12         # frames to hold a direction before judging it
@@ -110,7 +112,10 @@ class Bot:
         self.track(s, frame)
         # Title screen and anything before the game proper.
         if not s.get("in_game"):
-            return buttons("start") if NEW_GAME_FRAME <= frame < NEW_GAME_FRAME + 4 else 0
+            # Retry in case the title was not taking input yet (e.g. with
+            # --realtime the timing differs from run to run).
+            late = frame - NEW_GAME_FRAME
+            return buttons("start") if late >= 0 and late % START_RETRY < 4 else 0
         enemies = [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None]
         if s.get("event") == 4 or not enemies or "pos" not in s:
             # Cutscene, dialogue or exploration without enemies: advance.
@@ -146,6 +151,26 @@ class Bot:
                 self.dir_index = (self.dir_index + 1) % len(DIRECTIONS)
             self.dir_start_dist, self.dir_since = dist, frame
         return buttons(*DIRECTIONS[self.dir_index])
+
+
+def open_fifo(path, mode, game):
+    """Opens a FIFO end, which blocks until the game opens the other end.
+    Returns None if the game exits first (bad disc, bad options...), so the
+    bot cannot hang waiting for a writer that never comes."""
+    result = {}
+    opener = threading.Thread(target=lambda: result.update(f=open(path, mode)), daemon=True)
+    opener.start()
+    while opener.is_alive():
+        opener.join(0.2)
+        if opener.is_alive() and game.poll() is not None:
+            # Open the other end ourselves to release the blocked open().
+            other = os.O_WRONLY if "r" in mode else os.O_RDONLY
+            fd = os.open(path, other | os.O_NONBLOCK)
+            opener.join()
+            os.close(fd)
+            result["f"].close()
+            return None
+    return result["f"]
 
 
 def resolve_backtrace(exe, log_path):
@@ -186,21 +211,36 @@ def main():
         cmd.insert(2, "--deterministic")
 
     bot, start, last = Bot(), time.time(), None
-    with open(log_path, "w") as log:
-        game = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-        try:
-            # Same open order as the game: state (read) first, then input.
-            with open(state_path) as state, open(input_path, "w") as inp:
-                for line in state:
-                    last = json.loads(line)
-                    inp.write("%d\n" % bot.decide(last))
-                    inp.flush()
-        except (BrokenPipeError, json.JSONDecodeError) as e:
-            bot.log(last["frame"] if last else -1, "link error: %s" % e)
-        code = game.wait()
-    os.remove(state_path)
-    os.remove(input_path)
-    os.rmdir(pipes)
+    try:
+        with open(log_path, "w") as log:
+            game = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            state = inp = None
+            try:
+                # Same open order as the game: state (read) first, then input.
+                state = open_fifo(state_path, "r", game)
+                inp = open_fifo(input_path, "w", game) if state else None
+                if inp is None:
+                    bot.log(-1, "the game exited before connecting (see game.log)")
+                else:
+                    for line in state:
+                        last = json.loads(line)
+                        inp.write("%d\n" % bot.decide(last))
+                        inp.flush()
+            except (BrokenPipeError, json.JSONDecodeError) as e:
+                bot.log(last["frame"] if last else -1, "link error: %s" % e)
+            finally:
+                for f in (inp, state):
+                    if f is not None:
+                        try:
+                            f.close()
+                        except BrokenPipeError:
+                            pass
+            code = game.wait()
+    finally:
+        for path in (state_path, input_path):
+            if os.path.exists(path):
+                os.remove(path)
+        os.rmdir(pipes)
 
     frames = last["frame"] + 1 if last else 0
     result = {"command": cmd, "exit_code": code, "frames": frames,
@@ -216,7 +256,8 @@ def main():
              "- fights: %d, kills: %d, deaths: %d" % (s["fights"], s["kills"], s["deaths"]),
              "- attacks: %d, damage dealt: %d, damage taken: %d" % (
                  s["attacks"], s["damage_dealt"], s["damage_taken"]),
-             "", "## Events", ""] + ["- " + e for e in bot.events]
+             "", "## Events", ""] + ["- " + e for e in
+                                     sorted(bot.events, key=lambda e: int(e.split(":")[0]))]
     if result["backtrace"]:
         lines += ["", "## Crash backtrace", "", "```"] + result["backtrace"] + ["```"]
     with open(os.path.join(args.out, "report.md"), "w") as f:

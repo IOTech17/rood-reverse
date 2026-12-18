@@ -42,7 +42,7 @@ static PcOverlay overlays[] = {
 /* Called once the disc image is open and before any game code runs. */
 void pc_overlay_data_init(void)
 {
-    size_t i;
+    size_t i, withData = 0;
     for (i = 0; i < OVERLAY_COUNT; ++i) {
         PcOverlay* o = &overlays[i];
         size_t size = (size_t)(o->end - o->start);
@@ -53,14 +53,21 @@ void pc_overlay_data_init(void)
             continue;
         }
         if (size == 0) {
-            continue;
+            continue; /* overlays without writable data exist (SCREFF2) */
         }
+        ++withData;
         o->snapshot = malloc(size);
         if (o->snapshot == NULL) {
             pc_log("out of memory saving overlay data");
             exit(1);
         }
         memcpy(o->snapshot, o->start, size);
+    }
+    /* overlays.ld matches objects by their CMake path; if that layout ever
+     * changes every section comes out empty and nothing would be reset. */
+    if (withData == 0) {
+        pc_log("overlays.ld captured no overlay data: check the object paths it matches");
+        exit(1);
     }
 }
 

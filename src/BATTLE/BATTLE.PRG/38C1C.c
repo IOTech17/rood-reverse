@@ -1839,8 +1839,9 @@ static inline SVECTOR* func_800A4A24(int arg0)
     /* Game bug: no anchor matches (seen with tile type 72 when the menu
      * loads Ashley's model) and every caller reads through the result
      * without a check. On the PS1, NULL is physical address 0, readable
-     * RAM; return the same memory (KSEG0 mirror, where the port maps RAM)
-     * so the game reads what it read on the console instead of crashing. */
+     * RAM. Return the same address (KSEG0 mirror, where the port maps RAM)
+     * so the game reads instead of crashing; the values differ (the PS1
+     * BIOS keeps data there, the port has zeros: anchor 0,0,0). */
     return (SVECTOR*)0x80000000;
 #else
     return NULL;

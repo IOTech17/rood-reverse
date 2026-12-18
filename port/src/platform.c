@@ -407,8 +407,15 @@ static void bot_exchange(long frame)
         bot_detach("input pipe closed");
         return;
     }
+    if (strchr(line, '\n') == NULL) { /* longer than any valid reply */
+        bot_detach("input line too long");
+        return;
+    }
     buttons = strtol(line, &end, 10);
-    if (end == line || (*end != '\n' && *end != '\0') || buttons < 0 || buttons > 0xFFFF) {
+    if (*end == '\r') {
+        ++end; /* tolerate CRLF line endings */
+    }
+    if (end == line || *end != '\n' || buttons < 0 || buttons > 0xFFFF) {
         bot_detach("malformed input line");
         return;
     }
@@ -510,6 +517,8 @@ int main(int argc, char** argv)
     if (botStatePath != NULL) {
         /* Open order matters with FIFOs: the bot opens state for reading
          * first, then input for writing (port/tools/bot.py). */
+        /* A bot that exits must detach it (EPIPE), not kill the game. */
+        signal(SIGPIPE, SIG_IGN);
         botState = fopen(botStatePath, "w");
         botInput = botState != NULL ? fopen(botInputPath, "r") : NULL;
         if (botState == NULL || botInput == NULL) {

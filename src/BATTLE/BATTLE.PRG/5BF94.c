@@ -7496,7 +7496,17 @@ void spawnParticles(EffectInstance* instance, int particleIndex, int scale, int 
     vs_battle_lerp2DVector(effect->homing, D_800F5330[curve], scratch->unk14C);
     node = firstNode;
     memcpy(scratch->unk154, &effect->rCurve, sizeof scratch->unk154);
+#ifdef PLATFORM_PC
+    /* Game bug: when the particle pool is full, count is clamped to 0, no
+     * node is allocated and node is uninitialised. The PS1 reads through a
+     * stale register harmlessly and the value is only used by the loop
+     * below, which then does not run; skip the read instead of crashing. */
+    if (count > 0) {
+        scratch->unk154[3] = node->unk77;
+    }
+#else
     scratch->unk154[3] = node->unk77;
+#endif
 
     for (i = 0; i < count; ++i) {
         node->flags = scratch->flags;

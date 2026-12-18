@@ -2195,8 +2195,9 @@ static void drawScreen(void)
     /* Game bug: the preview model can be absent (seen when the menu is
      * opened and changed quickly) and the camera fields are read through
      * NULL. On the PS1 that reads low RAM at physical address 0; read the
-     * same memory (KSEG0 mirror, where the port maps RAM) instead of
-     * crashing. */
+     * same address (KSEG0 mirror, where the port maps RAM) instead of
+     * crashing. The values differ (BIOS data there, zeros here); a zero
+     * distance is safe (vs_battle_updateViewMatrix guards it). */
     D_800F4538_t* model =
         D_800F4538[1] != NULL ? D_800F4538[1] : (D_800F4538_t*)0x80000000;
     int z = model->menuCameraDistance;
