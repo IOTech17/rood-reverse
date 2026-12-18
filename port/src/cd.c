@@ -14,12 +14,14 @@
  * Image format: a single-track "MODE2/2352" .bin (raw 2352-byte sectors), as
  * produced by common dumping tools. Only Mode 2 Form 1 data reads are
  * implemented; XA audio and movie streaming are delivered as "complete, no
- * data" for now (see the TODOs). Movie streaming (DsRead2) hands sectors to
- * stream.c, which assembles frames into the game's ring buffer.
+ * data" for now (see the TODOs). Movie streaming (DsRead2) hands video
+ * sectors to stream.c, which assembles frames into the game's ring buffer,
+ * and audio sectors to xa.c, which the SPU mixer plays.
  */
 #include "pc_cd.h"
 #include "pc_platform.h"
 #include "pc_stream.h"
+#include "pc_xa.h"
 #include "psx_types.h"
 #include <libds.h>
 
@@ -307,6 +309,7 @@ int DsRead2(DslLOC* pos, int mode)
     cd.streaming = 1;
     cd.reading = 0;
     cd.streamClockNs = now_ns();
+    pc_xa_reset();
     return 1;
 }
 
@@ -329,7 +332,9 @@ static int pump_stream(int budget)
             return done;
         }
         submode = raw[16 + 2];
-        if (!pc_stream_sector(cd.lba, raw + DATA_OFFSET,
+        if (submode & SUBMODE_AUDIO) {
+            pc_xa_sector(raw); /* the movie's soundtrack */
+        } else if (!pc_stream_sector(cd.lba, raw + DATA_OFFSET,
                 (submode & (SUBMODE_VIDEO | SUBMODE_DATA)) && !(submode & SUBMODE_AUDIO))) {
             return done; /* ring full: deliver this sector again next time */
         }

@@ -14,12 +14,16 @@
  * Unit"): ADPCM decoding with loop flags, pitch counter with FM, ADSR
  * envelope, noise generator, per-voice and main volume.
  *
+ * CD audio input: XA samples decoded by xa.c, resampled from 37.8/18.9 kHz
+ * to 44.1 kHz and scaled by the CD volume registers.
+ *
  * TODO(audio): reverb, Gaussian interpolation (linear for now), volume
- * sweeps (treated as fixed volume), CD/XA input.
+ * sweeps (treated as fixed volume).
  */
 #include "pc_audio.h"
 #include "pc_platform.h"
 #include "pc_spu.h"
+#include "pc_xa.h"
 
 #include <string.h>
 #include <time.h>
@@ -53,6 +57,8 @@
 #define R_ENDX_LO  0x19C
 #define R_ENDX_HI  0x19E
 #define R_CONTROL  0x1AA
+#define R_CD_VOL_L 0x1B0
+#define R_CD_VOL_R 0x1B2
 
 enum Phase { PH_OFF, PH_ATTACK, PH_DECAY, PH_SUSTAIN, PH_RELEASE };
 
@@ -77,6 +83,11 @@ static uint32_t endx;
 static int noiseClock;
 static int32_t noiseTimer;
 static int16_t noiseLevel = 1;
+
+/* CD input resampler: position between the two last XA frames, in units
+ * of 1/44100 s scaled by the source rate. */
+static int16_t cdPrev[2], cdCur[2];
+static uint32_t cdPhase;
 
 static int64_t startNs;
 static int64_t samplesDone;
@@ -267,12 +278,35 @@ static int32_t volume(uint16_t reg)
 
 static int16_t clamp16(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
+/* Next CD audio frame at 44.1 kHz (linear interpolation of the XA input). */
+static void cd_sample(int32_t* l, int32_t* r)
+{
+    uint32_t rate = (uint32_t)pc_xa_rate();
+    cdPhase += rate;
+    while (cdPhase >= SAMPLE_RATE) {
+        int16_t nl, nr;
+        cdPhase -= SAMPLE_RATE;
+        cdPrev[0] = cdCur[0];
+        cdPrev[1] = cdCur[1];
+        if (pc_xa_pop(&nl, &nr)) {
+            cdCur[0] = nl;
+            cdCur[1] = nr;
+        } else {
+            cdCur[0] = cdCur[1] = 0; /* nothing queued: silence */
+        }
+    }
+    *l = cdPrev[0] + (int32_t)(((int64_t)(cdCur[0] - cdPrev[0]) * cdPhase) / SAMPLE_RATE);
+    *r = cdPrev[1] + (int32_t)(((int64_t)(cdCur[1] - cdPrev[1]) * cdPhase) / SAMPLE_RATE);
+}
+
 static void render(int16_t* out, int frames)
 {
     uint32_t fm = REG(R_FM_LO) | ((uint32_t)REG(R_FM_HI) << 16);
     uint32_t noise = REG(R_NOISE_LO) | ((uint32_t)REG(R_NOISE_HI) << 16);
     int32_t mainL = volume(REG(R_MAIN_L));
     int32_t mainR = volume(REG(R_MAIN_R));
+    int32_t cdVolL = (int16_t)REG(R_CD_VOL_L); /* signed, 0x7FFF = full */
+    int32_t cdVolR = (int16_t)REG(R_CD_VOL_R);
     int f, i;
 
     for (f = 0; f < frames; ++f) {
@@ -322,8 +356,12 @@ static void render(int16_t* out, int frames)
                 }
             }
         }
-        out[f * 2] = clamp16((accL * mainL) >> 15);
-        out[f * 2 + 1] = clamp16((accR * mainR) >> 15);
+        {
+            int32_t cdL, cdR;
+            cd_sample(&cdL, &cdR);
+            out[f * 2] = clamp16(((accL * mainL) >> 15) + ((cdL * cdVolL) >> 15));
+            out[f * 2 + 1] = clamp16(((accR * mainR) >> 15) + ((cdR * cdVolR) >> 15));
+        }
     }
     REG(R_ENDX_LO) = (uint16_t)endx;
     REG(R_ENDX_HI) = (uint16_t)(endx >> 16);
