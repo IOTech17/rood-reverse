@@ -7,6 +7,9 @@ void pc_spu_poll(void);
 /* The emulated 512 KiB of SPU RAM (read by the mixer). */
 const unsigned char* pc_spu_ram(void);
 
+/* Same memory, writable: used by the reverb unit for its work area. */
+unsigned char* pc_spu_ram_writable(void);
+
 /* Mixer (port/src/spu_mix.c) ------------------------------------------- */
 
 #include <stdint.h>

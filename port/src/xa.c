@@ -111,13 +111,30 @@ void pc_xa_sector(const unsigned char* raw)
 
 int pc_xa_rate(void) { return sourceRate; }
 
+/* CD-to-SPU attenuation (CdMix/DsMix): 0x80 = 100 %. Reset value: plain
+ * stereo (left to left, right to right). */
+static int atvLL = 0x80, atvLR = 0, atvRR = 0x80, atvRL = 0;
+
+void pc_xa_set_mix(int leftToLeft, int leftToRight, int rightToRight, int rightToLeft)
+{
+    atvLL = leftToLeft & 0xFF;
+    atvLR = leftToRight & 0xFF;
+    atvRR = rightToRight & 0xFF;
+    atvRL = rightToLeft & 0xFF;
+}
+
+static int16_t sat16(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+
 int pc_xa_pop(int16_t* l, int16_t* r)
 {
+    int32_t inL, inR;
     if (fifoCount == 0) {
         return 0;
     }
-    *l = fifo[fifoRead][0];
-    *r = fifo[fifoRead][1];
+    inL = fifo[fifoRead][0];
+    inR = fifo[fifoRead][1];
+    *l = sat16((inL * atvLL + inR * atvRL) >> 7);
+    *r = sat16((inR * atvRR + inL * atvLR) >> 7);
     fifoRead = (fifoRead + 1) % FIFO_FRAMES;
     --fifoCount;
     return 1;

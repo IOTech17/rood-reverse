@@ -3,12 +3,6 @@
  * by one with real implementations in port/src. */
 #include "pc_platform.h"
 
-int CdMix() { PC_STUB("CdMix"); return 0; }
 int ResetCallback() { PC_STUB("ResetCallback"); return 0; }
-int SpuGetReverbModeType() { PC_STUB("SpuGetReverbModeType"); return 0; }
 int SpuInitMalloc() { PC_STUB("SpuInitMalloc"); return 0; }
-int SpuSetCommonMasterVolume() { PC_STUB("SpuSetCommonMasterVolume"); return 0; }
-int SpuSetReverb() { PC_STUB("SpuSetReverb"); return 0; }
-int SpuSetReverbModeDepth() { PC_STUB("SpuSetReverbModeDepth"); return 0; }
-int SpuSetReverbModeType() { PC_STUB("SpuSetReverbModeType"); return 0; }
 int SystemError() { PC_STUB("SystemError"); return 0; }

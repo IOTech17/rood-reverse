@@ -46,10 +46,22 @@ set(GAME_INCS ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys ${ROOT}/src/include ${R
 # encoding, like the PS1 build (needs Python 3 with PyYAML).
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(VS_CC_LAUNCHER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py)
+execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"
+    RESULT_VARIABLE VS_HAVE_YAML OUTPUT_QUIET ERROR_QUIET)
+if(NOT VS_HAVE_YAML EQUAL 0)
+    message(FATAL_ERROR "Python module 'yaml' (PyYAML) not found for ${Python3_EXECUTABLE}: "
+        "it is needed to encode the game's text (port/tools/vs_cc.py).")
+endif()
+# Rebuild the game objects when the text encoder changes (the launcher
+# itself is not a dependency Ninja would see).
+set(VS_CC_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py
+    ${ROOT}/tools/etc/textTransformer.py ${ROOT}/tools/etc/vsString.py)
 
 # One object library per PS1 binary (main executable and each overlay).
 file(GLOB_RECURSE GAME_C RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/*.c)
 list(FILTER GAME_C EXCLUDE REGEX "/lib[a-z]+/")   # PsyQ libs: replaced by port/src
+# ...except libspu's reverb preset tables, plain data that spu.c uses.
+list(APPEND GAME_C src/SLUS_010.40/libspu/S_RMP0.c src/SLUS_010.40/libspu/S_RMP2.c)
 set(UNITS "")
 foreach(f IN LISTS GAME_C)
     get_filename_component(d ${f} DIRECTORY)
@@ -65,6 +77,7 @@ foreach(u IN LISTS UNITS)
     target_include_directories(${u} PRIVATE ${GAME_INCS})
     target_include_directories(${u} SYSTEM AFTER PRIVATE ${ROOT}/include/psx)
     set_target_properties(${u} PROPERTIES C_COMPILER_LAUNCHER "${VS_CC_LAUNCHER}")
+    set_source_files_properties(${UNIT_${u}} PROPERTIES OBJECT_DEPENDS "${VS_CC_DEPENDS}")
 endforeach()
 set(VS_UNITS ${UNITS} CACHE INTERNAL "")
 

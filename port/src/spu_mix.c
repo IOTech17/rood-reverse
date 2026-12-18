@@ -16,20 +16,25 @@
  * reads the block containing the IRQ address; spu.c delivers the callback.
  *
  * Implemented after the psx-spx hardware documentation ("Sound Processing
- * Unit"): ADPCM decoding with loop flags, pitch counter with FM, ADSR
- * envelope, noise generator, per-voice and main volume.
+ * Unit"): ADPCM decoding with loop flags, pitch counter with FM, 4-point
+ * interpolation, ADSR envelope, noise generator, per-voice and main volume,
+ * reverb.
  *
  * CD audio input: XA samples decoded by xa.c, resampled from 37.8/18.9 kHz
  * to 44.1 kHz and scaled by the CD volume registers.
  *
- * TODO(audio): reverb, Gaussian interpolation (linear for now), volume
- * sweeps (treated as fixed volume).
+ * Not emulated: volume sweep mode (bit 15 of a volume register; the game
+ * only writes fixed volumes, see 25AC.c and SpuSetCommonMasterVolume), SPU
+ * interrupts raised by reverb or CD accesses (the game's streaming IRQ is
+ * on a voice address), and the hardware's 39-tap reverb resampling filter
+ * (the reverb runs at 22.05 kHz with plain averaging/interpolation here).
  */
 #include "pc_audio.h"
 #include "pc_platform.h"
 #include "pc_spu.h"
 #include "pc_xa.h"
 
+#include <math.h>
 #include <string.h>
 #include <time.h>
 
@@ -51,6 +56,8 @@
 #define R_REPEAT   0x0E
 #define R_MAIN_L   0x180
 #define R_MAIN_R   0x182
+#define R_REV_OUT_L 0x184 /* reverb output volume */
+#define R_REV_OUT_R 0x186
 #define R_KON_LO   0x188
 #define R_KON_HI   0x18A
 #define R_KOFF_LO  0x18C
@@ -59,11 +66,18 @@
 #define R_FM_HI    0x192
 #define R_NOISE_LO 0x194
 #define R_NOISE_HI 0x196
+#define R_EON_LO   0x198 /* voices sent to the reverb unit */
+#define R_EON_HI   0x19A
 #define R_ENDX_LO  0x19C
 #define R_ENDX_HI  0x19E
+#define R_REV_BASE 0x1A2 /* reverb work area start, 8-byte units */
 #define R_CONTROL  0x1AA
 #define R_CD_VOL_L 0x1B0
 #define R_CD_VOL_R 0x1B2
+#define R_REV_REGS 0x1C0 /* 32 reverb parameters, see Reverb below */
+
+#define CTRL_CD_REVERB 0x04 /* CD audio also feeds the reverb unit */
+#define CTRL_REVERB    0x80 /* reverb unit writes its work area */
 
 enum Phase { PH_OFF, PH_ATTACK, PH_DECAY, PH_SUSTAIN, PH_RELEASE };
 
@@ -71,12 +85,12 @@ typedef struct {
     uint32_t addr;       /* byte address of the current ADPCM block */
     uint32_t repeat;     /* loop address */
     uint16_t repeatReg;  /* last repeat register value seen */
+    int      ignoreLoopFlag; /* game set the repeat address after key-on */
     uint32_t counter;    /* pitch counter: 12-bit fraction, sample index above */
     int16_t  decoded[28];
     int      blockIndex; /* decoded[] valid for the block at addr */
     int16_t  hist1, hist2;
-    int16_t  prev;       /* previous output sample (interpolation) */
-    int16_t  cur;
+    int16_t  recent[4];  /* last 4 samples fed to the interpolator, oldest first */
     int      phase;
     int32_t  level;      /* envelope 0..0x7FFF */
     int32_t  envWait;    /* samples left before the next envelope step */
@@ -93,6 +107,18 @@ static int16_t noiseLevel = 1;
  * of 1/44100 s scaled by the source rate. */
 static int16_t cdPrev[2], cdCur[2];
 static uint32_t cdPhase;
+
+/* Reverb unit state (see Reverb below). */
+static uint32_t revBase;    /* work area start (bytes); 0 = not set yet */
+static uint32_t revCur;     /* current buffer position (bytes) */
+static int32_t revInL, revInR;   /* input summed over the two 44.1 kHz samples */
+static int16_t revPrev[2], revOut[2]; /* last two outputs, for interpolation */
+static int revOdd;          /* 0/1: which 44.1 kHz sample of the pair */
+
+/* 4-point interpolation weights, indexed by the top 8 bits of the pitch
+ * counter's fraction: gaussWeight[i][k] multiplies recent[k] (oldest
+ * first). Computed by init_gauss. */
+static int16_t gaussWeight[256][4];
 
 static int64_t startNs;
 static int64_t samplesDone;
@@ -131,9 +157,15 @@ static void decode_block(Voice* v)
         v->hist1 = (int16_t)s;
         v->decoded[i] = (int16_t)s;
     }
-    /* Loop start flag: remember this block as the loop address. */
-    if (b[1] & 4) {
+    /* Loop start flag: remember this block as the loop address, unless the
+     * game wrote the repeat register itself after key-on (the hardware then
+     * keeps the written address). */
+    if ((b[1] & 4) && !v->ignoreLoopFlag) {
         v->repeat = v->addr;
+        /* The hardware copies the address into the repeat register; do the
+         * same so a later game write of the old value is seen as a change. */
+        v->repeatReg = (uint16_t)(v->addr >> 3);
+        VOICE_REG(v - voices, R_REPEAT) = v->repeatReg;
     }
 }
 
@@ -248,10 +280,11 @@ static void key_on(int i)
     v->addr = ((uint32_t)VOICE_REG(i, R_START) << 3) & SPU_RAM_MASK & ~15u;
     v->repeatReg = VOICE_REG(i, R_REPEAT);
     v->repeat = ((uint32_t)v->repeatReg << 3) & SPU_RAM_MASK & ~15u;
+    v->ignoreLoopFlag = 0;
     v->counter = 0;
     v->blockIndex = 0;
     v->hist1 = v->hist2 = 0;
-    v->prev = v->cur = 0;
+    memset(v->recent, 0, sizeof v->recent);
     v->phase = PH_ATTACK;
     v->level = 0;
     v->envWait = 0;
@@ -281,10 +314,180 @@ void pc_spu_apply_keys(void)
     }
 }
 
+static int32_t volume(uint16_t reg);
+static int16_t clamp16(int32_t v);
+
+/* ---- Interpolation ------------------------------------------------------- */
+
+/* The SPU interpolates between ADPCM samples with a fixed 4-tap
+ * Gaussian-shaped filter, which softens the sound (the "muffled" PS1
+ * character). We build an equivalent kernel instead of storing the
+ * hardware's ROM table: for an output position t between the 2nd and 3rd
+ * of the 4 samples, each tap gets exp(-d^2 / 2 sigma^2), d being its
+ * distance to t, and the 4 weights are scaled to sum to 0x7F80 like the
+ * hardware's (slightly under unity). sigma = 0.57 sample keeps every weight
+ * within about 1 % of full scale of the hardware's. */
+static void init_gauss(void)
+{
+    const double sigma = 0.57;
+    int i, k;
+    for (i = 0; i < 256; ++i) {
+        double t = 1.0 + i / 256.0; /* taps at 0..3, oldest first */
+        double w[4], sum = 0.0;
+        int total = 0;
+        for (k = 0; k < 4; ++k) {
+            double d = t - k;
+            w[k] = exp(-(d * d) / (2.0 * sigma * sigma));
+            sum += w[k];
+        }
+        for (k = 0; k < 4; ++k) {
+            gaussWeight[i][k] = (int16_t)lround(w[k] / sum * 0x7F80);
+            total += gaussWeight[i][k];
+        }
+        /* Put the rounding remainder on the biggest tap so the sum is exact. */
+        gaussWeight[i][i < 128 ? 1 : 2] += (int16_t)(0x7F80 - total);
+    }
+}
+
+static int32_t interpolate(const Voice* v)
+{
+    const int16_t* w = gaussWeight[(v->counter >> 4) & 0xFF];
+    return (w[0] * v->recent[0] + w[1] * v->recent[1] + w[2] * v->recent[2]
+               + w[3] * v->recent[3])
+        >> 15;
+}
+
+/* ---- Reverb ----------------------------------------------------------------- */
+
+/* The reverb unit (psx-spx "SPU Reverb Formula") runs at 22.05 kHz on a ring
+ * buffer in SPU RAM: from the work area start (register 0x1A2, set by
+ * SpuSetReverbModeType) to the end of RAM. Its 32 parameter registers
+ * (0x1C0-0x1FE) are, in order: two all-pass delays, nine volumes, then
+ * buffer offsets and the input volumes. Offsets are in 8-byte units,
+ * relative to the current buffer position, which moves by one 16-bit
+ * sample per step. The registers are read directly from memory, as the
+ * game (or SpuSetReverbModeType) left them. */
+enum {
+    RV_dAPF1, RV_dAPF2, RV_vIIR, RV_vCOMB1, RV_vCOMB2, RV_vCOMB3, RV_vCOMB4,
+    RV_vWALL, RV_vAPF1, RV_vAPF2, RV_mLSAME, RV_mRSAME, RV_mLCOMB1, RV_mRCOMB1,
+    RV_mLCOMB2, RV_mRCOMB2, RV_dLSAME, RV_dRSAME, RV_mLDIFF, RV_mRDIFF,
+    RV_mLCOMB3, RV_mRCOMB3, RV_mLCOMB4, RV_mRCOMB4, RV_dLDIFF, RV_dRDIFF,
+    RV_mLAPF1, RV_mRAPF1, RV_mLAPF2, RV_mRAPF2, RV_vLIN, RV_vRIN
+};
+
+static int32_t rv_vol(int r) { return (int16_t)REG(R_REV_REGS + r * 2); }
+static int32_t rv_off(int r) { return (int32_t)REG(R_REV_REGS + r * 2) * 8; }
+
+/* Byte address of `offset` bytes from the current position, wrapped into
+ * the work area. */
+static uint32_t rv_addr(int32_t offset)
+{
+    uint32_t size = (SPU_RAM_MASK + 1) - revBase;
+    int64_t rel = ((int64_t)revCur - revBase + offset) % (int64_t)size;
+    if (rel < 0) {
+        rel += size;
+    }
+    return (revBase + (uint32_t)rel) & SPU_RAM_MASK & ~1u;
+}
+
+static int32_t rv_read(int32_t offset)
+{
+    const uint8_t* ram = pc_spu_ram();
+    uint32_t a = rv_addr(offset);
+    return (int16_t)(ram[a] | (ram[a + 1] << 8));
+}
+
+static void rv_write(int32_t offset, int32_t value, int enabled)
+{
+    uint8_t* ram = pc_spu_ram_writable();
+    uint32_t a = rv_addr(offset);
+    int16_t v = clamp16(value);
+    if (!enabled) {
+        return; /* reverb master disabled: the buffer is not written */
+    }
+    ram[a] = (uint8_t)v;
+    ram[a + 1] = (uint8_t)((uint16_t)v >> 8);
+}
+
+/* Fixed-point product; 64-bit because the reflection sums below can exceed
+ * 16 bits before saturation (up to ~3e9 when multiplied). */
+static int32_t mul15(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 15); }
+
+/* One 22.05 kHz reverb step: inL/inR in, wet output in outL/outR. */
+static void reverb_step(int32_t inL, int32_t inR, int16_t* outL, int16_t* outR)
+{
+    uint32_t base = ((uint32_t)REG(R_REV_BASE) << 3) & SPU_RAM_MASK;
+    int on = (REG(R_CONTROL) & CTRL_REVERB) != 0;
+    int32_t vIIR = rv_vol(RV_vIIR), vWALL = rv_vol(RV_vWALL);
+    int32_t vAPF1 = rv_vol(RV_vAPF1), vAPF2 = rv_vol(RV_vAPF2);
+    int32_t Lin, Rin, L, R, t;
+
+    if (base != revBase) {
+        revBase = base; /* new work area: restart at its beginning */
+        revCur = base;
+    }
+    if (base == 0) {
+        *outL = *outR = 0; /* never configured */
+        return;
+    }
+    Lin = mul15(clamp16(inL), rv_vol(RV_vLIN));
+    Rin = mul15(clamp16(inR), rv_vol(RV_vRIN));
+
+    /* Same-side and cross reflections: an IIR low-pass of the input plus
+     * an echo of the buffer ("wall"). The "- 2" reads the previous sample
+     * of the destination line. */
+    t = rv_read(rv_off(RV_mLSAME) - 2);
+    rv_write(rv_off(RV_mLSAME), mul15(Lin + mul15(rv_read(rv_off(RV_dLSAME)), vWALL) - t, vIIR) + t, on);
+    t = rv_read(rv_off(RV_mRSAME) - 2);
+    rv_write(rv_off(RV_mRSAME), mul15(Rin + mul15(rv_read(rv_off(RV_dRSAME)), vWALL) - t, vIIR) + t, on);
+    t = rv_read(rv_off(RV_mLDIFF) - 2);
+    rv_write(rv_off(RV_mLDIFF), mul15(Lin + mul15(rv_read(rv_off(RV_dRDIFF)), vWALL) - t, vIIR) + t, on);
+    t = rv_read(rv_off(RV_mRDIFF) - 2);
+    rv_write(rv_off(RV_mRDIFF), mul15(Rin + mul15(rv_read(rv_off(RV_dLDIFF)), vWALL) - t, vIIR) + t, on);
+
+    /* Early echo: four comb taps. */
+    L = mul15(rv_vol(RV_vCOMB1), rv_read(rv_off(RV_mLCOMB1))) + mul15(rv_vol(RV_vCOMB2), rv_read(rv_off(RV_mLCOMB2)))
+        + mul15(rv_vol(RV_vCOMB3), rv_read(rv_off(RV_mLCOMB3))) + mul15(rv_vol(RV_vCOMB4), rv_read(rv_off(RV_mLCOMB4)));
+    R = mul15(rv_vol(RV_vCOMB1), rv_read(rv_off(RV_mRCOMB1))) + mul15(rv_vol(RV_vCOMB2), rv_read(rv_off(RV_mRCOMB2)))
+        + mul15(rv_vol(RV_vCOMB3), rv_read(rv_off(RV_mRCOMB3))) + mul15(rv_vol(RV_vCOMB4), rv_read(rv_off(RV_mRCOMB4)));
+    L = clamp16(L);
+    R = clamp16(R);
+
+    /* Late reverb: two all-pass filters in series per side. */
+    t = rv_read(rv_off(RV_mLAPF1) - rv_off(RV_dAPF1));
+    L = clamp16(L - mul15(vAPF1, t));
+    rv_write(rv_off(RV_mLAPF1), L, on);
+    L = clamp16(mul15(L, vAPF1) + t);
+    t = rv_read(rv_off(RV_mRAPF1) - rv_off(RV_dAPF1));
+    R = clamp16(R - mul15(vAPF1, t));
+    rv_write(rv_off(RV_mRAPF1), R, on);
+    R = clamp16(mul15(R, vAPF1) + t);
+
+    t = rv_read(rv_off(RV_mLAPF2) - rv_off(RV_dAPF2));
+    L = clamp16(L - mul15(vAPF2, t));
+    rv_write(rv_off(RV_mLAPF2), L, on);
+    L = clamp16(mul15(L, vAPF2) + t);
+    t = rv_read(rv_off(RV_mRAPF2) - rv_off(RV_dAPF2));
+    R = clamp16(R - mul15(vAPF2, t));
+    rv_write(rv_off(RV_mRAPF2), R, on);
+    R = clamp16(mul15(R, vAPF2) + t);
+
+    /* The reverb output volume is a plain signed 16-bit value (not the
+     * voice volume format with a sweep bit): 0x3FFF = 50 %. */
+    *outL = clamp16(mul15(L, (int16_t)REG(R_REV_OUT_L)));
+    *outR = clamp16(mul15(R, (int16_t)REG(R_REV_OUT_R)));
+
+    /* Advance one sample; wrap from the end of RAM to the work area start. */
+    revCur += 2;
+    if (revCur > SPU_RAM_MASK) {
+        revCur = revBase;
+    }
+}
+
 /* ---- Mixing --------------------------------------------------------------- */
 
 /* Fixed-mode volume register: bits 14-0 are volume/2 (signed). Sweep mode
- * (bit 15) is approximated by its maximum. */
+ * (bit 15, unused by the game) is approximated by its maximum. */
 static int32_t volume(uint16_t reg)
 {
     if (reg & 0x8000) {
@@ -320,6 +523,8 @@ static void render(int16_t* out, int frames)
 {
     uint32_t fm = REG(R_FM_LO) | ((uint32_t)REG(R_FM_HI) << 16);
     uint32_t noise = REG(R_NOISE_LO) | ((uint32_t)REG(R_NOISE_HI) << 16);
+    uint32_t eon = REG(R_EON_LO) | ((uint32_t)REG(R_EON_HI) << 16);
+    int cdReverb = (REG(R_CONTROL) & CTRL_CD_REVERB) != 0;
     int32_t mainL = volume(REG(R_MAIN_L));
     int32_t mainR = volume(REG(R_MAIN_R));
     int32_t cdVolL = (int16_t)REG(R_CD_VOL_L); /* signed, 0x7FFF = full */
@@ -327,12 +532,12 @@ static void render(int16_t* out, int frames)
     int f, i;
 
     for (f = 0; f < frames; ++f) {
-        int32_t accL = 0, accR = 0;
+        int32_t accL = 0, accR = 0, sendL = 0, sendR = 0;
         noise_step();
         for (i = 0; i < NUM_VOICES; ++i) {
             Voice* v = &voices[i];
             uint32_t pitch;
-            int32_t s, frac;
+            int32_t s;
             if (v->phase == PH_OFF) {
                 v->out = 0;
                 continue;
@@ -341,18 +546,27 @@ static void render(int16_t* out, int frames)
             if (VOICE_REG(i, R_REPEAT) != v->repeatReg) {
                 v->repeatReg = VOICE_REG(i, R_REPEAT);
                 v->repeat = ((uint32_t)v->repeatReg << 3) & SPU_RAM_MASK & ~15u;
+                v->ignoreLoopFlag = 1;
             }
-            /* Linear interpolation between the last two decoded samples. */
-            frac = (int32_t)(v->counter & 0xFFF);
-            s = v->prev + (((v->cur - v->prev) * frac) >> 12);
+            /* A repeat address written by the game after key-on also makes
+             * the voice ignore later loop-start flags (decode_block). */
+            s = interpolate(v);
             if (noise & (1u << i)) {
                 s = noiseLevel;
             }
             envelope(v, i);
             s = (s * v->level) >> 15;
             v->out = (int16_t)s;
-            accL += (s * volume(VOICE_REG(i, R_VOL_L))) >> 15;
-            accR += (s * volume(VOICE_REG(i, R_VOL_R))) >> 15;
+            {
+                int32_t l = (s * volume(VOICE_REG(i, R_VOL_L))) >> 15;
+                int32_t r = (s * volume(VOICE_REG(i, R_VOL_R))) >> 15;
+                accL += l;
+                accR += r;
+                if (eon & (1u << i)) { /* this voice also feeds the reverb */
+                    sendL += l;
+                    sendR += r;
+                }
+            }
             VOICE_REG(i, R_ADSR_VOL) = (uint16_t)v->level;
 
             /* Advance the pitch counter (FM: modulated by the previous
@@ -365,8 +579,10 @@ static void render(int16_t* out, int frames)
             v->counter += pitch;
             while (v->counter >= 0x1000) {
                 v->counter -= 0x1000;
-                v->prev = v->cur;
-                v->cur = v->decoded[v->blockIndex];
+                v->recent[0] = v->recent[1];
+                v->recent[1] = v->recent[2];
+                v->recent[2] = v->recent[3];
+                v->recent[3] = v->decoded[v->blockIndex];
                 if (++v->blockIndex >= 28) {
                     v->blockIndex = 0;
                     next_block(v, i);
@@ -374,12 +590,35 @@ static void render(int16_t* out, int frames)
             }
         }
         {
-            int32_t cdL, cdR;
+            int32_t cdL, cdR, wetL, wetR;
             cd_sample(&cdL, &cdR);
-            /* The voice sum saturates to 16 bits before the main volume, as
-             * on hardware (and to keep the products inside 32 bits). */
-            out[f * 2] = clamp16(((clamp16(accL) * mainL) >> 15) + ((cdL * cdVolL) >> 15));
-            out[f * 2 + 1] = clamp16(((clamp16(accR) * mainR) >> 15) + ((cdR * cdVolR) >> 15));
+            cdL = (cdL * cdVolL) >> 15;
+            cdR = (cdR * cdVolR) >> 15;
+            if (cdReverb) {
+                sendL += cdL;
+                sendR += cdR;
+            }
+            /* The reverb runs at half rate: average each pair of inputs,
+             * step once per pair, and interpolate the output between the
+             * last two steps. */
+            revInL += clamp16(sendL);
+            revInR += clamp16(sendR);
+            if (revOdd) {
+                revPrev[0] = revOut[0];
+                revPrev[1] = revOut[1];
+                reverb_step(revInL / 2, revInR / 2, &revOut[0], &revOut[1]);
+                revInL = revInR = 0;
+                wetL = revPrev[0];
+                wetR = revPrev[1];
+            } else {
+                wetL = (revPrev[0] + revOut[0]) / 2;
+                wetR = (revPrev[1] + revOut[1]) / 2;
+            }
+            revOdd ^= 1;
+            /* Voices, CD and reverb are summed and saturated to 16 bits,
+             * then the main volume applies to all of them, as on hardware. */
+            out[f * 2] = clamp16((clamp16(accL + cdL + wetL) * mainL) >> 15);
+            out[f * 2 + 1] = clamp16((clamp16(accR + cdR + wetR) * mainR) >> 15);
         }
     }
     REG(R_ENDX_LO) = (uint16_t)endx;
@@ -450,6 +689,11 @@ int pc_spu_voice_level(int voice)
 void pc_spu_mix_reset(void)
 {
     memset(voices, 0, sizeof voices);
+    init_gauss();
+    revBase = revCur = 0;
+    revInL = revInR = 0;
+    revPrev[0] = revPrev[1] = revOut[0] = revOut[1] = 0;
+    revOdd = 0;
     endx = 0;
     running = 0;
     irqEnabled = irqPending = 0;

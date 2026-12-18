@@ -21,14 +21,62 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
-from tools.etc.textTransformer import process_lines  # noqa: E402
+from tools.etc.textTransformer import PRAGMA_RE, process_lines  # noqa: E402
 
 # Options that only matter to the preprocessor and take a separate value.
 PREPROCESSOR_WITH_VALUE = {"-MF", "-MT", "-MQ", "-include", "-imacros"}
 PREPROCESSOR_FLAGS = {"-MD", "-MMD", "-MP"}
 
-LINE_MARKER = re.compile(r'#\s*\d+\s+"')
+# `# <line> "<file>" <flags>` as written by gcc -E.
+LINE_MARKER_PARTS = re.compile(r'#\s*(\d+)\s+"((?:[^"\\]|\\.)*)"')
 MARKER_REF = re.compile(r"#__vs_cc_marker_(\d+)__\n")
+
+
+def encode_blocks(lines):
+    """Encodes the literals of each `#pragma vsstring` block.
+
+    Line markers (`# 123 "file.c"`) are set aside while a block is encoded:
+    their file name is a string literal too and must stay readable. The
+    transformer drops the pragma lines and joins continued strings, so after
+    each block a fresh line marker puts the following lines back at their
+    real line number (for diagnostics and debug info).
+    """
+    out, block, markers = [], None, []
+    line_no, file_name = 1, None  # position of the next source line
+
+    for line in lines:
+        m = LINE_MARKER_PARTS.match(line)
+        if m:
+            line_no, file_name = int(m.group(1)), m.group(2)
+        if block is None:
+            p = PRAGMA_RE.match(line)
+            if p and p.group(2) == "start":
+                block, markers = [line], []
+            else:
+                out.append(line)
+            if not m:
+                line_no += 1
+            continue
+        # Inside a block.
+        if m:
+            markers.append(line)
+            block.append("#__vs_cc_marker_%d__\n" % (len(markers) - 1))
+        else:
+            block.append(line)
+            line_no += 1
+        p = PRAGMA_RE.match(line)
+        if p and p.group(2) == "end":
+            done = "".join(process_lines(block))
+            out.append(MARKER_REF.sub(lambda r: markers[int(r.group(1))], done))
+            if not done.endswith("\n"):
+                out.append("\n")
+            if file_name is not None:
+                out.append('# %d "%s"\n' % (line_no, file_name))
+            block = None
+    if block is not None:  # unterminated block: let the transformer decide
+        done = "".join(process_lines(block))
+        out.append(MARKER_REF.sub(lambda r: markers[int(r.group(1))], done))
+    return "".join(out)
 
 
 def main(argv):
@@ -53,20 +101,8 @@ def main(argv):
         return pre.returncode
     text = pre.stdout.decode("utf-8", errors="surrogateescape")
 
-    # 2. Encode the marked literals, like the PS1 build. Line markers
-    #    (`# 123 "file.c"`) are set aside first: their file name is a string
-    #    literal too, and must stay readable for diagnostics and debug info.
-    markers = []
-
-    def hide_marker(line):
-        if LINE_MARKER.match(line):
-            markers.append(line)
-            return "#__vs_cc_marker_%d__\n" % (len(markers) - 1)
-        return line
-
-    lines = [hide_marker(l) for l in text.splitlines(keepends=True)]
-    encoded = "".join(process_lines(lines))
-    encoded = MARKER_REF.sub(lambda m: markers[int(m.group(1))], encoded)
+    # 2. Encode the marked literals, like the PS1 build.
+    encoded = encode_blocks(text.splitlines(keepends=True))
 
     # 3. Compile the result as preprocessed C read from stdin.
     cc_args, source, i = [], None, 0

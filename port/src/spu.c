@@ -9,13 +9,24 @@
  * outside the SpuWrite call, like the asynchronous DMA interrupt.
  *
  * The game drives the voices through the SPU registers directly; the voice
- * emulation and mixer are in spu_mix.c. Reverb functions are still no-op
- * stubs (stubs_psyq.c).
+ * emulation and mixer are in spu_mix.c. The reverb and master volume
+ * functions below set the same registers as libspu; the reverb unit itself
+ * is emulated in spu_mix.c.
  */
 #include "pc_platform.h"
 #include "pc_spu.h"
 #include "psx_types.h"
 #include <libspu.h>
+
+/* Reverb presets of the game's libspu (src/SLUS_010.40/libspu/S_RMP0.c,
+ * S_RMP2.c): the 32 reverb registers per mode and the start of each mode's
+ * work area, in 8-byte SPU RAM units. */
+typedef struct {
+    long mask;
+    u_short regs[32]; /* 0x1F801DC0-0x1F801DFE, in register order */
+} PcReverbPreset;
+extern PcReverbPreset _spu_rev_param[SPU_REV_MODE_MAX];
+extern long _spu_rev_startaddr[SPU_REV_MODE_MAX];
 
 #include <string.h>
 
@@ -27,11 +38,17 @@ static SpuTransferCallbackProc transferCallback;
 static int transferPending;              /* a completion is waiting for the poll */
 static uint32_t irqAddr;                 /* SpuSetIRQAddr, byte address */
 
+static long reverbMode; /* SPU_REV_MODE_*, as last set (SpuGetReverbModeType) */
+
 const u_char* pc_spu_ram(void) { return spuRam; }
+
+/* The reverb unit writes its work area in SPU RAM. */
+u_char* pc_spu_ram_writable(void) { return spuRam; }
 
 void SpuInit(void)
 {
     memset(spuRam, 0, sizeof spuRam);
+    reverbMode = SPU_REV_MODE_OFF;
     pc_spu_mix_reset();
 }
 
@@ -162,4 +179,92 @@ void SpuGetVoiceEnvelope(int voice, short* envx)
     if (envx != NULL) {
         *envx = (short)pc_spu_voice_level(voice);
     }
+}
+
+/* ---- Reverb and master volume ----------------------------------------- */
+
+/* SPU registers used here, relative to 0x1F801C00. */
+#define SPU_REG(off) (*(volatile u_short*)(uintptr_t)(PC_SPU_REGS_BASE + (off)))
+#define R_MAIN_VOL_L  0x180
+#define R_MAIN_VOL_R  0x182
+#define R_REV_VOL_L   0x184 /* reverb output volume ("depth") */
+#define R_REV_VOL_R   0x186
+#define R_REV_BASE    0x1A2 /* work area start, 8-byte units */
+#define R_CONTROL     0x1AA /* bit 7: reverb master enable */
+#define R_REV_PARAMS  0x1C0 /* 32 reverb registers */
+#define CTRL_REVERB   0x80
+
+/* SpuSetReverb: turns the reverb unit on or off (control bit 7). libspu
+ * refuses SPU_ON when the work area overlaps SpuMalloc'd memory; the game
+ * does not use SpuMalloc (SpuInitMalloc is a no-op here), so it never does. */
+long SpuSetReverb(long onOff)
+{
+    if (onOff == SPU_ON) {
+        SPU_REG(R_CONTROL) |= CTRL_REVERB;
+        return SPU_ON;
+    }
+    if (onOff == SPU_OFF) {
+        SPU_REG(R_CONTROL) &= (u_short)~CTRL_REVERB;
+    }
+    return (SPU_REG(R_CONTROL) & CTRL_REVERB) ? SPU_ON : SPU_OFF;
+}
+
+/* SpuSetReverbModeType: loads a reverb preset, like libspu (S_SRMT.c): the
+ * unit is paused while the registers change, the output depth is reset to
+ * 0, and with SPU_REV_MODE_CLEAR_WA the work area (from the mode's start
+ * address to the end of SPU RAM) is zeroed. */
+long SpuSetReverbModeType(long mode)
+{
+    int clear = (mode & SPU_REV_MODE_CLEAR_WA) != 0;
+    int wasOn, i;
+    u_long start;
+
+    mode &= ~SPU_REV_MODE_CLEAR_WA;
+    if (mode < 0 || mode >= SPU_REV_MODE_MAX) {
+        return SPU_ERROR;
+    }
+    reverbMode = mode;
+    start = (u_long)_spu_rev_startaddr[mode] & 0xFFFF;
+
+    wasOn = (SPU_REG(R_CONTROL) & CTRL_REVERB) != 0;
+    SPU_REG(R_CONTROL) &= (u_short)~CTRL_REVERB;
+    SPU_REG(R_REV_VOL_L) = 0;
+    SPU_REG(R_REV_VOL_R) = 0;
+    for (i = 0; i < 32; ++i) {
+        SPU_REG(R_REV_PARAMS + i * 2) = _spu_rev_param[mode].regs[i];
+    }
+    if (clear) {
+        /* Mode OFF clears only the last 0x80 bytes, as libspu does
+         * (S_CRWA.c: 0x10 units of 8 bytes from 0xFFF0). */
+        u_long from = mode == SPU_REV_MODE_OFF ? SPU_RAM_BYTES - 0x80 : start * 8;
+        if (from < SPU_RAM_BYTES) {
+            memset(spuRam + from, 0, SPU_RAM_BYTES - from);
+        }
+    }
+    SPU_REG(R_REV_BASE) = (u_short)start;
+    if (wasOn) {
+        SPU_REG(R_CONTROL) |= CTRL_REVERB;
+    }
+    return SPU_SUCCESS;
+}
+
+void SpuGetReverbModeType(long* mode)
+{
+    if (mode != NULL) {
+        *mode = reverbMode;
+    }
+}
+
+/* Reverb output volume, signed, 0x7FFF = 100 %. */
+void SpuSetReverbModeDepth(short left, short right)
+{
+    SPU_REG(R_REV_VOL_L) = (u_short)left;
+    SPU_REG(R_REV_VOL_R) = (u_short)right;
+}
+
+/* Main volume, fixed mode (bit 15 clear), like libspu. */
+void SpuSetCommonMasterVolume(short left, short right)
+{
+    SPU_REG(R_MAIN_VOL_L) = (u_short)(left & 0x7FFF);
+    SPU_REG(R_MAIN_VOL_R) = (u_short)(right & 0x7FFF);
 }

@@ -24,6 +24,7 @@
 #include "pc_stream.h"
 #include "pc_xa.h"
 #include "psx_types.h"
+#include <libcd.h>
 #include <libds.h>
 
 #include <errno.h>
@@ -303,10 +304,25 @@ int DsGetSector(void* madr, int size)
     return 1;
 }
 
-/* Audio mixing volume for CD audio: handled by the sound layer later. */
+/* CD audio volumes on their way to the SPU (the drive's attenuators).
+ * Field order, as the libcd/libds structures and the game use them: val0
+ * CD left to SPU left, val1 CD left to SPU right, val2 CD right to SPU
+ * right, val3 CD right to SPU left (psx-spx, "CDROM Audio Volume"; the
+ * comments in libcd.h swap val1/val2, but the game's stereo setting,
+ * val0 = val2 = volume and val1 = val3 = 0, only makes sense this way). */
 int DsMix(DslATV* vol)
 {
-    (void)vol;
+    if (vol != NULL) {
+        pc_xa_set_mix(vol->val0, vol->val1, vol->val2, vol->val3);
+    }
+    return 1;
+}
+
+int CdMix(CdlATV* vol)
+{
+    if (vol != NULL) {
+        pc_xa_set_mix(vol->val0, vol->val1, vol->val2, vol->val3);
+    }
     return 1;
 }
 

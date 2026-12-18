@@ -3,6 +3,7 @@
 
 #include "common.h"
 #ifdef PLATFORM_PC
+#include "pc_spu.h"
 #include "pc_timing.h"
 #endif
 #include "25ACPrivate.h"
@@ -1234,12 +1235,22 @@ static void SetVoiceKeyOn(u_int in_KeyOn)
 {
     *SPU_VOICE_KEY_ON_LO = in_KeyOn;
     *SPU_VOICE_KEY_ON_HI = (in_KeyOn >> 0x10);
+#ifdef PLATFORM_PC
+    /* The SPU acts on key writes as they happen. The PC SPU registers are
+     * plain memory, so apply them now: within one sound tick the driver
+     * keys voices on, then keys others (sometimes the same ones) off, and
+     * the order matters. */
+    pc_spu_apply_keys();
+#endif
 }
 
 static void SetVoiceKeyOff(u_int in_KeyOff)
 {
     *SPU_VOICE_KEY_OFF_LO = in_KeyOff;
     *SPU_VOICE_KEY_OFF_HI = (in_KeyOff >> 0x10);
+#ifdef PLATFORM_PC
+    pc_spu_apply_keys(); /* see SetVoiceKeyOn */
+#endif
 }
 
 static void SetVoiceReverbMode(u_int in_ReverbMode)
