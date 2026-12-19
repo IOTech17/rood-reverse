@@ -45,9 +45,11 @@
  * could overwrite sectors it has not read yet: keep the original rate. */
 #define SECTORS_PER_VBLANK_X2 5 /* 5 sectors per 2 vblanks = 150/s at 60 Hz */
 
+/* The disc image (host side, not in save states). */
+static PC_HOST FILE* discImage;
+static PC_HOST long discSectors; /* number of raw sectors in the image */
+
 static struct {
-    FILE* image;
-    long  sectorCount;      /* number of raw sectors in the image */
 
     DslLOC loc;             /* last position set by Setloc/DsPacket */
     int    lba;             /* next sector to read */
@@ -104,33 +106,33 @@ int pc_cd_open(const char* path)
             (long long)st.st_size);
         return 0;
     }
-    cd.image = fopen(path, "rb");
-    if (cd.image == NULL) {
+    discImage = fopen(path, "rb");
+    if (discImage == NULL) {
         pc_log("cd: cannot open '%s': %s", path, strerror(errno));
         return 0;
     }
-    cd.sectorCount = (long)(st.st_size / RAW_SECTOR_BYTES);
-    pc_log("cd: using '%s' (%ld sectors)", path, cd.sectorCount);
+    discSectors = (long)(st.st_size / RAW_SECTOR_BYTES);
+    pc_log("cd: using '%s' (%ld sectors)", path, discSectors);
     return 1;
 }
 
 void pc_cd_close(void)
 {
-    if (cd.image != NULL) {
-        fclose(cd.image);
-        cd.image = NULL;
+    if (discImage != NULL) {
+        fclose(discImage);
+        discImage = NULL;
     }
 }
 
 /* Reads a full 2352-byte raw sector (sync, header, subheader, data). */
 static int read_raw(int lba, u_char raw[RAW_SECTOR_BYTES])
 {
-    if (cd.image == NULL || lba < 0 || lba >= cd.sectorCount) {
+    if (discImage == NULL || lba < 0 || lba >= discSectors) {
         return 0;
     }
     /* 64-bit offset: a 700 MiB image overflows a 32-bit long on -m32. */
-    return fseeko(cd.image, (off_t)lba * RAW_SECTOR_BYTES, SEEK_SET) == 0
-        && fread(raw, 1, RAW_SECTOR_BYTES, cd.image) == RAW_SECTOR_BYTES;
+    return fseeko(discImage, (off_t)lba * RAW_SECTOR_BYTES, SEEK_SET) == 0
+        && fread(raw, 1, RAW_SECTOR_BYTES, discImage) == RAW_SECTOR_BYTES;
 }
 
 int pc_cd_read_sector(int lba, void* out)
@@ -169,9 +171,9 @@ int DsPosToInt(DslLOC* p)
 
 /* ---- Commands ---------------------------------------------------------- */
 
-int DsInit(void) { return cd.image != NULL; }
+int DsInit(void) { return discImage != NULL; }
 
-int DsSystemStatus(void) { return cd.image != NULL ? DslReady : DslNoCD; }
+int DsSystemStatus(void) { return discImage != NULL ? DslReady : DslNoCD; }
 
 void DsFlush(void)
 {
@@ -339,7 +341,7 @@ static int64_t now_ns(void) { return pc_clock_ns(); }
 int DsRead2(DslLOC* pos, int mode)
 {
     (void)mode;
-    if (pos == NULL || cd.image == NULL) {
+    if (pos == NULL || discImage == NULL) {
         return 0;
     }
     cd.lba = DsPosToInt(pos);

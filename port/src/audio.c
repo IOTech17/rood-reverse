@@ -20,10 +20,10 @@
 #define MAX_QUEUED_MS    150
 #define BYTES_PER_MS     (SAMPLE_RATE * 4 / 1000)
 
-static SDL_AudioStream* stream;
-static FILE* wav;
-static uint32_t wavFrames;
-static uint32_t wavFramesAtHeader; /* header last rewritten at this count */
+static PC_HOST SDL_AudioStream* stream;
+static PC_HOST FILE* wav;
+static PC_HOST uint32_t wavFrames;
+static PC_HOST uint32_t wavFramesAtHeader; /* header last rewritten at this count */
 
 static void prefill_silence(int ms)
 {
@@ -33,6 +33,14 @@ static void prefill_silence(int ms)
         int n = frames > 441 ? 441 : frames;
         SDL_PutAudioStreamData(stream, zeros, n * 4);
         frames -= n;
+    }
+}
+
+void pc_audio_flush(void)
+{
+    if (stream != NULL) {
+        SDL_ClearAudioStream(stream);
+        prefill_silence(TARGET_QUEUED_MS);
     }
 }
 

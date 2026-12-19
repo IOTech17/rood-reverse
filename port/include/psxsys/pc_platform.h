@@ -14,6 +14,24 @@
 #define PC_SCRATCH_SIZE   0x00003000u
 #define PC_SPU_REGS_BASE  0x1F801C00u /* 24 voices x 16 bytes, then globals */
 
+/* Marks a port variable that belongs to this process, not to the emulated
+ * machine: host handles (FILE*, SDL objects), heap pointers, options and
+ * settings. Such variables are gathered in their own section and are never
+ * written to, or overwritten by, a save state (port/src/state.c). Everything
+ * else from the start of .data to the end of .bss is machine state: a new
+ * variable holding a host pointer or handle must be PC_HOST. */
+#define PC_HOST __attribute__((section("pc_host")))
+
+/* For port functions that can be live on the game stack while a save state
+ * is written (the call chain game -> VSync -> present hook -> state.c, and
+ * game_main below the game). The stack protector's canary is random per
+ * process: such a frame, restored by a load into another process, would
+ * fail its check on return ("stack smashing detected"). */
+#define PC_NO_CANARY __attribute__((no_stack_protector))
+
+/* Creates the parent directories of path (like mkdir -p). */
+void pc_make_parent_dirs(const char* path);
+
 void pc_log(const char* fmt, ...);
 
 /* Logs a message and exits: for conditions the port cannot recover from. */

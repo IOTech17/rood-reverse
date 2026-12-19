@@ -54,7 +54,7 @@ typedef struct {
     int u, v;
 } Vertex;
 
-int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
+PC_HOST int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
 /* Render check (pc_gpu.h pc_gpu_take_display_writes). */
 static PcDisplayWrites displayWrites;
 
@@ -604,7 +604,7 @@ void pc_gpu_store(int x, int y, int w, int h, uint16_t* dst)
 void pc_gpu_move(int sx, int sy, int dx, int dy, int w, int h)
 {
     /* Heap, not static: see the address window check in platform.c. */
-    static uint16_t* tmp;
+    static PC_HOST uint16_t* tmp;
     if (w <= 0 || h <= 0 || w > PC_VRAM_W || h > PC_VRAM_H) {
         return;
     }

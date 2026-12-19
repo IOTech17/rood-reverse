@@ -24,3 +24,7 @@ void pc_clock_poll_step(void);
 void pc_clock_set_virtual(void);
 
 int pc_clock_is_virtual(void);
+
+/* After a save state load: makes pc_clock_ns() continue from `ns`, the time
+ * the state was saved at. */
+void pc_clock_resume(int64_t ns);

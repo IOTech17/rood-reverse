@@ -31,7 +31,7 @@ typedef struct {
 #include "pc_overlay_table.h"
 #undef PC_OVERLAY
 
-static PcOverlay overlays[] = {
+static PC_HOST PcOverlay overlays[] = { /* addresses + startup snapshots */
 #define PC_OVERLAY(unit, path) { path, __vsovl_##unit##_start, __vsovl_##unit##_end, NULL, 0 },
 #include "pc_overlay_table.h"
 #undef PC_OVERLAY

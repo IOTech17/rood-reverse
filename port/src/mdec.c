@@ -81,8 +81,8 @@ static const AcCode acTable[] = {
  * Entries hold (run << 8 | level) + 1, so 0 means "no code". Built once.
  * Allocated on the heap: large static buffers would push the executable's
  * data past the 24-bit address window the game needs (see platform.c). */
-static uint16_t (*acLookup)[1 << 16];
-static int acReady;
+static PC_HOST uint16_t (*acLookup)[1 << 16];
+static PC_HOST int acReady;
 
 static uint16_t* ac_slot(int len, unsigned value) { return &acLookup[len][value & 0xFFFF]; }
 
@@ -313,7 +313,16 @@ static const int quantTable[64] = {
 
 static double idctCos[8][8];
 #define FRAME_RGB_BYTES (MAX_MACROBLOCKS * 16 * 16 * 3)
-static uint8_t* frameRgb; /* decoded frame, macroblock order (heap) */
+/* Decoded frame, macroblock order (heap). Not in save states: a state
+ * loaded during a movie shows at most one undecoded frame. */
+static PC_HOST uint8_t* frameRgb;
+
+static void alloc_frame(void)
+{
+    if (frameRgb == NULL && (frameRgb = calloc(1, FRAME_RGB_BYTES)) == NULL) {
+        pc_fatal("mdec: out of memory");
+    }
+}
 static uint32_t frameBytes;
 static uint32_t frameReadPos;
 static void (*outCallback)(void);
@@ -329,9 +338,7 @@ void DecDCTReset(int mode)
             idctCos[x][u] = (u == 0 ? sqrt(0.125) : 0.5) * cos((2 * x + 1) * u * M_PI / 16.0);
         }
     }
-    if (frameRgb == NULL && (frameRgb = malloc(FRAME_RGB_BYTES)) == NULL) {
-        pc_fatal("mdec: out of memory");
-    }
+    alloc_frame();
     frameBytes = frameReadPos = 0;
     outPending = 0;
 }
@@ -403,9 +410,10 @@ void DecDCTin(u_long* buf, int mode)
 {
     const uint16_t* codes;
     int count, i = 0, mb;
-    if (buf == NULL || frameRgb == NULL) {
-        return; /* frameRgb is allocated by DecDCTReset */
+    if (buf == NULL) {
+        return;
     }
+    alloc_frame(); /* normally done by DecDCTReset; not after a state load */
     (void)mode; /* bit 0: 24-bit output, the only mode the game uses */
     count = (int)((buf[0] & 0xFFFF) * 2);
     codes = (const uint16_t*)(buf + 1);
@@ -460,7 +468,9 @@ void DecDCTout(u_long* buf, int size)
     }
     bytes = (uint32_t)size * 4;
     if (frameReadPos < frameBytes) {
-        uint32_t n = frameBytes - frameReadPos < bytes ? frameBytes - frameReadPos : bytes;
+        uint32_t n;
+        alloc_frame();
+        n = frameBytes - frameReadPos < bytes ? frameBytes - frameReadPos : bytes;
         memcpy(buf, frameRgb + frameReadPos, n);
         if (n < bytes) {
             memset((u_char*)buf + n, 0, bytes - n);

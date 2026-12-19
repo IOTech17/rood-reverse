@@ -11,15 +11,15 @@
 #include <string.h>
 #include <sys/statvfs.h>
 
-static char dumpDir[512];
-static int dumpEvery = 1;
-static long dumpFirst; /* frames before this one are not dumped */
-static long frameIndex;
-static FILE* indexFile; /* <dir>/index.txt, opened with the first image */
+static PC_HOST char dumpDir[512];
+static PC_HOST int dumpEvery = 1;
+static PC_HOST long dumpFirst; /* frames before this one are not dumped */
+static long frameIndex; /* machine state: numbering continues after a load */
+static PC_HOST FILE* indexFile; /* <dir>/index.txt, opened with the first image */
 /* RGB buffer large enough for the whole VRAM; heap-allocated only when a
  * dump is requested (large static buffers must be avoided, see platform.c). */
 #define RGB_BYTES (PC_VRAM_W * PC_VRAM_H * 3)
-static uint8_t* image;
+static PC_HOST uint8_t* image;
 
 /* Guardrail: dumps stop while the target filesystem has less than 2 GiB or
  * 10% free (a full tmpfs /tmp once crashed the desktop's screen locker). */
@@ -62,10 +62,12 @@ void pc_frame_dump_frame(void)
     int w, h;
     FILE* f;
 
+    long index = frameIndex++; /* counted always: a state keeps it */
+
     if (dumpDir[0] == '\0') {
         return;
     }
-    if (frameIndex++ < dumpFirst || (frameIndex - 1) % dumpEvery != 0) {
+    if (index < dumpFirst || index % dumpEvery != 0) {
         return;
     }
     if (disk_low(dumpDir)) {
@@ -76,7 +78,7 @@ void pc_frame_dump_frame(void)
     if (!pc_gpu_snapshot(image, RGB_BYTES, &w, &h)) {
         return;
     }
-    snprintf(path, sizeof path, "%s/frame_%06ld.ppm", dumpDir, frameIndex - 1);
+    snprintf(path, sizeof path, "%s/frame_%06ld.ppm", dumpDir, index);
     f = fopen(path, "wb");
     if (f == NULL) {
         pc_log("frame dump: cannot write %s: %s", path, strerror(errno));
@@ -96,7 +98,7 @@ void pc_frame_dump_frame(void)
         indexFile = fopen(path, "w");
     }
     if (indexFile != NULL) {
-        fprintf(indexFile, "%ld %lu\n", frameIndex - 1, pc_audio_dump_frames());
+        fprintf(indexFile, "%ld %lu\n", index, pc_audio_dump_frames());
         fflush(indexFile);
     }
 }

@@ -2,6 +2,7 @@
  * See pc_clock.h. */
 #define _POSIX_C_SOURCE 200809L
 #include "pc_clock.h"
+#include "pc_platform.h"
 
 #include <errno.h>
 #include <time.h>
@@ -13,16 +14,33 @@
 
 /* Virtual time starts at 1 s so that 0 never looks like "not started". */
 static int64_t virtualNs = 1000000000LL;
-static int isVirtual;
+static PC_HOST int isVirtual;
+/* Real mode: subtracted from CLOCK_MONOTONIC so that time continues from a
+ * loaded save state's time (pc_clock_resume). */
+static PC_HOST int64_t realOffsetNs;
+
+static int64_t monotonic_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
 
 int64_t pc_clock_ns(void)
 {
-    struct timespec ts;
     if (isVirtual) {
         return virtualNs;
     }
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    return monotonic_ns() - realOffsetNs;
+}
+
+void pc_clock_resume(int64_t ns)
+{
+    if (isVirtual) {
+        virtualNs = ns;
+    } else {
+        realOffsetNs = monotonic_ns() - ns;
+    }
 }
 
 void pc_clock_sleep_until(int64_t targetNs)
@@ -34,6 +52,7 @@ void pc_clock_sleep_until(int64_t targetNs)
         }
         return;
     }
+    targetNs += realOffsetNs; /* back to CLOCK_MONOTONIC */
     ts.tv_sec = (time_t)(targetNs / 1000000000LL);
     ts.tv_nsec = (long)(targetNs % 1000000000LL);
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {

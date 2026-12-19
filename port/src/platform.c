@@ -9,11 +9,11 @@
 #include "pc_gpu.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_state.h"
 #include "pc_timing.h"
 #include "pc_window.h"
 #include <execinfo.h>
 #include <limits.h>
-#include <setjmp.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -37,7 +37,7 @@ void* const vs_overlay_slots[5] = {
  * VS_LOG_LIMIT_MB megabytes (default 512, 0 = no limit) the log stops. */
 void pc_log(const char* fmt, ...)
 {
-    static long long written, limit = -1;
+    static PC_HOST long long written, limit = -1;
     va_list ap;
     int n;
     if (limit < 0) {
@@ -181,8 +181,10 @@ void __main(void) {}
 
 /* The PS1 code saves the stack pointer once (vs_overlay_getSp) and later
  * resets it while tail-jumping to the title or battle loop. On PC we unwind
- * to main() with longjmp and call the target from there. */
-static jmp_buf pc_top;
+ * to game_main() and call the target from there. A PcContext, not a jmp_buf:
+ * it is part of save states, and glibc scrambles jmp_buf pointers with a
+ * per-process key. */
+static PcContext pc_top;
 static void (*pc_next)(void);
 
 void vs_overlay_getSp(void* save) { (void)save; }
@@ -191,14 +193,14 @@ void vs_overlay_jumpToTitle(void* save)
 {
     (void)save;
     pc_next = vs_main_execTitle;
-    longjmp(pc_top, 1);
+    pc_ctx_jump(&pc_top, 1);
 }
 
 void vs_overlay_jumpToBattle(void* save)
 {
     (void)save;
     pc_next = vs_battle_exec;
-    longjmp(pc_top, 1);
+    pc_ctx_jump(&pc_top, 1);
 }
 
 /* Busy-wait of 4096 nops on the PS1. */
@@ -214,7 +216,7 @@ void vs_overlay_wait(void) {}
 
 static const char* default_card_path(void)
 {
-    static char path[1024];
+    static PC_HOST char path[1024];
     const char* data = getenv("XDG_DATA_HOME");
     const char* home = getenv("HOME");
     if (data != NULL && *data == '/') {
@@ -227,11 +229,14 @@ static const char* default_card_path(void)
     return path;
 }
 
+#define DEFAULT_STATE_DESC "$XDG_DATA_HOME/vagrantstory/quicksave.vss"
+
 static void usage(const char* argv0)
 {
     fprintf(stderr,
         "usage: %s [--disc PATH] [--headless] [--dump-frames DIR] [--dump-every N] [--dump-from F]\n"
         "          [--max-frames N] [--dump-vram FILE] [--memcard1 FILE] [--memcard2 FILE]\n"
+        "          [--load-state FILE] [--save-state-at FRAME FILE] [--load-state-at FRAME FILE]\n"
         "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
@@ -256,11 +261,17 @@ static void usage(const char* argv0)
         "                     format of PS1 emulators (created blank if missing);\n"
         "                     default " DEFAULT_CARD_DESC ",\n"
         "                     none with --headless; \"none\" = empty slot\n"
-        "  --memcard2 FILE    memory card in slot 2 (default: empty)\n",
+        "  --memcard2 FILE    memory card in slot 2 (default: empty)\n"
+        "  --load-state FILE  start from a save state (written by this same build)\n"
+        "  --save-state-at FRAME FILE\n"
+        "                     write a save state once FRAME frames were shown\n"
+        "  --load-state-at FRAME FILE\n"
+        "                     load a save state once FRAME frames were shown\n"
+        "  In the window, F5 saves a state and F9 loads it (" DEFAULT_STATE_DESC ").\n",
         argv0);
 }
 
-static long maxFrames;   /* 0 = run until the game exits */
+static PC_HOST long maxFrames;   /* 0 = run until the game exits */
 
 /* --press / --press-file: scripted button presses for automated tests.
  * Each press holds its buttons for `hold` displayed frames (default
@@ -273,8 +284,8 @@ typedef struct {
     long hold;
     uint16_t buttons;
 } Press;
-static Press* presses;
-static int pressCount, pressCapacity;
+static PC_HOST Press* presses;
+static PC_HOST int pressCount, pressCapacity;
 
 static const struct {
     const char* name;
@@ -403,8 +414,8 @@ static void apply_presses(long frame)
     }
     pc_pad_set_script_buttons(held);
 }
-static const char* vramDumpPath; /* --dump-vram: written when exiting */
-static long framesShown;
+static PC_HOST const char* vramDumpPath; /* --dump-vram: written when exiting */
+static long framesShown; /* machine state: a loaded state continues its count */
 
 /* Parses a positive decimal integer option value; 0 on error. */
 static long parse_count(const char* s)
@@ -421,8 +432,8 @@ static long parse_count(const char* s)
  * hold (PC_BTN_* bits, decimal). EOF or a malformed line ends the run. */
 int pc_bot_state(char* buf, int cap, long frame); /* port/game/bot_state.c */
 void pc_overlay_data_init(void); /* overlay_data.c */
-static FILE* botState;
-static FILE* botInput;
+static PC_HOST FILE* botState;
+static PC_HOST FILE* botInput;
 
 /* The bot link is gone (bot exited, or sent garbage): the run was driven by
  * the bot, so end it cleanly rather than leave an orphaned game running
@@ -486,7 +497,7 @@ static void check_render(long frame)
     }
 }
 
-static void present_frame(void)
+static PC_NO_CANARY void present_frame(void)
 {
     if (pressCount > 0) {
         apply_presses(framesShown);
@@ -498,12 +509,30 @@ static void present_frame(void)
     pc_window_present();
     pc_frame_dump_frame();
     ++framesShown; /* counted always: --press relies on it */
+    pc_state_frame(framesShown); /* may save, or load another state */
     if (maxFrames > 0 && framesShown >= maxFrames) {
         pc_log("reached --max-frames %ld, exiting", maxFrames);
         if (vramDumpPath != NULL) {
             pc_vram_dump(vramDumpPath);
         }
         exit(0);
+    }
+}
+
+/* The game's entry, run by pc_state_run. Later jumps between the title and
+ * battle loops come back here (see vs_overlay_jumpTo*). */
+static PC_NO_CANARY void game_main(void)
+{
+    if (pc_ctx_save(&pc_top) == 0) {
+        vs_main_exec();
+        return;
+    }
+    for (;;) {
+        void (*next)(void) = pc_next;
+        if (pc_ctx_save(&pc_top) == 0) {
+            next();
+            return;
+        }
     }
 }
 
@@ -521,6 +550,7 @@ int main(int argc, char** argv)
     const char* card1 = NULL;
     const char* card2 = NULL;
     int card1Given = 0;
+    const char* loadState = NULL;
     int i;
 
     for (i = 1; i < argc; ++i) {
@@ -554,6 +584,16 @@ int main(int argc, char** argv)
             card1Given = 1;
         } else if (strcmp(argv[i], "--memcard2") == 0 && i + 1 < argc) {
             card2 = argv[++i];
+        } else if (strcmp(argv[i], "--load-state") == 0 && i + 1 < argc) {
+            loadState = argv[++i];
+        } else if (strcmp(argv[i], "--save-state-at") == 0 && i + 2 < argc
+                   && parse_count(argv[i + 1]) > 0) {
+            pc_state_save_at(parse_count(argv[i + 1]), argv[i + 2]);
+            i += 2;
+        } else if (strcmp(argv[i], "--load-state-at") == 0 && i + 2 < argc
+                   && parse_count(argv[i + 1]) > 0) {
+            pc_state_load_at(parse_count(argv[i + 1]), argv[i + 2]);
+            i += 2;
         } else if (strcmp(argv[i], "--dump-vram") == 0 && i + 1 < argc) {
             vramDumpPath = argv[++i];
         } else if (strcmp(argv[i], "--dump-every") == 0 && i + 1 < argc
@@ -633,19 +673,7 @@ int main(int argc, char** argv)
     pc_timing_set_present_hook(present_frame);
     pc_timing_init();
 
-    /* The game's entry. Later jumps between the title and battle loops come
-     * back here through longjmp (see vs_overlay_jumpTo*). */
-    if (setjmp(pc_top) == 0) {
-        vs_main_exec();
-    } else {
-        for (;;) {
-            void (*next)(void) = pc_next;
-            if (setjmp(pc_top) == 0) {
-                next();
-                break;
-            }
-        }
-    }
+    pc_state_run(game_main, loadState); /* on the game's own stack */
     pc_log("game loop returned");
     pc_cd_close();
     return 0;

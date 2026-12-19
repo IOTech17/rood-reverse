@@ -27,7 +27,7 @@
 
 static unsigned char* rxBuf[2];
 static int started;
-static uint16_t heldButtons;   /* PC_BTN_* bits from the host, 1 = pressed */
+static PC_HOST uint16_t heldButtons;   /* PC_BTN_* bits from the host, 1 = pressed */
 static uint16_t scriptButtons; /* from --press (automated tests) */
 
 /* Also refreshes the game's buffers right away: input is sampled when the

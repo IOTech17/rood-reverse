@@ -15,6 +15,7 @@
 #include "pc_gpu.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_state.h"
 
 #include <SDL3/SDL.h>
 #include <stdlib.h>
@@ -23,22 +24,22 @@
 #define LOGICAL_W      640 /* 4:3 drawing area, letterboxed by SDL */
 #define LOGICAL_H      480
 
-static SDL_Window* window;
-static SDL_Renderer* renderer;
-static SDL_Texture* texture;
-static int texW, texH;
+static PC_HOST SDL_Window* window;
+static PC_HOST SDL_Renderer* renderer;
+static PC_HOST SDL_Texture* texture;
+static PC_HOST int texW, texH;
 /* Sharp-bilinear scaling: the game picture is first enlarged by a whole
  * factor with nearest-neighbour (every PS1 pixel the same size, edges
  * crisp), then only the remaining fractional step to the window size is
  * smoothed. Plain nearest-neighbour at a non-whole factor makes some pixels
  * one screen pixel wider than others, which looks like wobbling lines. */
-static SDL_Texture* upscaled;
-static int upW, upH;
+static PC_HOST SDL_Texture* upscaled;
+static PC_HOST int upW, upH;
 #define MAX_UPSCALED 4096 /* cap on the intermediate texture's width */
 static void draw_sharp(int w, int h);
-static uint8_t* rgb; /* display snapshot, heap (see the 24-bit window check) */
-static uint16_t keyboardButtons;
-static SDL_Gamepad* gamepads[4];
+static PC_HOST uint8_t* rgb; /* display snapshot, heap (see the 24-bit window check) */
+static PC_HOST uint16_t keyboardButtons;
+static PC_HOST SDL_Gamepad* gamepads[4];
 
 typedef struct {
     SDL_Scancode key;
@@ -171,6 +172,16 @@ static void handle_key(const SDL_KeyboardEvent* k)
         if (k->scancode == SDL_SCANCODE_F11) {
             SDL_SetWindowFullscreen(window,
                 (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+            return;
+        }
+        /* Quick save state (F5) and load (F9), at the next frame boundary. */
+        if ((k->scancode == SDL_SCANCODE_F5 || k->scancode == SDL_SCANCODE_F9)
+            && pc_state_default_path() != NULL) {
+            if (k->scancode == SDL_SCANCODE_F5) {
+                pc_state_request_save(pc_state_default_path());
+            } else {
+                pc_state_request_load(pc_state_default_path());
+            }
             return;
         }
     }

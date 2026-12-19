@@ -66,13 +66,15 @@ typedef struct {
     unsigned long mode;
 } OpenFile;
 
-static Card cards[2];
-static OpenFile files[MAX_FILES];
+/* The cards belong to the host, not to save states: the image files stay
+ * authoritative when a state is loaded (like an emulator's memory cards). */
+static PC_HOST Card cards[2];
+static PC_HOST OpenFile files[MAX_FILES];
 
 /* firstfile/nextfile search state. */
-static int searchSlot = -1;
-static int searchBlock;
-static char searchPattern[NAME_LEN + 1];
+static PC_HOST int searchSlot = -1;
+static PC_HOST int searchBlock;
+static PC_HOST char searchPattern[NAME_LEN + 1];
 
 static unsigned char* frame(Card* c, int block, int index)
 {
@@ -163,8 +165,7 @@ static int save_image(Card* c)
     return 1;
 }
 
-/* Creates the parent directories of path (like mkdir -p). */
-static void make_parent_dirs(const char* path)
+void pc_make_parent_dirs(const char* path)
 {
     char buf[1024];
     char* p;
@@ -192,7 +193,7 @@ static void load_image(int slot, const char* path)
             return;
         }
         /* No image yet: a new, formatted card, like inserting a blank one. */
-        make_parent_dirs(path);
+        pc_make_parent_dirs(path);
         format_image(c);
         if (!save_image(c)) {
             return;

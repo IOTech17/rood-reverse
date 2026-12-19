@@ -11,6 +11,10 @@ int pc_audio_dump_open(const char* path);
 /* Queues `count` stereo frames (interleaved left/right). */
 void pc_audio_push(const int16_t* frames, int count);
 
+/* Drops the queued sound (after a save state load) and restarts with the
+ * usual short silence. */
+void pc_audio_flush(void);
+
 /* Flushes the WAV file and closes the device. */
 void pc_audio_close(void);
 

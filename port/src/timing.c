@@ -88,7 +88,7 @@ void pc_timing_poll(void)
     inPoll = 0;
 }
 
-int VSync(int mode)
+PC_NO_CANARY int VSync(int mode)
 {
     int64_t hsyncs;
 
