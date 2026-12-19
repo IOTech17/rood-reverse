@@ -39,7 +39,7 @@ import guard
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # PC_BTN_* bits (port/include/psxsys/pc_pad.h).
-BTN = {"l2": 1 << 0, "circle": 1 << 5, "cross": 1 << 6, "start": 1 << 11, "up": 1 << 12,
+BTN = {"l2": 1 << 0, "triangle": 1 << 4, "circle": 1 << 5, "cross": 1 << 6, "start": 1 << 11, "up": 1 << 12,
        "right": 1 << 13, "down": 1 << 14, "left": 1 << 15}
 # The 8 D-pad directions, in rotation order (used by the direction search).
 DIRECTIONS = [("up",), ("up", "right"), ("right",), ("down", "right"),
@@ -74,6 +74,28 @@ HEAL_PRESSES = 4        # circle presses before judging the attempt
 HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 
 
+# Saving (--save CARD): only possible on a save point (state "save_point" is
+# its id). Triangle opens the main menu (146C.c, free control and no action
+# delay); Data is one of its entries (MAINMENU.PRG submenu 7, state "menu"
+# = 7 once it is open). The entry is found by trial: K presses of Down then
+# Circle, backing out with Cross when the wrong submenu opened. Inside Data,
+# Circle walks Save -> slot 1 -> file 1 -> confirm; the save is done when the
+# card image holds the save file.
+SAVE_NAME = b"BASLUS-01040VAG1"
+MENU_DATA = 7
+SAVE_STEP = 40          # frames between presses in the save menus
+SAVE_MAX_DOWNS = 10     # Data entry search: give up after this many tries
+SAVE_TIMEOUT = 3000     # frames for the whole save
+
+
+def card_has_save(path):
+    try:
+        with open(path, "rb") as f:
+            return SAVE_NAME in f.read(8192)  # block 0: the directory
+    except OSError:
+        return False
+
+
 def buttons(*names):
     mask = 0
     for n in names:
@@ -105,6 +127,15 @@ class Bot:
         self.attack_hp = None      # enemy HP total when an attack started
         self.visited = set()       # (room, tile x, tile z) seen while exploring
         self.rooms = set()
+        self.save_points = set()   # save point ids Ashley has stood on
+        self.save_card = None      # --save: card image to save to
+        self.save_start = None     # frame the save attempt started
+        self.save_downs = 0        # Data entry search: Down presses this try
+        self.save_step = 0         # press counter inside the current phase
+        self.save_done = False
+        self.save_menu_seen = None
+        self.load_card = None      # --load: card image to continue from
+        self.load_logged = False
         self.explore_dir = 0
         self.explore_since = 0
         self.last_pos = None
@@ -123,6 +154,11 @@ class Bot:
             self.rooms.add(room)
             self.stats["rooms"] = len(self.rooms)
             self.log(frame, "entered zone %d room %d" % room)
+        sp = s.get("save_point", 0)
+        if sp and sp not in self.save_points:
+            self.save_points.add(sp)
+            self.log(frame, "on save point %d (zone %d room %d, pos %s)"
+                     % ((sp,) + (room or (0, 0)) + (s.get("pos"),)))
         hp = s.get("hp")
         if hp:
             if self.last_ashley_hp is not None and hp[0] < self.last_ashley_hp:
@@ -204,13 +240,78 @@ class Bot:
         self.backing_out = HEAL_BACK_OUT * 10
         return 0
 
+    def save(self, s, frame):
+        """--save: on the first save point, saves to file 1 of slot 1.
+        Returns the buttons to hold, or None when not saving."""
+        if self.save_card is None or self.save_done:
+            return None
+        if self.save_start is None:
+            if not (s.get("save_point") and s.get("ui") == UI_FREE and s.get("delay") == 0):
+                return None
+            self.save_start, self.save_step = frame, 0
+            self.log(frame, "saving: opening the menu on save point %d" % s["save_point"])
+        t = frame - self.save_start
+        if card_has_save(self.save_card):
+            self.save_done = True
+            self.log(frame, "saved: %s is on the card" % SAVE_NAME.decode())
+            self.backing_out = HEAL_BACK_OUT * 10
+            return 0
+        if t > SAVE_TIMEOUT or self.save_downs > SAVE_MAX_DOWNS:
+            self.save_done = True
+            self.log(frame, "save failed: no save file after %d frames" % t)
+            self.backing_out = HEAL_BACK_OUT * 10
+            return 0
+        if t % SAVE_STEP != 0:
+            return 0
+        self.save_step += 1
+        menu = s.get("menu")
+        if menu != self.save_menu_seen:
+            self.save_menu_seen = menu
+            self.log(frame, "saving: menu state 0x%02x, ui %s" % (menu or 0, s.get("ui")))
+        # Bit 6 marks a submenu opened from the main menu (battleUi.h
+        # menuStateOpenedFromMainMenu): compare the menu id only.
+        if menu is not None and (menu & 0x3F) == MENU_DATA:
+            return buttons("circle")       # Save, slot, file, confirm...
+        if s.get("ui") == UI_FREE:
+            self.save_step = 0
+            return buttons("triangle")     # open the main menu
+        # Backing out after a wrong entry: Cross until free control (the
+        # branch above then reopens the main menu).
+        if self.save_step <= 0:
+            return buttons("cross")
+        # Main menu open: Down x save_downs, then Circle, then judge.
+        if self.save_step <= self.save_downs:
+            return buttons("down")
+        if self.save_step == self.save_downs + 1:
+            return buttons("circle")
+        if self.save_step == self.save_downs + 2:
+            return 0                       # let the submenu open
+        # Wrong entry (or none): back out to the field and try one further.
+        self.save_downs += 1
+        self.save_step = -6
+        return buttons("cross")
+
     def decide(self, s):
         frame = s["frame"]
         self.track(s, frame)
         if s.get("in_game"):
+            saving = self.save(s, frame)
+            if saving is not None:
+                return saving
             healing = self.heal(s, frame)
             if healing is not None:
                 return healing
+        if self.load_card is not None:
+            if not s.get("in_game"):
+                # --load: Continue is preselected on the title when the card
+                # holds a save (22C.c saveFileExists); Circle selects it and
+                # walks the load screen (slot 1, file 1, confirm).
+                late = frame - NEW_GAME_FRAME
+                return buttons("circle") if late >= 0 and late % SAVE_STEP < 4 else 0
+            if not self.load_logged and "pos" in s:
+                self.load_logged = True
+                self.log(frame, "in game after load: zone %d room %d, pos %s, hp %s"
+                         % (tuple(s["room"]) + (s["pos"], s.get("hp"))))
         # Title screen and anything before the game proper.
         if not s.get("in_game"):
             # Retry in case the title was not taking input yet (e.g. with
@@ -356,6 +457,12 @@ def main():
                         "(real time, so runs are not reproducible)")
     p.add_argument("game_args", nargs="*",
                    help="extra arguments for the game (after --), e.g. -- --dither")
+    p.add_argument("--save", metavar="CARD",
+                   help="save at the first save point to file 1 of this memory card "
+                        "image (also inserted in slot 1)")
+    p.add_argument("--load", metavar="CARD",
+                   help="continue from the save on this memory card image (inserted in "
+                        "slot 1) instead of starting a New Game")
     p.add_argument("--shots", type=int, default=0, metavar="N",
                    help="save a screenshot every N frames in OUT/frames (PPM)")
     args = p.parse_args()
@@ -380,12 +487,18 @@ def main():
         shutil.rmtree(frames_dir, ignore_errors=True)
         os.makedirs(frames_dir)  # the game does not create it
         cmd += ["--dump-frames", frames_dir, "--dump-every", str(args.shots)]
+    if args.save and args.load:
+        sys.exit("--save and --load: use one memory card option at a time")
+    if args.save or args.load:
+        cmd += ["--memcard1", args.save or args.load]
     cmd += args.game_args
 
     # A kill signal (e.g. from a QA script) unwinds like Ctrl+C, so the
     # finally blocks below stop the game instead of leaving it running.
     signal.signal(signal.SIGTERM, raise_interrupt)
     bot, start, last, game = Bot(), time.time(), None, None
+    bot.save_card = args.save
+    bot.load_card = args.load
     try:
         with open(log_path, "w") as log:
             game = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,

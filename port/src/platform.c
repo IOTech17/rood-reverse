@@ -3,6 +3,7 @@
 #include "pc_clock.h"
 #include "pc_assets.h"
 #include "pc_audio.h"
+#include "pc_card.h"
 #include "pc_cd.h"
 #include "pc_frame_dump.h"
 #include "pc_gpu.h"
@@ -207,11 +208,30 @@ void vs_overlay_wait(void) {}
  * in development: the matching build expects the dump there too). */
 #define DEFAULT_DISC "disks/SLUS-01040.bin"
 
+/* Default memory card for windowed runs (tests run headless, so they never
+ * touch the player's saves unless given --memcard1). */
+#define DEFAULT_CARD_DESC "$XDG_DATA_HOME/vagrantstory/memcard1.mcd"
+
+static const char* default_card_path(void)
+{
+    static char path[1024];
+    const char* data = getenv("XDG_DATA_HOME");
+    const char* home = getenv("HOME");
+    if (data != NULL && *data == '/') {
+        snprintf(path, sizeof path, "%s/vagrantstory/memcard1.mcd", data);
+    } else if (home != NULL && *home != '\0') {
+        snprintf(path, sizeof path, "%s/.local/share/vagrantstory/memcard1.mcd", home);
+    } else {
+        return NULL;
+    }
+    return path;
+}
+
 static void usage(const char* argv0)
 {
     fprintf(stderr,
         "usage: %s [--disc PATH] [--headless] [--dump-frames DIR] [--dump-every N] [--dump-from F]\n"
-        "          [--max-frames N] [--dump-vram FILE]\n"
+        "          [--max-frames N] [--dump-vram FILE] [--memcard1 FILE] [--memcard2 FILE]\n"
         "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
@@ -231,7 +251,12 @@ static void usage(const char* argv0)
         "  --dump-every N     only dump every N-th frame (default 1)\n"
         "  --dump-from F      start dumping at frame F (default 0)\n"
         "  --max-frames N     exit after N displayed frames (for tests)\n"
-        "  --dump-vram FILE   with --max-frames: write the VRAM as PPM on exit\n",
+        "  --dump-vram FILE   with --max-frames: write the VRAM as PPM on exit\n"
+        "  --memcard1 FILE    memory card in slot 1: a raw 128 KiB .mcd image, the\n"
+        "                     format of PS1 emulators (created blank if missing);\n"
+        "                     default " DEFAULT_CARD_DESC ",\n"
+        "                     none with --headless; \"none\" = empty slot\n"
+        "  --memcard2 FILE    memory card in slot 2 (default: empty)\n",
         argv0);
 }
 
@@ -493,6 +518,9 @@ int main(int argc, char** argv)
     const char* botStatePath = NULL;
     const char* botInputPath = NULL;
     const char* audioDumpPath = NULL;
+    const char* card1 = NULL;
+    const char* card2 = NULL;
+    int card1Given = 0;
     int i;
 
     for (i = 1; i < argc; ++i) {
@@ -521,6 +549,11 @@ int main(int argc, char** argv)
             deterministic = 1;
         } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
             dumpDir = argv[++i];
+        } else if (strcmp(argv[i], "--memcard1") == 0 && i + 1 < argc) {
+            card1 = argv[++i];
+            card1Given = 1;
+        } else if (strcmp(argv[i], "--memcard2") == 0 && i + 1 < argc) {
+            card2 = argv[++i];
         } else if (strcmp(argv[i], "--dump-vram") == 0 && i + 1 < argc) {
             vramDumpPath = argv[++i];
         } else if (strcmp(argv[i], "--dump-every") == 0 && i + 1 < argc
@@ -586,6 +619,11 @@ int main(int argc, char** argv)
     if (!headless) {
         pc_audio_open(); /* silent if no sound card */
     }
+    if (!card1Given && !headless) {
+        card1 = default_card_path();
+    }
+    pc_card_init(card1 != NULL && strcmp(card1, "none") != 0 ? card1 : NULL,
+        card2 != NULL && strcmp(card2, "none") != 0 ? card2 : NULL);
     if (audioDumpPath != NULL && !pc_audio_dump_open(audioDumpPath)) {
         return 2;
     }

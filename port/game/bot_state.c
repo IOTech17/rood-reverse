@@ -11,6 +11,7 @@
 #include "common.h"
 #include "src/BATTLE/BATTLE.PRG/146C.h"
 #include "src/BATTLE/BATTLE.PRG/30DB0.h"
+#include "src/BATTLE/BATTLE.PRG/5BF94.h"
 #include "src/SLUS_010.40/gameState.h"
 
 #include <stdio.h>
@@ -20,6 +21,7 @@ extern u_int D_800F196C;    /* 146C.c: field/battle UI state (5 = menu open) */
 extern int D_800F55F8;      /* 5BF94.c: effect particles in use */
 extern int D_800F55F0;      /* 5BF94.c: particle pool size */
 short getEventState(void);  /* 4DEA8.c: 4 while event scripts run */
+int func_8008A4FC(void);     /* 146C.c: save point id under Ashley, 0 = none */
 
 /* Emulated PS1 RAM (pc_platform.h): heap objects live here. */
 #define RAM_START 0x80000000u
@@ -52,6 +54,10 @@ static int put(char* buf, int len, int cap, const char* text)
  *             control, 5 = a menu is open)
  *   delay     Ashley's action delay (menus and attacks wait for 0)
  *   particles [in use, pool size] of the effect particle pool
+ *   menu      submenu open in the main menu (vs_battle_menuState.currentMenu:
+ *             7 = Data; 0x3F = none)
+ *   save_point id of the save point Ashley stands on (0 = none; only
+ *             read with free control, when the room is loaded)
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
  *   items     [[id, count], ...] misc (consumable) items carried
  * Returns the length written to buf. */
@@ -70,12 +76,16 @@ int pc_bot_state(char* buf, int cap, long frame)
     if (!inGame) {
         return put(buf, len, cap, "}");
     }
-    snprintf(item, sizeof item, ",\"event\":%d,\"ui\":%u,\"room\":[%d,%d],\"particles\":[%d,%d]",
+    snprintf(item, sizeof item, ",\"event\":%d,\"ui\":%u,\"room\":[%d,%d],\"particles\":[%d,%d],\"menu\":%d",
         getEventState(), D_800F196C, vs_battle_spawnPoint.zndId, vs_battle_spawnPoint.mpdId,
-        D_800F55F8, D_800F55F0);
+        D_800F55F8, D_800F55F0, vs_battle_menuState.currentMenu);
     len = put(buf, len, cap, item);
 
     ashley = vs_battle_actors[0];
+    if (D_800F196C == 1 && in_ram(ashley, sizeof *ashley)) {
+        snprintf(item, sizeof item, ",\"save_point\":%d", func_8008A4FC());
+        len = put(buf, len, cap, item);
+    }
     if (in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)) {
         snprintf(item, sizeof item, ",\"hp\":[%d,%d],\"mp\":[%d,%d]", ashley->stats->currentHP,
             ashley->stats->maxHP, ashley->stats->currentMP, ashley->stats->maxMP);
