@@ -964,7 +964,13 @@ static int bladeNavigation(int bladeIndex)
 
 static int gripNavigation(int arg0)
 {
+#ifdef PLATFORM_PC
+    /* The game writes into this string (see BUG below): a string literal is
+     * read-only on PC (the PS1 has no write protection), so use an array. */
+    static char D_80109954[] = "X     0";
+#else
     static char* D_80109954 = "X     0";
+#endif
 
     static char D_80109A39;
     static char D_80109A3A;

@@ -3795,7 +3795,13 @@ void func_800CB560(void) { vs_battle_lowerScreenUiState = 0; }
 
 void renderTimer(vs_Gametime* value)
 {
+#ifdef PLATFORM_PC
+    /* The game writes into this string (see BUG below): a string literal is
+     * read-only on PC (the PS1 has no write protection), so use an array. */
+    static char timerText[] = "00:00:00";
+#else
     static char* timerText = "00:00:00";
+#endif
     char sp10[4];
     int i;
 

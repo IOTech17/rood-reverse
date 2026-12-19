@@ -287,7 +287,13 @@ static int gripStatusView(int itemInfo)
 {
     enum state { init, wait, manageInput, returnMenuReady };
 
+#ifdef PLATFORM_PC
+    /* The game writes into this string (see BUG below): a string literal is
+     * read-only on PC (the PS1 has no write protection), so use an array. */
+    static char gemSlotCountBuf[] = "X     0";
+#else
     static char* gemSlotCountBuf = "X     0";
+#endif
 
     static char state;
     static char animationTimer;

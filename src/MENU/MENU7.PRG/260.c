@@ -906,7 +906,13 @@ int vs_menu7_saveContainerMenu(u_char* state)
  */
 static void drawPlayTime(void)
 {
+#ifdef PLATFORM_PC
+    /* The game writes into this string (see BUG below): a string literal is
+     * read-only on PC (the PS1 has no write protection), so use an array. */
+    static char playTime[] = "00:00:00:00";
+#else
     static char* playTime = "00:00:00:00";
+#endif
 
     char time[4];
     int digits;
