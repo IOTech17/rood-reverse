@@ -63,13 +63,15 @@ void pc_gte_mvmva(int sf, int lm, int mx, int v, int cv);
         (r1) = pc_gte_mfc2(26);                                                          \
     } while (0)
 #define gte_stlzcr(r0) ((r0) = pc_gte_mfc2(31))
+/* In the MIPS macro the outputs r1-r4 are %0-%3 and the input r0 is %4, so
+ * "ctc2 %4, $8" loads r0: the light matrix goes in order, r0 first. */
 #define gte_ldlm2(r0, r1, r2, r3, r4)                                                    \
     do {                                                                                 \
-        pc_gte_ctc2(8, (uint32_t)(r4));                                                  \
-        pc_gte_ctc2(9, (uint32_t)(r0));                                                  \
-        pc_gte_ctc2(10, (uint32_t)(r1));                                                 \
-        pc_gte_ctc2(11, (uint32_t)(r2));                                                 \
-        pc_gte_ctc2(12, (uint32_t)(r3));                                                 \
+        pc_gte_ctc2(8, (uint32_t)(r0));                                                  \
+        pc_gte_ctc2(9, (uint32_t)(r1));                                                  \
+        pc_gte_ctc2(10, (uint32_t)(r2));                                                 \
+        pc_gte_ctc2(11, (uint32_t)(r3));                                                 \
+        pc_gte_ctc2(12, (uint32_t)(r4));                                                 \
     } while (0)
 #define gte_ldbkdir2(r0, r1, r2)                                                         \
     do {                                                                                 \
@@ -86,10 +88,12 @@ void pc_gte_mvmva(int sf, int lm, int mx, int v, int cv);
         pc_gte_mtc2(0, (uint32_t)(r0));                                                  \
         pc_gte_mtc2(1, (uint32_t)(r2));                                                  \
     } while (0)
+/* r0 = vx | vy << 16, r1 = vz. In the MIPS macro the output r1 is %0 and the
+ * input r0 is %1, so "mtc2 %1, $0" loads r0 into VXY0. */
 #define gte_ldv0reg(r0, r1)                                                              \
     do {                                                                                 \
-        pc_gte_mtc2(0, (uint32_t)(r1));                                                  \
-        pc_gte_mtc2(1, (uint32_t)(r0));                                                  \
+        pc_gte_mtc2(0, (uint32_t)(r0));                                                  \
+        pc_gte_mtc2(1, (uint32_t)(r1));                                                  \
     } while (0)
 #define gte_ldv0reg_ro(r0, r1)                                                           \
     do {                                                                                 \
