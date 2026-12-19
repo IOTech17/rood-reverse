@@ -31,14 +31,30 @@ void* const vs_overlay_slots[5] = {
     (void*)0x800F9800,
 };
 
+/* Guardrail: a runaway trace must not fill the disk (a full tmpfs /tmp
+ * once took the desktop's screen locker down with it). After
+ * VS_LOG_LIMIT_MB megabytes (default 512, 0 = no limit) the log stops. */
 void pc_log(const char* fmt, ...)
 {
+    static long long written, limit = -1;
     va_list ap;
+    int n;
+    if (limit < 0) {
+        const char* e = getenv("VS_LOG_LIMIT_MB");
+        limit = (e != NULL ? atoll(e) : 512) * 1024 * 1024;
+    }
+    if (limit > 0 && written >= limit) {
+        return;
+    }
     va_start(ap, fmt);
     fputs("[vs] ", stderr);
-    vfprintf(stderr, fmt, ap);
+    n = vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
+    written += (n > 0 ? n : 0) + 6;
+    if (limit > 0 && written >= limit) {
+        fprintf(stderr, "[vs] log: size limit reached (VS_LOG_LIMIT_MB), further messages dropped\n");
+    }
 }
 
 void pc_fatal(const char* fmt, ...)
@@ -194,7 +210,7 @@ void vs_overlay_wait(void) {}
 static void usage(const char* argv0)
 {
     fprintf(stderr,
-        "usage: %s [--disc PATH] [--headless] [--dump-frames DIR] [--dump-every N]\n"
+        "usage: %s [--disc PATH] [--headless] [--dump-frames DIR] [--dump-every N] [--dump-from F]\n"
         "          [--max-frames N] [--dump-vram FILE]\n"
         "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
@@ -213,6 +229,7 @@ static void usage(const char* argv0)
         "                     read from the second (usually FIFOs)\n"
         "  --dump-frames DIR  write displayed frames as PPM images into DIR\n"
         "  --dump-every N     only dump every N-th frame (default 1)\n"
+        "  --dump-from F      start dumping at frame F (default 0)\n"
         "  --max-frames N     exit after N displayed frames (for tests)\n"
         "  --dump-vram FILE   with --max-frames: write the VRAM as PPM on exit\n",
         argv0);
@@ -376,15 +393,18 @@ static long parse_count(const char* s)
 /* --bot-state / --bot-input: lockstep link to a test bot (port/tools/
  * bot.py). After every shown frame the game writes one line of JSON game
  * state (port/game/bot_state.c) and waits for one line back: the buttons to
- * hold (PC_BTN_* bits, decimal). EOF or a malformed line detaches the bot. */
+ * hold (PC_BTN_* bits, decimal). EOF or a malformed line ends the run. */
 int pc_bot_state(char* buf, int cap, long frame); /* port/game/bot_state.c */
 void pc_overlay_data_init(void); /* overlay_data.c */
 static FILE* botState;
 static FILE* botInput;
 
-static void bot_detach(const char* why)
+/* The bot link is gone (bot exited, or sent garbage): the run was driven by
+ * the bot, so end it cleanly rather than leave an orphaned game running
+ * (exit() still finalises the WAV dump and closes the window). */
+static void bot_detach(const char* why, int code)
 {
-    pc_log("bot: %s, detaching", why);
+    pc_log("bot: %s, ending the run", why);
     if (botState != NULL) {
         fclose(botState);
     }
@@ -392,7 +412,7 @@ static void bot_detach(const char* why)
         fclose(botInput);
     }
     botState = botInput = NULL;
-    pc_pad_set_script_buttons(0);
+    exit(code);
 }
 
 static void bot_exchange(long frame)
@@ -402,15 +422,15 @@ static void bot_exchange(long frame)
     long buttons;
     pc_bot_state(line, (int)sizeof line, frame);
     if (fprintf(botState, "%s\n", line) < 0 || fflush(botState) != 0) {
-        bot_detach("state pipe closed");
+        bot_detach("state pipe closed", 0);
         return;
     }
     if (fgets(line, sizeof line, botInput) == NULL) {
-        bot_detach("input pipe closed");
+        bot_detach("input pipe closed", 0);
         return;
     }
     if (strchr(line, '\n') == NULL) { /* longer than any valid reply */
-        bot_detach("input line too long");
+        bot_detach("input line too long", 2);
         return;
     }
     buttons = strtol(line, &end, 10);
@@ -418,10 +438,27 @@ static void bot_exchange(long frame)
         ++end; /* tolerate CRLF line endings */
     }
     if (end == line || *end != '\n' || buttons < 0 || buttons > 0xFFFF) {
-        bot_detach("malformed input line");
+        bot_detach("malformed input line", 2);
         return;
     }
     pc_pad_set_script_buttons((uint16_t)buttons);
+}
+
+/* Render check: the PS1 game draws into a hidden buffer and shows the
+ * other one, so anything drawn where the picture is shown means a torn or
+ * half-drawn frame. Logged with the frame number so QA runs can flag it and
+ * a deterministic replay can stop on it. Uploads (movies) are not drawing
+ * and are not reported. */
+static void check_render(long frame)
+{
+    PcDisplayWrites w;
+    pc_gpu_take_display_writes(&w);
+    if (w.draws > 0) {
+        pc_log("render: frame %ld: %d primitives drawn into the displayed area "
+               "(VRAM %d,%d-%d,%d; display at %d,%d %dx%d)",
+            frame, w.draws, w.x0, w.y0, w.x1, w.y1, pc_display.x, pc_display.y,
+            pc_display.w, pc_display.h);
+    }
 }
 
 static void present_frame(void)
@@ -432,6 +469,7 @@ static void present_frame(void)
     if (botState != NULL) {
         bot_exchange(framesShown); /* the bot's buttons win over --press */
     }
+    check_render(framesShown);
     pc_window_present();
     pc_frame_dump_frame();
     ++framesShown; /* counted always: --press relies on it */
@@ -449,6 +487,7 @@ int main(int argc, char** argv)
     const char* disc = getenv("VS_DISC");
     const char* dumpDir = NULL;
     long dumpEvery = 1;
+    long dumpFrom = 0;
     int headless = 0;
     int deterministic = 0; /* --deterministic */
     const char* botStatePath = NULL;
@@ -487,6 +526,9 @@ int main(int argc, char** argv)
         } else if (strcmp(argv[i], "--dump-every") == 0 && i + 1 < argc
                    && (dumpEvery = parse_count(argv[i + 1])) > 0) {
             ++i;
+        } else if (strcmp(argv[i], "--dump-from") == 0 && i + 1 < argc
+                   && (dumpFrom = parse_count(argv[i + 1])) > 0) {
+            ++i;
         } else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc
                    && (maxFrames = parse_count(argv[i + 1])) > 0) {
             ++i;
@@ -511,7 +553,7 @@ int main(int argc, char** argv)
         return 1;
     }
     pc_overlay_data_init(); /* before any game code changes overlay data */
-    if (dumpDir != NULL && !pc_frame_dump_init(dumpDir, (int)dumpEvery)) {
+    if (dumpDir != NULL && !pc_frame_dump_init(dumpDir, (int)dumpEvery, dumpFrom)) {
         return 2;
     }
     if ((botStatePath == NULL) != (botInputPath == NULL)) {

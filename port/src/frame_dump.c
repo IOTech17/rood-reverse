@@ -9,9 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
 
 static char dumpDir[512];
 static int dumpEvery = 1;
+static long dumpFirst; /* frames before this one are not dumped */
 static long frameIndex;
 static FILE* indexFile; /* <dir>/index.txt, opened with the first image */
 /* RGB buffer large enough for the whole VRAM; heap-allocated only when a
@@ -19,7 +21,21 @@ static FILE* indexFile; /* <dir>/index.txt, opened with the first image */
 #define RGB_BYTES (PC_VRAM_W * PC_VRAM_H * 3)
 static uint8_t* image;
 
-int pc_frame_dump_init(const char* dir, int every)
+/* Guardrail: dumps stop while the target filesystem has less than 2 GiB or
+ * 10% free (a full tmpfs /tmp once crashed the desktop's screen locker). */
+static int disk_low(const char* dir)
+{
+    struct statvfs fs;
+    unsigned long long avail, total;
+    if (statvfs(dir, &fs) != 0) {
+        return 0;
+    }
+    avail = (unsigned long long)fs.f_bavail * fs.f_frsize;
+    total = (unsigned long long)fs.f_blocks * fs.f_frsize;
+    return avail < (2ULL << 30) || avail < total / 10;
+}
+
+int pc_frame_dump_init(const char* dir, int every, long first)
 {
     size_t len;
     if (dir == NULL) {
@@ -36,6 +52,7 @@ int pc_frame_dump_init(const char* dir, int every)
     }
     memcpy(dumpDir, dir, len + 1);
     dumpEvery = every > 0 ? every : 1;
+    dumpFirst = first;
     return 1;
 }
 
@@ -45,7 +62,15 @@ void pc_frame_dump_frame(void)
     int w, h;
     FILE* f;
 
-    if (dumpDir[0] == '\0' || frameIndex++ % dumpEvery != 0) {
+    if (dumpDir[0] == '\0') {
+        return;
+    }
+    if (frameIndex++ < dumpFirst || (frameIndex - 1) % dumpEvery != 0) {
+        return;
+    }
+    if (disk_low(dumpDir)) {
+        pc_log("frame dump: little free space left in %s, dumping stopped", dumpDir);
+        dumpDir[0] = '\0';
         return;
     }
     if (!pc_gpu_snapshot(image, RGB_BYTES, &w, &h)) {

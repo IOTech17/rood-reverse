@@ -55,6 +55,38 @@ typedef struct {
 } Vertex;
 
 int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
+/* Render check (pc_gpu.h pc_gpu_take_display_writes). */
+static PcDisplayWrites displayWrites;
+
+/* Records a draw or upload covering VRAM [x0..x1] x [y0..y1] (inclusive)
+ * if it overlaps the displayed area. */
+static void note_write(int x0, int y0, int x1, int y1, int isLoad)
+{
+    PcDisplayWrites* w = &displayWrites;
+    int dx0 = pc_display.x, dy0 = pc_display.y;
+    int dx1 = dx0 + pc_display.w - 1, dy1 = dy0 + pc_display.h - 1;
+    if (!pc_display.enabled || x1 < dx0 || x0 > dx1 || y1 < dy0 || y0 > dy1) {
+        return;
+    }
+    if (isLoad) {
+        ++w->loads;
+        return;
+    }
+    if (w->draws++ == 0) {
+        w->x0 = x0; w->y0 = y0; w->x1 = x1; w->y1 = y1;
+    } else {
+        if (x0 < w->x0) w->x0 = x0;
+        if (y0 < w->y0) w->y0 = y0;
+        if (x1 > w->x1) w->x1 = x1;
+        if (y1 > w->y1) w->y1 = y1;
+    }
+}
+
+void pc_gpu_take_display_writes(PcDisplayWrites* out)
+{
+    *out = displayWrites;
+    memset(&displayWrites, 0, sizeof displayWrites);
+}
 
 static const int ditherTable[4][4] = {
     { -4, 0, -3, 1 },
@@ -254,6 +286,9 @@ static void draw_triangle(const PrimInfo* p, Vertex a, Vertex b, Vertex c)
     if (minY < st.clipY0) minY = st.clipY0;
     if (maxX > st.clipX1) maxX = st.clipX1;
     if (maxY > st.clipY1) maxY = st.clipY1;
+    if (minX <= maxX && minY <= maxY) {
+        note_write(minX, minY, maxX, maxY, 0);
+    }
 
     dither = pc_gpu_dither_enabled && st.dither && (p->gouraud || (p->textured && !p->raw));
     for (y = minY; y <= maxY; ++y) {
@@ -297,6 +332,18 @@ static void draw_line(const PrimInfo* p, Vertex a, Vertex b)
     if ((dx < 0 ? -dx : dx) > 1023 || (dy < 0 ? -dy : dy) > 511) {
         return;
     }
+    {
+        /* plot() clips every pixel to the drawing area: clip the box too. */
+        int x0 = a.x < b.x ? a.x : b.x, y0 = a.y < b.y ? a.y : b.y;
+        int x1 = a.x > b.x ? a.x : b.x, y1 = a.y > b.y ? a.y : b.y;
+        if (x0 < st.clipX0) x0 = st.clipX0;
+        if (y0 < st.clipY0) y0 = st.clipY0;
+        if (x1 > st.clipX1) x1 = st.clipX1;
+        if (y1 > st.clipY1) y1 = st.clipY1;
+        if (x0 <= x1 && y0 <= y1) {
+            note_write(x0, y0, x1, y1, 0);
+        }
+    }
     for (i = 0; i <= steps; ++i) {
         int x = steps ? a.x + (dx * i + (dx >= 0 ? steps / 2 : -steps / 2)) / steps : a.x;
         int y = steps ? a.y + (dy * i + (dy >= 0 ? steps / 2 : -steps / 2)) / steps : a.y;
@@ -310,6 +357,14 @@ static void draw_line(const PrimInfo* p, Vertex a, Vertex b)
 static void draw_rect(const PrimInfo* p, Vertex a, int w, int h)
 {
     int x, y;
+    if (w > 0 && h > 0) {
+        int x0 = a.x < st.clipX0 ? st.clipX0 : a.x, y0 = a.y < st.clipY0 ? st.clipY0 : a.y;
+        int x1 = a.x + w - 1 > st.clipX1 ? st.clipX1 : a.x + w - 1;
+        int y1 = a.y + h - 1 > st.clipY1 ? st.clipY1 : a.y + h - 1;
+        if (x0 <= x1 && y0 <= y1) {
+            note_write(x0, y0, x1, y1, 0);
+        }
+    }
     for (y = 0; y < h; ++y) {
         for (x = 0; x < w; ++x) {
             plot(p, a.x + x, a.y + y, a.r, a.g, a.b, a.u + x, a.v + y, 0);
@@ -499,6 +554,9 @@ static int exec_rect(const uint32_t* w, int avail)
 
 void pc_gpu_fill(int x, int y, int w, int h, uint32_t rgb24)
 {
+    if (w > 0 && h > 0) {
+        note_write(x, y, x + w - 1, y + h - 1, 0);
+    }
     uint16_t c = rgb24_to_15(rgb24);
     int i, j;
     /* Fill ignores the drawing area and mask; coordinates wrap in VRAM. */
@@ -511,6 +569,9 @@ void pc_gpu_fill(int x, int y, int w, int h, uint32_t rgb24)
 
 void pc_gpu_load(int x, int y, int w, int h, const uint16_t* src)
 {
+    if (w > 0 && h > 0) {
+        note_write(x, y, x + w - 1, y + h - 1, 1);
+    }
     int i, j;
     if (src == NULL || w <= 0 || h <= 0) {
         return;

@@ -51,6 +51,8 @@ import wave
 import numpy as np
 from PIL import Image
 
+import guard
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # Frame at which "start" on the title screen begins a New Game (the title
@@ -150,9 +152,12 @@ def run_game(exe, out, frames, presses, every, hang_seconds, extra_args, realtim
     cmd += extra_args
     log_path = os.path.join(out, "game.log")
 
+    guard.check_space(out)
     start = time.time()
     with open(log_path, "wb") as log:
-        proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                                preexec_fn=guard.limit_child)
+        guard.watch(proc, out)
         last_frame, last_progress, hung = -1, time.time(), False
         while proc.poll() is None:
             time.sleep(1.0)

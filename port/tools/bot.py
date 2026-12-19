@@ -27,11 +27,14 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+import guard
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -321,6 +324,11 @@ def open_fifo(path, mode, game):
     return result["f"]
 
 
+def raise_interrupt(signum, frame):
+    """SIGTERM handler: behave like Ctrl+C so cleanup code runs."""
+    raise KeyboardInterrupt
+
+
 def resolve_backtrace(exe, log_path):
     """Source lines for the addresses in the game's crash backtrace."""
     addrs, in_bt = [], False
@@ -346,12 +354,15 @@ def main():
     p.add_argument("--window", action="store_true",
                    help="show the game in a window with sound while the bot plays "
                         "(real time, so runs are not reproducible)")
+    p.add_argument("game_args", nargs="*",
+                   help="extra arguments for the game (after --), e.g. -- --dither")
     p.add_argument("--shots", type=int, default=0, metavar="N",
                    help="save a screenshot every N frames in OUT/frames (PPM)")
     args = p.parse_args()
     if not os.access(args.exe, os.X_OK):
         sys.exit("game executable not found: %s (build it first)" % args.exe)
     os.makedirs(args.out, exist_ok=True)
+    guard.check_space(args.out)
 
     pipes = tempfile.mkdtemp(prefix="vs-bot-")
     state_path, input_path = os.path.join(pipes, "state"), os.path.join(pipes, "input")
@@ -369,11 +380,17 @@ def main():
         shutil.rmtree(frames_dir, ignore_errors=True)
         os.makedirs(frames_dir)  # the game does not create it
         cmd += ["--dump-frames", frames_dir, "--dump-every", str(args.shots)]
+    cmd += args.game_args
 
-    bot, start, last = Bot(), time.time(), None
+    # A kill signal (e.g. from a QA script) unwinds like Ctrl+C, so the
+    # finally blocks below stop the game instead of leaving it running.
+    signal.signal(signal.SIGTERM, raise_interrupt)
+    bot, start, last, game = Bot(), time.time(), None, None
     try:
         with open(log_path, "w") as log:
-            game = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            game = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                                    preexec_fn=guard.limit_child)
+            guard.watch(game, args.out)
             state = inp = None
             try:
                 # Same open order as the game: state (read) first, then input.
@@ -397,6 +414,12 @@ def main():
                             pass
             code = game.wait()
     finally:
+        if game is not None and game.poll() is None:
+            game.terminate()  # never leave a game window behind
+            try:
+                game.wait(5)
+            except subprocess.TimeoutExpired:
+                game.kill()
         for path in (state_path, input_path):
             if os.path.exists(path):
                 os.remove(path)

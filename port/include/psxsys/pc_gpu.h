@@ -25,6 +25,18 @@ typedef struct {
 extern uint16_t pc_vram[PC_VRAM_H][PC_VRAM_W];
 extern PcDisplay pc_display;
 
+/* Render check (debugging): what was drawn into the displayed area since
+ * the last call. With double buffering the game never draws where the
+ * picture is shown, so draws > 0 means a torn or half-drawn frame on
+ * screen; loads are image uploads (movies write there on purpose). The
+ * box is the union of the drawn areas, in VRAM coordinates. Resets the
+ * counters. */
+typedef struct {
+    int draws, loads;
+    int x0, y0, x1, y1;
+} PcDisplayWrites;
+void pc_gpu_take_display_writes(PcDisplayWrites* out);
+
 void pc_gpu_reset(void);
 
 /* PS1 dithering (4x4 ordered pattern on shaded and colour-modulated

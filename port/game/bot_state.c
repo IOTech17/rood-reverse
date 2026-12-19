@@ -17,6 +17,8 @@
 
 extern int inGame;          /* main.c: 1 once the battle program runs */
 extern u_int D_800F196C;    /* 146C.c: field/battle UI state (5 = menu open) */
+extern int D_800F55F8;      /* 5BF94.c: effect particles in use */
+extern int D_800F55F0;      /* 5BF94.c: particle pool size */
 short getEventState(void);  /* 4DEA8.c: 4 while event scripts run */
 
 /* Emulated PS1 RAM (pc_platform.h): heap objects live here. */
@@ -49,6 +51,7 @@ static int put(char* buf, int len, int cap, const char* text)
  *   ui        the battle loop's UI state (146C.c D_800F196C; 1 = free
  *             control, 5 = a menu is open)
  *   delay     Ashley's action delay (menus and attacks wait for 0)
+ *   particles [in use, pool size] of the effect particle pool
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
  *   items     [[id, count], ...] misc (consumable) items carried
  * Returns the length written to buf. */
@@ -67,8 +70,9 @@ int pc_bot_state(char* buf, int cap, long frame)
     if (!inGame) {
         return put(buf, len, cap, "}");
     }
-    snprintf(item, sizeof item, ",\"event\":%d,\"ui\":%u,\"room\":[%d,%d]", getEventState(),
-        D_800F196C, vs_battle_spawnPoint.zndId, vs_battle_spawnPoint.mpdId);
+    snprintf(item, sizeof item, ",\"event\":%d,\"ui\":%u,\"room\":[%d,%d],\"particles\":[%d,%d]",
+        getEventState(), D_800F196C, vs_battle_spawnPoint.zndId, vs_battle_spawnPoint.mpdId,
+        D_800F55F8, D_800F55F0);
     len = put(buf, len, cap, item);
 
     ashley = vs_battle_actors[0];
