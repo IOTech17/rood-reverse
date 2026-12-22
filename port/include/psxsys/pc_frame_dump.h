@@ -5,6 +5,9 @@
  * into directory `dir` (which must exist). Returns 1 on success. */
 int pc_frame_dump_init(const char* dir, int every, long first);
 
+/* 1 if displayed frame `index` (0 = the first) will be dumped. */
+int pc_frame_dump_wanted(long index);
+
 /* Called once per displayed frame. */
 void pc_frame_dump_frame(void);
 

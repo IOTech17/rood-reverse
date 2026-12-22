@@ -56,6 +56,11 @@ int pc_frame_dump_init(const char* dir, int every, long first)
     return 1;
 }
 
+int pc_frame_dump_wanted(long index)
+{
+    return dumpDir[0] != '\0' && index >= dumpFirst && index % dumpEvery == 0;
+}
+
 void pc_frame_dump_frame(void)
 {
     char path[sizeof dumpDir + 32];
@@ -64,10 +69,7 @@ void pc_frame_dump_frame(void)
 
     long index = frameIndex++; /* counted always: a state keeps it */
 
-    if (dumpDir[0] == '\0') {
-        return;
-    }
-    if (index < dumpFirst || index % dumpEvery != 0) {
+    if (!pc_frame_dump_wanted(index)) {
         return;
     }
     if (disk_low(dumpDir)) {

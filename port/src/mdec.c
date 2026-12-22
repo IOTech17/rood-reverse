@@ -15,6 +15,7 @@
  * Streaming and BS Picture Compression"; AC codes are the standard MPEG-1
  * intra DCT coefficient table (ISO/IEC 11172-2 Table B.14).
  */
+#include "pc_gpu.h"
 #include "pc_platform.h"
 #include "pc_stream.h"
 #include "psx_types.h"
@@ -386,6 +387,9 @@ static int decode_block(const uint16_t* codes, int count, int i, double out[64])
     if (i < count) {
         ++i; /* the EOB */
     }
+    if (pc_gpu_skip_pixels) {
+        return i; /* fast mode: the picture is not needed, only the length */
+    }
     for (y = 0; y < 8; ++y) {
         for (x = 0; x < 8; ++x) {
             double s = 0;
@@ -428,7 +432,7 @@ void DecDCTin(u_long* buf, int mode)
             if ((i = decode_block(codes, count, i, ys[b])) < 0) break;
         }
         if (i < 0) break;
-        for (y = 0; y < 16; ++y) {
+        for (y = 0; y < 16 && !pc_gpu_skip_pixels; ++y) {
             for (x = 0; x < 16; ++x) {
                 const double* yb = ys[(y >= 8) * 2 + (x >= 8)];
                 double Y = yb[(y & 7) * 8 + (x & 7)] + 128.0;

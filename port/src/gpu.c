@@ -55,6 +55,59 @@ typedef struct {
 } Vertex;
 
 PC_HOST int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
+PC_HOST int pc_gpu_skip_pixels = 0;    /* see pc_gpu.h */
+
+/* Fast mode check: 16x16-pixel VRAM tiles where drawing was skipped since
+ * the last fill or upload covering them. A read of such a tile by the game
+ * (StoreImage, MoveImage) means its logic or picture may see pixels that
+ * were never drawn: logged, so a fast run can be trusted only without it. */
+#define TILE 16
+static PC_HOST unsigned char skippedTiles[PC_VRAM_H / TILE][PC_VRAM_W / TILE];
+static PC_HOST int skippedReads;
+
+static void mark_skipped(int x0, int y0, int x1, int y1)
+{
+    int tx, ty;
+    for (ty = (y0 & (PC_VRAM_H - 1)) / TILE; ty <= (y1 & (PC_VRAM_H - 1)) / TILE; ++ty) {
+        for (tx = (x0 & (PC_VRAM_W - 1)) / TILE; tx <= (x1 & (PC_VRAM_W - 1)) / TILE; ++tx) {
+            skippedTiles[ty][tx] = 1;
+        }
+    }
+}
+
+/* Clears the tiles fully inside a fill or upload. */
+static void clear_skipped(int x, int y, int w, int h)
+{
+    int tx, ty;
+    if (x < 0 || y < 0 || x + w > PC_VRAM_W || y + h > PC_VRAM_H) {
+        return; /* wrapping transfers: keep the marks (rare) */
+    }
+    for (ty = (y + TILE - 1) / TILE; ty < (y + h) / TILE; ++ty) {
+        for (tx = (x + TILE - 1) / TILE; tx < (x + w) / TILE; ++tx) {
+            skippedTiles[ty][tx] = 0;
+        }
+    }
+}
+
+static void check_skipped_read(int x, int y, int w, int h, const char* what)
+{
+    int tx, ty;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    for (ty = (y & (PC_VRAM_H - 1)) / TILE; ty <= ((y + h - 1) & (PC_VRAM_H - 1)) / TILE; ++ty) {
+        for (tx = (x & (PC_VRAM_W - 1)) / TILE; tx <= ((x + w - 1) & (PC_VRAM_W - 1)) / TILE;
+             ++tx) {
+            if (skippedTiles[ty][tx]) {
+                if (skippedReads++ < 20) {
+                    pc_log("fast mode: %s reads VRAM %d,%d %dx%d where drawing was skipped "
+                           "(this run may differ from a normal one)", what, x, y, w, h);
+                }
+                return;
+            }
+        }
+    }
+}
 /* Render check (pc_gpu.h pc_gpu_take_display_writes). */
 static PcDisplayWrites displayWrites;
 
@@ -288,6 +341,12 @@ static void draw_triangle(const PrimInfo* p, Vertex a, Vertex b, Vertex c)
     if (maxY > st.clipY1) maxY = st.clipY1;
     if (minX <= maxX && minY <= maxY) {
         note_write(minX, minY, maxX, maxY, 0);
+        if (pc_gpu_skip_pixels) {
+            mark_skipped(minX, minY, maxX, maxY);
+        }
+    }
+    if (pc_gpu_skip_pixels) {
+        return;
     }
 
     dither = pc_gpu_dither_enabled && st.dither && (p->gouraud || (p->textured && !p->raw));
@@ -342,7 +401,13 @@ static void draw_line(const PrimInfo* p, Vertex a, Vertex b)
         if (y1 > st.clipY1) y1 = st.clipY1;
         if (x0 <= x1 && y0 <= y1) {
             note_write(x0, y0, x1, y1, 0);
+            if (pc_gpu_skip_pixels) {
+                mark_skipped(x0, y0, x1, y1);
+            }
         }
+    }
+    if (pc_gpu_skip_pixels) {
+        return;
     }
     for (i = 0; i <= steps; ++i) {
         int x = steps ? a.x + (dx * i + (dx >= 0 ? steps / 2 : -steps / 2)) / steps : a.x;
@@ -363,7 +428,13 @@ static void draw_rect(const PrimInfo* p, Vertex a, int w, int h)
         int y1 = a.y + h - 1 > st.clipY1 ? st.clipY1 : a.y + h - 1;
         if (x0 <= x1 && y0 <= y1) {
             note_write(x0, y0, x1, y1, 0);
+            if (pc_gpu_skip_pixels) {
+                mark_skipped(x0, y0, x1, y1);
+            }
         }
+    }
+    if (pc_gpu_skip_pixels) {
+        return;
     }
     for (y = 0; y < h; ++y) {
         for (x = 0; x < w; ++x) {
@@ -556,6 +627,7 @@ void pc_gpu_fill(int x, int y, int w, int h, uint32_t rgb24)
 {
     if (w > 0 && h > 0) {
         note_write(x, y, x + w - 1, y + h - 1, 0);
+        clear_skipped(x, y, w, h);
     }
     uint16_t c = rgb24_to_15(rgb24);
     int i, j;
@@ -571,6 +643,7 @@ void pc_gpu_load(int x, int y, int w, int h, const uint16_t* src)
 {
     if (w > 0 && h > 0) {
         note_write(x, y, x + w - 1, y + h - 1, 1);
+        clear_skipped(x, y, w, h);
     }
     int i, j;
     if (src == NULL || w <= 0 || h <= 0) {
@@ -594,6 +667,7 @@ void pc_gpu_store(int x, int y, int w, int h, uint16_t* dst)
     if (dst == NULL || w <= 0 || h <= 0) {
         return;
     }
+    check_skipped_read(x, y, w, h, "StoreImage/MoveImage");
     for (j = 0; j < h; ++j) {
         for (i = 0; i < w; ++i) {
             *dst++ = pc_vram[(y + j) & (PC_VRAM_H - 1)][(x + i) & (PC_VRAM_W - 1)];

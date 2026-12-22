@@ -44,6 +44,11 @@ void pc_gpu_reset(void);
  * shows as a dot grid. --dither turns it back on for the original look. */
 extern int pc_gpu_dither_enabled;
 
+/* Fast test mode (--fast): when set, triangles, lines and sprites update the
+ * render check but write no pixels. Fills, uploads and copies still run.
+ * platform.c turns it off around the frames that are dumped. */
+extern int pc_gpu_skip_pixels;
+
 /* Executes `words` 32-bit words of GP0 commands (one OT packet body). */
 void pc_gpu_exec(const uint32_t* words, int count);
 

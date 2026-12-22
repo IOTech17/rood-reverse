@@ -242,6 +242,9 @@ static void usage(const char* argv0)
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
         "                     on its input (reproducible tests), at full CPU speed\n"
+        "  --fast             with --deterministic: test mode that skips drawing\n"
+        "                     (game, sound and timing unchanged) except before\n"
+        "                     dumped frames: about 10x faster bot and QA runs\n"
         "  --dump-audio FILE  also write the game's audio to a WAV file\n"
         "  --press LIST       scripted input for tests: FRAME:BUTTON[+BUTTON][,...]\n"
         "                     e.g. 1800:start,1900:cross (held for 4 frames);\n"
@@ -417,6 +420,34 @@ static void apply_presses(long frame)
 static PC_HOST const char* vramDumpPath; /* --dump-vram: written when exiting */
 static long framesShown; /* machine state: a loaded state continues its count */
 
+/* --fast (tests only): no pixels are drawn (nor movie frames decoded),
+ * except in the frames leading up to a dumped frame or to the --dump-vram
+ * exit. The game itself (logic, sound, CD, timing) runs unchanged: a bot run
+ * gives the same state every frame and the same audio as without --fast.
+ * Dumped frames are previews: some effects blend over older frames, and
+ * some screen areas keep pixels drawn long before, so a few dumps differ
+ * from a normal run (5 of 39 in a 19500-frame bot run with 30 frames drawn
+ * before each). For exact pictures, replay from a save state without it. */
+#define FAST_DRAWN_BEFORE 30 /* frames drawn before each dumped frame (1 s) */
+static PC_HOST int fastMode;
+
+static void update_fast_mode(void)
+{
+    long next = framesShown; /* index of the next displayed frame */
+    long i;
+    int draw = 0;
+    if (!fastMode) {
+        return;
+    }
+    for (i = 0; i < FAST_DRAWN_BEFORE && !draw; ++i) {
+        draw = pc_frame_dump_wanted(next + i);
+    }
+    if (vramDumpPath != NULL && maxFrames > 0 && next + FAST_DRAWN_BEFORE >= maxFrames) {
+        draw = 1;
+    }
+    pc_gpu_skip_pixels = !draw;
+}
+
 /* Parses a positive decimal integer option value; 0 on error. */
 static long parse_count(const char* s)
 {
@@ -510,6 +541,7 @@ static PC_NO_CANARY void present_frame(void)
     pc_frame_dump_frame();
     ++framesShown; /* counted always: --press relies on it */
     pc_state_frame(framesShown); /* may save, or load another state */
+    update_fast_mode();
     if (maxFrames > 0 && framesShown >= maxFrames) {
         pc_log("reached --max-frames %ld, exiting", maxFrames);
         if (vramDumpPath != NULL) {
@@ -577,6 +609,8 @@ int main(int argc, char** argv)
             headless = 1;
         } else if (strcmp(argv[i], "--deterministic") == 0) {
             deterministic = 1;
+        } else if (strcmp(argv[i], "--fast") == 0) {
+            fastMode = 1;
         } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
             dumpDir = argv[++i];
         } else if (strcmp(argv[i], "--memcard1") == 0 && i + 1 < argc) {
@@ -652,6 +686,10 @@ int main(int argc, char** argv)
         }
         pc_clock_set_virtual();
     }
+    if (fastMode && !deterministic) {
+        pc_log("--fast is a test mode: it needs --headless --deterministic");
+        return 2;
+    }
     if (!headless && !pc_window_open()) {
         pc_log("no window available: running headless");
         headless = 1;
@@ -672,6 +710,10 @@ int main(int argc, char** argv)
     pc_gpu_reset();
     pc_timing_set_present_hook(present_frame);
     pc_timing_init();
+    update_fast_mode(); /* for the first frame */
+    if (fastMode) {
+        pc_log("fast mode: drawing only the frames before dumped ones");
+    }
 
     pc_state_run(game_main, loadState); /* on the game's own stack */
     pc_log("game loop returned");

@@ -463,6 +463,12 @@ def main():
     p.add_argument("--load", metavar="CARD",
                    help="continue from the save on this memory card image (inserted in "
                         "slot 1) instead of starting a New Game")
+    p.add_argument("--fast", action="store_true",
+                   help="test mode: the game skips drawing except before screenshots "
+                        "(about 10x faster; game, sound and timing unchanged)")
+    p.add_argument("--record", action="store_true",
+                   help="write every frame's game state to OUT/states.jsonl (to compare "
+                        "two runs, e.g. with and without --fast)")
     p.add_argument("--shots", type=int, default=0, metavar="N",
                    help="save a screenshot every N frames in OUT/frames (PPM)")
     args = p.parse_args()
@@ -487,6 +493,10 @@ def main():
         shutil.rmtree(frames_dir, ignore_errors=True)
         os.makedirs(frames_dir)  # the game does not create it
         cmd += ["--dump-frames", frames_dir, "--dump-every", str(args.shots)]
+    if args.fast:
+        if args.window or args.realtime:
+            sys.exit("--fast needs the deterministic headless mode (no --window/--realtime)")
+        cmd.append("--fast")
     if args.save and args.load:
         sys.exit("--save and --load: use one memory card option at a time")
     if args.save or args.load:
@@ -505,6 +515,7 @@ def main():
                                     preexec_fn=guard.limit_child)
             guard.watch(game, args.out)
             state = inp = None
+            record = open(os.path.join(args.out, "states.jsonl"), "w") if args.record else None
             try:
                 # Same open order as the game: state (read) first, then input.
                 state = open_fifo(state_path, "r", game)
@@ -513,12 +524,16 @@ def main():
                     bot.log(-1, "the game exited before connecting (see game.log)")
                 else:
                     for line in state:
+                        if record is not None:
+                            record.write(line)
                         last = json.loads(line)
                         inp.write("%d\n" % bot.decide(last))
                         inp.flush()
             except (BrokenPipeError, json.JSONDecodeError) as e:
                 bot.log(last["frame"] if last else -1, "link error: %s" % e)
             finally:
+                if record is not None:
+                    record.close()
                 for f in (inp, state):
                     if f is not None:
                         try:
