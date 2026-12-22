@@ -35,6 +35,7 @@ import threading
 import time
 
 import guard
+import navigator
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -57,6 +58,8 @@ MIN_FIGHT_FRAMES = 30   # shorter "fights" are scene-transition noise
 EXPLORE_TURN = 240      # frames before picking a new exploration direction
 STUCK_FRAMES = 24       # frames without moving that count as blocked
 TILE = 128              # world units per floor tile (used to track visits)
+CHASE_GIVE_UP = 300     # frames without getting closer to an enemy before ignoring it
+IGNORE_FRAMES = 1800    # how long such an enemy is ignored
 HEAL_BELOW = 0.5        # heal when HP drops under this share of max HP
 HEAL_COOLDOWN = 600     # frames before trying again after a failed heal
 
@@ -151,6 +154,10 @@ class Bot:
         self.keep_want = 0
         self.last_dist = None
         self.last_effect = None
+        self.nav = navigator.Navigator(self.log)
+        self.held = 0              # buttons sent for the previous frame
+        self.chase = None          # [enemy slot, frame, best distance] while approaching
+        self.ignored = {}          # enemy slot -> frame until which it is ignored
 
     def log(self, frame, text):
         self.events.append("%d: %s" % (frame, text))
@@ -310,6 +317,10 @@ class Bot:
     def decide(self, s):
         frame = s["frame"]
         self.track(s, frame)
+        if s.get("in_game") and "room" in s:
+            self.nav.update(s)  # the tile map is only sent when it changes
+            if "pos" in s:
+                self.nav.observe(s, self.held)  # learns the camera from movement
         if s.get("in_game"):
             saving = self.save(s, frame)
             if saving is not None:
@@ -334,7 +345,8 @@ class Bot:
             # --realtime the timing differs from run to run).
             late = frame - NEW_GAME_FRAME
             return buttons("start") if late >= 0 and late % START_RETRY < 4 else 0
-        enemies = [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None]
+        enemies = [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None
+                   and self.ignored.get(e[0], -1) < frame]
         ui = s.get("ui")
         attacking = self.attack_step > 0  # the targeting sphere changes ui
         if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking):
@@ -343,8 +355,11 @@ class Bot:
             return buttons("circle") if frame % 90 < 4 else 0
         if not enemies:
             # Free control and nobody to fight: explore. (Circle here would
-            # swing the weapon, not advance anything.)
+            # swing the weapon, not advance anything.) Put the weapon away
+            # first: in battle mode Ashley cannot climb.
             self.attack_step = 0
+            if s.get("drawn"):
+                return buttons("cross") if frame % 20 < 3 else 0
             return self.explore(s, frame)
         if not s.get("drawn"):
             return buttons("circle") if frame % 30 < 4 else 0
@@ -353,6 +368,18 @@ class Bot:
         dist3 = lambda e: math.sqrt((e[3] - ax) ** 2 + (e[4] - ay) ** 2 + (e[5] - az) ** 2)
         target = min(enemies, key=dist3)
         dist = dist3(target)
+        # An enemy the bot cannot get closer to (out of reach, not yet in
+        # play: some wait inside walls) is ignored for a while.
+        if self.chase is None or self.chase[0] != target[0]:
+            self.chase = [target[0], frame, dist]
+        elif dist < self.chase[2] - 32:
+            self.chase = [target[0], frame, dist]
+        elif frame - self.chase[1] > CHASE_GIVE_UP and dist > self.reach:
+            self.ignored[target[0]] = frame + IGNORE_FRAMES
+            self.log(frame, "enemy in slot %d out of reach (distance %d): ignored for now"
+                     % (target[0], dist))
+            self.chase = None
+            return 0
         enemy_hp = sum(e[1] for e in enemies)
         self.last_dist = dist
         if self.keep is not None:
@@ -383,6 +410,8 @@ class Bot:
         self.attack_step = 0
         if self.attack_hp is not None:
             self.judge_attack(enemy_hp, frame)
+        if self.nav.camera() is not None:
+            return self.nav.pad_toward(target[3] - ax, target[5] - az)
         if self.dir_start_dist is None:
             self.dir_start_dist, self.dir_since = dist, frame
         elif frame - self.dir_since >= TRY_FRAMES:
@@ -430,6 +459,12 @@ class Bot:
         if tile not in self.visited:
             self.visited.add(tile)
             self.stats["tiles_explored"] = len(self.visited)
+        planned = self.nav.explore(s, frame)
+        if planned is not None:
+            return planned
+        if tile not in self.visited:
+            self.visited.add(tile)
+            self.stats["tiles_explored"] = len(self.visited)
             self.explore_since = frame  # progress: keep going this way
         moved = self.last_pos is None or abs(x - self.last_pos[0]) + abs(z - self.last_pos[1]) > 2
         self.still_frames = 0 if moved else self.still_frames + 1
@@ -439,6 +474,9 @@ class Bot:
             self.explore_dir = (self.explore_dir + self.rng.choice((2, 3, 4, 5, 6))) % len(DIRECTIONS)
             self.explore_since, self.still_frames = frame, 0
         return buttons(*DIRECTIONS[self.explore_dir])
+
+
+BOT_CLASS = Bot  # experiments (port/tools/bot_experiment.py) substitute their own
 
 
 def open_fifo(path, mode, game):
@@ -459,6 +497,63 @@ def open_fifo(path, mode, game):
             result["f"].close()
             return None
     return result["f"]
+
+
+# Globals the emulator bridge reads (bot_state.c's), and the ELF holding each.
+EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_stateFlags", "VSync"],
+               "BATTLE/BATTLE.PRG.elf": ["eventState", "D_800F196C", "D_800F55F8", "D_800F55F0",
+                                         "vs_battle_actors", "D_800F4538", "vs_battle_spawnPoint",
+                                         "vs_battle_menuState", "D_800F5230", "vs_battle_roomData",
+                                         "D_800F45E0"]}
+EMU_DIR = os.path.join(ROOT, "build-pc", "qa", "emu")
+
+
+def emu_command(args, state_path, input_path):
+    """Writes the bridge config into the emulator's directory and returns the
+    PCSX-Redux command that plays the original game for the bot
+    (port/tools/emu/bridge.lua). Addresses come from the PS1 build's ELFs
+    (`make` first), offsets from the port (`vagrantstory --emu-layout`)."""
+    addr = {}
+    for elf, names in EMU_SYMBOLS.items():
+        path = os.path.join(ROOT, "build", "data", elf)
+        if not os.path.exists(path):
+            sys.exit("PS1 build not found: %s (run make)" % path)
+        out = subprocess.run([args.readelf, "-sW", path], capture_output=True, text=True,
+                             check=True).stdout
+        for line in out.splitlines():
+            cols = line.split()
+            if len(cols) >= 8 and cols[7] in names:
+                addr[cols[7]] = int(cols[1], 16)
+        for n in names:
+            if n not in addr and n.startswith("D_8"):
+                addr[n] = int(n[2:], 16)  # unnamed data: the name is the address
+    missing = [n for names in EMU_SYMBOLS.values() for n in names if n not in addr]
+    if missing:
+        sys.exit("symbols not found in the PS1 ELFs: %s" % ", ".join(missing))
+    layout = json.loads(subprocess.run([args.exe, "--emu-layout"], capture_output=True,
+                                       text=True, check=True).stdout)
+
+    def lua(v):
+        if isinstance(v, dict):
+            return "{" + ", ".join('["%s"] = %s' % (k, lua(x)) for k, x in v.items()) + "}"
+        if isinstance(v, list):
+            return "{" + ", ".join(lua(x) for x in v) + "}"
+        if isinstance(v, str):
+            return json.dumps(v)  # a JSON string is a valid Lua string here
+        return "nil" if v is None else str(v)
+
+    shots = os.path.abspath(os.path.join(args.out, "frames")) if args.shots > 0 else None
+    cfg = {"state": state_path, "input": input_path, "max_frames": args.frames,
+           "shots_dir": shots, "shots_every": max(args.shots, 1), "layout": layout, "addr": addr}
+    with open(os.path.join(EMU_DIR, "bridge_config.lua"), "w") as f:
+        f.write("BRIDGE = %s\n" % lua(cfg))
+    shutil.copy(os.path.join(ROOT, "port", "tools", "emu", "bridge.lua"), EMU_DIR)
+    for f in args.emu_script:
+        shutil.copy(f, EMU_DIR)
+    # Relative paths: the emulator's command line breaks on paths with spaces.
+    return [args.emu, "-cli", "-portable=.", "-noupdate", "-iso", "vs.cue", "-run",
+            "-debugger", "-interpreter", "-dofile", "bridge_config.lua", "-dofile", "bridge.lua"] + \
+        [x for f in args.emu_script for x in ("-dofile", os.path.basename(f))]
 
 
 def raise_interrupt(signum, frame):
@@ -505,9 +600,20 @@ def main():
     p.add_argument("--keep-distance", type=int, metavar="UNITS",
                    help="in fights, keep about this distance from the nearest enemy and "
                         "never attack (to see attacks enemies use only at range)")
+    p.add_argument("--nav-memory", metavar="FILE",
+                   help="load what the navigator knows (rooms, door links) from FILE if it "
+                        "exists, and save it there at the end (for runs from a save state)")
     p.add_argument("--record", action="store_true",
                    help="write every frame's game state to OUT/states.jsonl (to compare "
                         "two runs, e.g. with and without --fast)")
+    p.add_argument("--emu", nargs="?", const=os.path.join(EMU_DIR, "pcsx-redux"), metavar="PCSX",
+                   help="play the original game in PCSX-Redux instead of the port (for "
+                        "comparisons; set up in build-pc/qa/emu, see port/tools/emu/bridge.lua)")
+    # Extra Lua run after the bridge (experiment breakpoints; the bridge's
+    # BRIDGE table, PCSX and the ELF addresses in BRIDGE.addr are available).
+    p.add_argument("--emu-script", action="append", default=[], help=argparse.SUPPRESS)
+    p.add_argument("--readelf", default=os.path.expanduser(
+        "~/.local/opt/mipsel/bin/mipsel-linux-gnu-readelf"), help=argparse.SUPPRESS)
     p.add_argument("--shots", type=int, default=0, metavar="N",
                    help="save a screenshot every N frames in OUT/frames (PPM)")
     args = p.parse_args()
@@ -521,6 +627,10 @@ def main():
     os.mkfifo(state_path)
     os.mkfifo(input_path)
     log_path = os.path.join(args.out, "game.log")
+    if args.shots > 0:
+        frames_dir = os.path.join(args.out, "frames")
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        os.makedirs(frames_dir)  # the game does not create it
     cmd = [args.exe, "--max-frames", str(args.frames),
            "--bot-state", state_path, "--bot-input", input_path]
     if not args.window:
@@ -528,9 +638,6 @@ def main():
         if not args.realtime:
             cmd.insert(2, "--deterministic")  # needs --headless
     if args.shots > 0:
-        frames_dir = os.path.join(args.out, "frames")
-        shutil.rmtree(frames_dir, ignore_errors=True)
-        os.makedirs(frames_dir)  # the game does not create it
         cmd += ["--dump-frames", frames_dir, "--dump-every", str(args.shots)]
     if args.fast:
         if args.window or args.realtime:
@@ -541,17 +648,27 @@ def main():
     if args.save or args.load:
         cmd += ["--memcard1", args.save or args.load]
     cmd += args.game_args
+    if args.emu:
+        if args.fast or args.save or args.game_args:
+            sys.exit("--emu: --fast, --save and game options are for the port only")
+        cmd = emu_command(args, state_path, input_path)
+        if args.load:
+            # The emulator reads its slot 1 card from its own directory.
+            shutil.copyfile(args.load, os.path.join(EMU_DIR, "memcard1.mcd"))
 
     # A kill signal (e.g. from a QA script) unwinds like Ctrl+C, so the
     # finally blocks below stop the game instead of leaving it running.
     signal.signal(signal.SIGTERM, raise_interrupt)
-    bot, start, last, game = Bot(), time.time(), None, None
+    bot, start, last, game = BOT_CLASS(), time.time(), None, None
     bot.keep = args.keep_distance
     bot.save_card = args.save
     bot.load_card = args.load
+    if args.nav_memory and os.path.exists(args.nav_memory):
+        with open(args.nav_memory) as f:
+            bot.nav.load(json.load(f))
     try:
         with open(log_path, "w") as log:
-            game = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+            game = subprocess.Popen(cmd, cwd=EMU_DIR if args.emu else ROOT, stdout=log, stderr=subprocess.STDOUT,
                                     preexec_fn=guard.limit_child)
             guard.watch(game, args.out)
             state = inp = None
@@ -564,10 +681,12 @@ def main():
                     bot.log(-1, "the game exited before connecting (see game.log)")
                 else:
                     for line in state:
-                        if record is not None:
-                            record.write(line)
                         last = json.loads(line)
-                        inp.write("%d\n" % bot.decide(last))
+                        bot.held = bot.decide(last)
+                        inp.write("%d\n" % bot.held)
+                        if record is not None:
+                            # The state plus the buttons the bot answered.
+                            record.write(line.rstrip("\n")[:-1] + ',"sent":%d}\n' % bot.held)
                         inp.flush()
             except (BrokenPipeError, json.JSONDecodeError) as e:
                 bot.log(last["frame"] if last else -1, "link error: %s" % e)
@@ -593,6 +712,9 @@ def main():
                 os.remove(path)
         os.rmdir(pipes)
 
+    if args.nav_memory:
+        with open(args.nav_memory, "w") as f:
+            json.dump(bot.nav.dump(), f)
     frames = last["frame"] + 1 if last else 0
     result = {"command": cmd, "exit_code": code, "frames": frames,
               "wall_seconds": round(time.time() - start, 1), "stats": bot.stats,

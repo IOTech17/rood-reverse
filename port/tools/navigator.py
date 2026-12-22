@@ -1,0 +1,621 @@
+"""Room navigation for the test bot (bot.py): walks Ashley to a tile with a
+path over the room's tile map, and explores a zone door by door.
+
+The game state (bot_state.c, or the emulator bridge) gives the room's tile
+map (only when it changes), its doors and Ashley's world position. Tiles are
+TILE world units wide; a door is taken by walking onto its tile and on out
+of the room.
+
+The D-pad moves relative to the camera, which the bot cannot see: the
+navigator learns the world direction of Up and Right by holding them for a
+moment (on entering a room, or when the movement stops matching) and
+derives the other directions from those two.
+"""
+import collections
+import json
+import math
+
+TILE = 128
+PROBE_FRAMES = 10      # frames a probe direction is held
+STEP_TIMEOUT = 40      # frames without reaching the next tile: that step is blocked
+DOOR_PUSH_FRAMES = 90  # frames pushing out of a door tile before giving up on it
+BLOCKED = "5"
+
+# D-pad bits as in bot.py (PsyQ PadRead order).
+UP, RIGHT, DOWN, LEFT = 1 << 12, 1 << 13, 1 << 14, 1 << 15
+# The 8 directions as (forward, right) amounts, in the camera's frame.
+PAD_ANGLE = {UP: 0.0, UP | RIGHT: math.pi / 4, RIGHT: math.pi / 2, DOWN | RIGHT: 3 * math.pi / 4,
+             DOWN: math.pi, DOWN | LEFT: -3 * math.pi / 4, LEFT: -math.pi / 2,
+             UP | LEFT: -math.pi / 4}
+PROBE_ORDER = [UP, RIGHT, DOWN, LEFT]
+MIN_STEP = 3           # world units per frame that count as walking freely
+DECAY = 0.9            # weight of older camera samples, per sample
+SETTLE_FRAMES = 45     # frames to wait in a new room for its map
+CLIMB = 256            # highest step Ashley climbs by walking into it (measured)
+JUMP = 384             # highest step tried with a jump (from a crate: 320 works)
+CRATE_HEIGHT = 128     # a crate raises its tile by this much
+PLATFORM_TIMEOUT = 900  # frames to wait for a cloudstone step before giving up on it
+SQUARE = 1 << 7        # jump (out of battle mode)
+CROSS = 1 << 6         # open a door / lift a crate (out of battle mode)
+DOOR_OPEN_FRAMES = 150  # frames to spend opening a door before giving up on it
+JUMP_TIMEOUT = 150      # frames of jump attempts at a ledge before giving up on it
+
+
+LIFTABLE = (4, 5, 6)    # cube types Cross lifts (38C1C.c func_800A3E6C)
+PLAN_TIMEOUT = 1800     # frames for one crate plan
+# Facing quadrants (38C1C.c func_800A38E0) and the tile step in front.
+QUAD_STEP = {0: (0, -1), 1: (-1, 0), 2: (0, 1), 3: (1, 0)}
+
+
+def quadrant(facing):
+    return ((facing + 512) & 0xFFF) // 1024
+
+
+def locked(door):
+    """True when the game will not let Ashley through the door yet (its
+    unlock flag is below its unlock value)."""
+    return len(door) > 5 and door[5] == 1
+
+
+class Room:
+    def __init__(self):
+        self.w = self.h = 0
+        self.tiles = ""
+        self.doors = []
+        self.chests = []
+        self.heights = []            # floor height per tile (negative is up)
+        self.objects = {}            # (x, z) -> extra height of a crate there
+        self.cloudstones = []        # moving platforms, as in the state
+        self.lockdoors = []          # door objects: [x, z, lock state, key item]
+        self.crates = []             # crate actors as in the state (not the carried one)
+        self.failed_plans = set()    # crate plans that did not work
+        self.blocked_steps = set()   # ((x, z), (x, z)) learned to be impassable
+        self.failed_doors = set()    # door indexes that could not be taken
+        self.unreachable = set()     # door indexes with no path (until the room changes)
+        self.visited = set()
+        self.controlled = False      # Ashley had free control here
+
+    def walkable(self, x, z):
+        if not (0 <= x < self.w and 0 <= z < self.h):
+            return False
+        return self.tiles[(z * self.w + x) * 2] != BLOCKED
+
+    def height(self, x, z):
+        """Height Ashley stands at on a tile (negative is up), crates included."""
+        v = self.heights[z * self.w + x] & 0x7FFF if self.heights else 0
+        if v >= 0x4000:
+            v -= 0x8000
+        return v - self.objects.get((x, z), 0)
+
+
+class Navigator:
+    def __init__(self, log):
+        self.log = log
+        self.rooms = collections.defaultdict(Room)
+        self.links = {}           # (room, door index) -> room it leads to
+        self.acc = {1: (0.0, 0.0, 0.0), -1: (0.0, 0.0, 0.0)}  # camera samples per sign
+        self.sign = None
+        self.seen_dirs = set()
+        self.prev_pos = None
+        self.frame = 0
+        self.entered = 0          # frame the current room was entered
+        self.riding = None        # ("cs", platform, stop) while on a cloudstone
+        self.plan = None          # crate plan being carried out (see plan_crate)
+        self.items = set()        # ids of the misc items carried (keys, sigils)
+        self.no_plan = None       # situation in which plan_crate found nothing
+        self.path = []
+        self.goal = None          # ("door", index) or ("tile", (x, z))
+        self.step_start = None    # (tile, frame) the current step began
+        self.push = None          # (door index, frame, pad) while walking out of a door
+        self.last_room = None
+        self.last_door = None     # (room, door index) last taken
+
+    # -- memory across runs ------------------------------------------------
+    ROOM_FIELDS = ("w", "h", "tiles", "heights", "doors", "lockdoors", "chests", "cloudstones",
+                   "controlled")
+
+    def dump(self):
+        """What the navigator learned, as JSON-able data (rooms and links)."""
+        return {"rooms": [[list(k), {f: getattr(r, f) for f in self.ROOM_FIELDS}]
+                          for k, r in self.rooms.items()],
+                "links": [[list(k[0]), k[1], list(v)] for k, v in self.links.items()]}
+
+    def load(self, data):
+        for k, fields in data.get("rooms", []):
+            room = self.rooms[tuple(k)]
+            for f, v in fields.items():
+                setattr(room, f, v)
+        for room_key, i, dest in data.get("links", []):
+            self.links[(tuple(room_key), i)] = tuple(dest)
+
+    # -- state -------------------------------------------------------------
+    def update(self, s):
+        """Records the room data from a state line. Returns the room key."""
+        key = tuple(s.get("room", (0, 0)))
+        room = self.rooms[key]
+        if "map" in s:
+            room.w, room.h, room.tiles = s["map"]["w"], s["map"]["h"], s["map"]["tiles"]
+            room.heights = s["map"].get("heights", [])
+        if "actors" in s:
+            crates = [a for a in s["actors"] if a[9] is not None and a[9] >= 0 and a[4] != 255]
+            room.crates = crates
+            objects = collections.Counter()
+            for a in crates:
+                objects[(a[4], a[5])] += CRATE_HEIGHT
+            objects = dict(objects)
+            if objects != room.objects:
+                room.objects = objects
+                self.path, self.goal = [], None  # a crate moved: plan again
+                room.unreachable.clear()
+        if "items" in s:
+            self.items = {it[0] for it in s["items"]}
+        if s.get("ui") == 1 and room.w > 0:
+            room.controlled = True
+        room.doors = s.get("doors", room.doors)
+        room.cloudstones = s.get("cloudstones", room.cloudstones)
+        room.lockdoors = s.get("lockdoors", room.lockdoors)
+        room.chests = s.get("chests", room.chests)
+        if key != self.last_room:
+            if self.last_door is not None:
+                self.links[self.last_door] = key
+                self.log(s["frame"], "door %d of zone %d room %d leads to zone %d room %d" % (
+                    self.last_door[1], self.last_door[0][0], self.last_door[0][1], key[0], key[1]))
+            self.last_room, self.last_door = key, None
+            self.path, self.goal, self.push, self.step_start = [], None, None, None
+            self.entered = s["frame"]
+            self.riding = None
+            self.plan = None
+            # The camera may differ here: keep the estimate, but let new
+            # samples outweigh it quickly.
+            self.acc = {g: (a[0] * 0.2, a[1] * 0.2, a[2] * 0.2) for g, a in self.acc.items()}
+        elif "map" in s:
+            # The map changed (the room's data finished loading, a crate
+            # moved, a door opened): plan again.
+            room.failed_doors.clear()
+            room.unreachable.clear()
+            self.path, self.goal, self.step_start = [], None, None
+        return key
+
+    @staticmethod
+    def tile_of(pos):
+        return (pos[0] // TILE, pos[2] // TILE)
+
+    # -- learning the camera ----------------------------------------------
+    # The camera angle c relates a D-pad direction (angle phi in the camera
+    # frame: Up 0, Right 90 degrees) to the world direction Ashley walks:
+    # theta = c + sign * phi. Every frame Ashley walks freely with one
+    # direction held gives a sample of c; the sign (a mirror between screen
+    # and world axes) is the same for the whole game, so it is settled once,
+    # by which hypothesis gives consistent samples.
+    def observe(self, s, held):
+        """Updates the camera estimate from the last frame's movement."""
+        pos = (s["pos"][0], s["pos"][2])
+        prev, self.prev_pos = self.prev_pos, pos
+        phi = PAD_ANGLE.get(held)
+        if prev is None or phi is None:
+            return
+        dx, dz = pos[0] - prev[0], pos[1] - prev[1]
+        if math.hypot(dx, dz) < MIN_STEP:
+            return  # standing, or pressing into a wall
+        theta = math.atan2(dz, dx)
+        for sign in (1, -1):
+            c = theta - sign * phi
+            ax, az, n = self.acc[sign]
+            self.acc[sign] = (ax * DECAY + math.cos(c), az * DECAY + math.sin(c), n * DECAY + 1)
+        if self.sign is None:
+            # Settled once both hypotheses saw several directions.
+            self.seen_dirs.add(held)
+            if len(self.seen_dirs) >= 2 and self.acc[1][2] > 6:  # weight tops out at 1/(1-DECAY)
+                r = {g: math.hypot(a[0], a[1]) / a[2] for g, a in self.acc.items()}
+                if abs(r[1] - r[-1]) > 0.2:
+                    self.sign = 1 if r[1] > r[-1] else -1
+                    self.log(self.frame, "camera: D-pad sign %+d (consistency %.2f vs %.2f)"
+                             % (self.sign, r[self.sign], r[-self.sign]))
+
+    def camera(self):
+        """Current camera angle, or None while not known well enough."""
+        sign = self.sign
+        if sign is None:
+            return None
+        ax, az, n = self.acc[sign]
+        if n < 3 or math.hypot(ax, az) / n < 0.7:
+            return None
+        return math.atan2(az, ax)
+
+    def pad_toward(self, vx, vz):
+        """The D-pad buttons whose world direction is closest to (vx, vz)."""
+        c = self.camera()
+        want = math.atan2(vz, vx)
+        best, best_err = 0, 9
+        for bits, phi in PAD_ANGLE.items():
+            err = abs((c + self.sign * phi - want + math.pi) % (2 * math.pi) - math.pi)
+            if err < best_err:
+                best, best_err = bits, err
+        return best
+
+    def move_toward(self, s, frame, target_x, target_z):
+        """Buttons to walk toward a world point. While the camera is not
+        known, walks in turn in different directions to learn it."""
+        if self.camera() is None:
+            probe = PROBE_ORDER[(frame // PROBE_FRAMES) % len(PROBE_ORDER)]
+            return probe
+        return self.pad_toward(target_x - s["pos"][0], target_z - s["pos"][2])
+
+    # -- paths ---------------------------------------------------------------
+    @staticmethod
+    def docks(room):
+        """Cloudstone stops: [(platform, dock, tile, height)] for the two
+        waypoints a platform shuttles between."""
+        out = []
+        for i, c in enumerate(room.cloudstones):
+            for k in range(2):
+                wx, wy, wz = (v // 4096 for v in c[8][k][:3])
+                out.append((i, k, (wx // TILE, wz // TILE), -wy))
+        return out
+
+    def neighbours(self, room, cur):
+        """Steps from a node: a tile (x, z), or ("cs", platform, dock) for
+        standing on a cloudstone docked at one of its stops."""
+        if cur[0] == "cs":
+            _, i, k = cur
+            yield ("cs", i, 1 - k)  # ride to the other stop
+            for pi, pk, (tx, tz), ph in self.docks(room):
+                if (pi, pk) == (i, k):
+                    for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+                        t = (tx + dx, tz + dz)
+                        if room.walkable(*t) and abs(room.height(*t) - ph) <= CLIMB:
+                            yield t
+            return
+        x, z = cur
+        for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            nxt = (x + dx, z + dz)
+            if not room.walkable(*nxt):
+                yield ("wall", nxt)
+                continue
+            if dx and dz and not (room.walkable(x + dx, z) and room.walkable(x, z + dz)):
+                continue
+            up = room.height(x, z) - room.height(*nxt)  # > 0: nxt is higher
+            if up > JUMP or (up > CLIMB and (dx and dz)):
+                continue  # jumps only straight
+            yield nxt
+        for i, k, (tx, tz), ph in self.docks(room):
+            if abs(tx - x) + abs(tz - z) == 1 and abs(room.height(x, z) - ph) <= CLIMB:
+                yield ("cs", i, k)
+
+    def find_path(self, room, start, goals):
+        """Breadth-first search over walkable tiles (8 directions, no corner
+        cutting, heights within a climb or a straight jump) and cloudstone
+        rides. Returns the node list to the nearest goal, or None."""
+        goals = set(goals)
+        prev = {start: None}
+        queue = collections.deque([start])
+        while queue:
+            cur = queue.popleft()
+            if cur in goals:
+                path = []
+                while cur is not None and cur != start:
+                    path.append(cur)
+                    cur = prev[cur]
+                return path[::-1]
+            for nxt in self.neighbours(room, cur):
+                if nxt[0] == "wall":
+                    nxt = nxt[1]
+                    if nxt not in goals:
+                        continue  # a door tile may be marked blocked
+                if nxt in prev or (cur, nxt) in room.blocked_steps:
+                    continue
+                prev[nxt] = cur
+                queue.append(nxt)
+        return None
+
+    def known(self, dest):
+        """True once Ashley has walked in that room (free control there; a
+        room only seen in a cutscene does not count)."""
+        return dest in self.rooms and self.rooms[dest].controlled
+
+    def dest(self, key, i, d):
+        """Room a door leads to: where it led last time, else its entry's
+        destination (one tile can hold several entries, chosen by flags)."""
+        return self.links.get((key, i), (d[3], d[4]))
+
+    def open_doors(self, room):
+        """(index, door) of the doors Ashley may take: not locked (by a flag,
+        or as a door object whose key or sigil he does not carry), and not
+        found impassable."""
+        def object_locked(d):
+            return any((o[0], o[1]) == (d[0], d[1]) and o[2] in (1, 3) and o[3] not in self.items
+                       for o in room.lockdoors)
+        return [(i, d) for i, d in enumerate(room.doors)
+                if i not in room.failed_doors and not locked(d) and not object_locked(d)]
+
+    def choose_goal(self, key, room, here):
+        """Next door to take: one to a room not visited yet, else one on the
+        way to the nearest room that has such a door. Each door's entry
+        names the room it leads to, so a door to a known room is never
+        taken just to find out."""
+        unknown = [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))]
+        best = None
+        for i, d in unknown:
+            path = self.find_path(room, here, [(d[0], d[1])])
+            if path is not None and (best is None or len(path) < len(best[1])):
+                best = (i, path)
+        if best is not None:
+            return ("door", best[0]), best[1]
+        room.unreachable |= {i for i, d in unknown}
+        # Head for the nearest room with work left.
+        target = self.route_to_unfinished(key)
+        if target is not None:
+            d = room.doors[target]
+            path = self.find_path(room, here, [(d[0], d[1])])
+            if path is not None:
+                return ("door", target), path
+            room.unreachable.add(target)
+        return None, None
+
+    def route_to_unfinished(self, key):
+        """First door to take from `key` toward the nearest known room that
+        still has a reachable-looking door to an unvisited room
+        (breadth-first over the doors' destinations)."""
+        prev = {key: None}
+        queue = collections.deque([key])
+        while queue:
+            cur = queue.popleft()
+            r = self.rooms[cur]
+            if cur != key and any(not self.known(self.dest(cur, i, d)) and i not in r.unreachable
+                                  for i, d in self.open_doors(r)):
+                step = cur
+                while prev[step][0] != key:
+                    step = prev[step][0]
+                return prev[step][1]
+            for i, d in self.open_doors(r):
+                dest = self.dest(cur, i, d)
+                if (cur == key and i in r.unreachable) or not self.known(dest) or dest in prev:
+                    continue
+                prev[dest] = (cur, i)
+                queue.append(dest)
+        return None
+
+    # -- driving -------------------------------------------------------------
+    def explore(self, s, frame):
+        """Buttons for one frame of exploring, or None when there is nothing
+        left to do from here (no reachable door)."""
+        key = self.update(s)
+        room = self.rooms[key]
+        self.frame = frame
+        if room.w == 0 or frame - self.entered < SETTLE_FRAMES:
+            return 0 if room.w else None
+        here = self.riding or self.tile_of(s["pos"])
+        if self.riding is None:
+            room.visited.add(here)
+
+        if self.push is not None:
+            return self.push_out(s, frame, key, room, here)
+        if self.plan is not None:
+            return self.crate_step(s, frame, key, room, here)
+
+        if self.goal is None or not self.path:
+            self.goal, self.path = self.choose_goal(key, room, here)
+            self.step_start = None
+            if self.goal is None:
+                # The search is slow: try again only when the room changes
+                # (a crate moved, a door opened) or Ashley moved elsewhere.
+                sig = (key, here, tuple(sorted(room.objects.items())), json.dumps(room.doors),
+                       json.dumps(room.lockdoors), tuple(sorted(self.items)))
+                if sig == self.no_plan:
+                    return None
+                self.plan = self.plan_crate(key, room, here)
+                if self.plan is None:
+                    self.no_plan = sig
+                if self.plan is not None:
+                    self.log(frame, "crate plan: move the crate on %s to %s (stand on %s, then "
+                             "%s) to reach door %d" % (self.plan["src"], self.plan["dst"],
+                                                       self.plan["lift_from"], self.plan["drop_from"],
+                                                       self.plan["door"]))
+                    return 0
+                return None
+        if self.path and here == self.path[0]:
+            self.path.pop(0)
+            self.step_start = None
+        if self.path and (self.path[0][0] == "cs" or here[0] == "cs"):
+            return self.platform_step(s, frame, room, here)
+        if not self.path:
+            # On the door tile: walk on out of the room.
+            i = self.goal[1]
+            d = room.doors[i]
+            self.push = (i, frame, self.outward(room, d))
+            self.last_door = (key, i)
+            return self.push_out(s, frame, key, room, here)
+        nxt = self.path[0]
+        door = [d for d in room.lockdoors if (d[0], d[1]) == nxt]
+        jump = (nxt[0] != "cs" and room.walkable(*nxt)
+                and room.height(*here) - room.height(*nxt) > CLIMB)
+        timeout = (DOOR_OPEN_FRAMES if door and door[0][2] == 0
+                   else JUMP_TIMEOUT if jump else STEP_TIMEOUT)
+        if self.step_start is None or self.step_start[0] != here:
+            self.step_start = (here, frame)
+        elif frame - self.step_start[1] > timeout:
+            # Cannot get there from here (a ledge, an object): avoid the step.
+            room.blocked_steps.add((here, nxt))
+            self.goal, self.path, self.step_start = None, [], None
+            return 0
+        pad = self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
+        if door and door[0][2] == 0 and (frame - self.step_start[1]) % 20 == 10:
+            # A closed door: Cross opens it when Ashley faces it (146C.c).
+            pad = CROSS
+        if jump and self.camera() is not None and (frame - self.step_start[1]) % 30 == 10:
+            pad |= SQUARE  # too high to climb: jump at it, the grab pulls Ashley up
+        return pad
+
+    def platform_step(self, s, frame, room, here):
+        """Boards, rides or leaves a cloudstone: only while it is docked."""
+        nxt = self.path[0]
+        target = nxt if nxt[0] == "cs" else here
+        i, k = target[1], target[2]
+        c = room.cloudstones[i]
+        wx, _, wz = (v // 4096 for v in c[8][k][:3])
+        docked_here = c[3] and abs(c[0] - wx) < 24 and abs(c[2] - wz) < 24
+        if self.step_start is None or self.step_start[0] != (here, nxt):
+            self.step_start = ((here, nxt), frame)
+        elif frame - self.step_start[1] > PLATFORM_TIMEOUT:
+            room.blocked_steps.add((here, nxt))
+            self.goal, self.path, self.step_start, self.riding = None, [], None, None
+            return 0
+        if nxt[0] == "cs" and here[0] != "cs":       # board at stop k
+            if not docked_here:
+                return 0                             # wait for it
+            if math.hypot(s["pos"][0] - c[0], s["pos"][2] - c[2]) < 40:
+                self.riding = nxt
+                self.path.pop(0)
+                self.step_start = None
+                return 0
+            return self.move_toward(s, frame, c[0], c[2])
+        if nxt[0] == "cs":                           # ride to stop k
+            if docked_here:
+                self.riding = nxt
+                self.path.pop(0)
+                self.step_start = None
+            return 0
+        # Leave the platform onto tile nxt (here is the stop it is at).
+        if not docked_here:
+            return 0
+        if self.tile_of(s["pos"]) == nxt:
+            self.riding = None
+            self.path.pop(0)
+            self.step_start = None
+            return 0
+        return self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
+
+    # -- crates ----------------------------------------------------------------
+    def wanted_doors(self, key, room):
+        """Doors worth opening a way to: to a room not visited yet."""
+        return [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))]
+
+    def plan_crate(self, key, room, here):
+        """Looks for one crate move (lift it from a side, carry it, put it
+        down on the tile in front) after which a wanted door has a path.
+        Returns the plan, or None."""
+        wanted = self.wanted_doors(key, room)
+        if not wanted or not room.crates:
+            return None
+        saved = dict(room.objects)
+        best = None
+        try:
+            for c in room.crates:
+                if c[9] not in LIFTABLE:
+                    continue
+                src = (c[4], c[5])
+                for dx, dz in QUAD_STEP.values():
+                    lift_from = (src[0] - dx, src[1] - dz)
+                    if not room.walkable(*lift_from) or lift_from in room.objects:
+                        continue
+                    to_lift = self.find_path(room, here, [lift_from])
+                    if to_lift is None and lift_from != here:
+                        continue
+                    room.objects = dict(saved)
+                    room.objects[src] -= CRATE_HEIGHT
+                    if room.objects[src] <= 0:
+                        del room.objects[src]
+                    for z in range(room.h):
+                        for x in range(room.w):
+                            drop_from = (x, z)
+                            if not room.walkable(*drop_from) or drop_from in room.objects:
+                                continue
+                            for ex, ez in QUAD_STEP.values():
+                                dst = (x + ex, z + ez)
+                                if (src, dst) in room.failed_plans:
+                                    continue
+                                if (not room.walkable(*dst) or dst in room.objects
+                                        or room.height(*dst) != room.height(*drop_from)
+                                        or any((d[0], d[1]) == dst for d in room.doors)):
+                                    continue
+                                carry = self.find_path(room, lift_from, [drop_from])
+                                if carry is None and drop_from != lift_from:
+                                    continue
+                                room.objects[dst] = CRATE_HEIGHT
+                                for i, d in wanted:
+                                    after = self.find_path(room, drop_from, [(d[0], d[1])])
+                                    if after is not None:
+                                        cost = (len(to_lift or []) + len(carry or []) + len(after))
+                                        if best is None or cost < best[0]:
+                                            best = (cost, dict(src=src, dst=dst, lift_from=lift_from,
+                                                               drop_from=drop_from, door=i))
+                                del room.objects[dst]
+                    room.objects = dict(saved)
+        finally:
+            room.objects = saved
+        if best is None:
+            return None
+        plan = best[1]
+        plan.update(phase="to_lift", start=self.frame)
+        return plan
+
+    def face(self, s, target_quad, frame):
+        """Buttons that turn Ashley toward a quadrant (taps, so he does not
+        walk off), or None once he faces it."""
+        if quadrant(s.get("facing", 0)) == target_quad:
+            return None
+        return self.pad_toward(*QUAD_STEP[target_quad]) if frame % 4 == 0 else 0
+
+    def crate_step(self, s, frame, key, room, here):
+        p = self.plan
+        if frame - p["start"] > PLAN_TIMEOUT:
+            self.log(frame, "crate plan failed in phase %s" % p["phase"])
+            room.failed_plans.add((p["src"], p["dst"]))
+            self.plan, self.path, self.goal = None, [], None
+            return 0
+        ph = p["phase"]
+        if ph in ("to_lift", "to_drop"):
+            want = p["lift_from"] if ph == "to_lift" else p["drop_from"]
+            if here == want:
+                cx, cz = want[0] * TILE + TILE // 2, want[1] * TILE + TILE // 2
+                if abs(s["pos"][0] - cx) < 20 and abs(s["pos"][2] - cz) < 20:
+                    p["phase"] = "face_lift" if ph == "to_lift" else "face_drop"
+                    return 0
+                return self.move_toward(s, frame, cx, cz)
+            path = self.find_path(room, here, [want])
+            if not path:
+                return 0
+            nxt = path[0]
+            return self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
+        if ph in ("face_lift", "face_drop"):
+            target = p["src"] if ph == "face_lift" else p["dst"]
+            stand = p["lift_from"] if ph == "face_lift" else p["drop_from"]
+            q = [k for k, v in QUAD_STEP.items() if v == (target[0] - stand[0], target[1] - stand[1])][0]
+            pad = self.face(s, q, frame)
+            if pad is not None:
+                return pad
+            want_carry = ph == "face_lift"
+            if bool(s.get("carrying")) == want_carry:
+                if want_carry:
+                    p["phase"] = "to_drop"
+                else:
+                    self.log(frame, "crate put down on %s" % (p["dst"],))
+                    self.plan, self.path, self.goal = None, [], None
+                return 0
+            return CROSS if frame % 30 == 0 else 0
+        return 0
+
+    def outward(self, room, door):
+        """World direction from the room into the door tile and beyond."""
+        x, z = door[0], door[1]
+        for dx, dz in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            if not room.walkable(x + dx, z + dz) and room.walkable(x - dx, z - dz):
+                return (dx, dz)
+        if x == 0:
+            return (-1, 0)
+        if z == 0:
+            return (0, -1)
+        if x == room.w - 1:
+            return (1, 0)
+        return (0, 1)
+
+    def push_out(self, s, frame, key, room, here):
+        i, start, (dx, dz) = self.push
+        if frame - start > DOOR_PUSH_FRAMES:
+            room.failed_doors.add(i)
+            self.log(frame, "door %d of zone %d room %d does not open" % (i, key[0], key[1]))
+            self.push, self.goal, self.path, self.last_door = None, None, [], None
+            return 0
+        if self.camera() is None:
+            return PROBE_ORDER[(frame // PROBE_FRAMES) % len(PROBE_ORDER)]
+        return self.pad_toward(dx, dz)

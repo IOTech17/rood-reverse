@@ -255,6 +255,8 @@ static void usage(const char* argv0)
         "  --bot-state PATH   with --bot-input: lockstep link to a test bot; each\n"
         "  --bot-input PATH   frame, state is written to the first and buttons\n"
         "                     read from the second (usually FIFOs)\n"
+        "  --emu-layout       print the game structure offsets the emulator bridge\n"
+        "                     needs (JSON, port/tools/emu/bridge.lua) and exit\n"
         "  --dump-frames DIR  write displayed frames as PPM images into DIR\n"
         "  --dump-every N     only dump every N-th frame (default 1)\n"
         "  --dump-from F      start dumping at frame F (default 0)\n"
@@ -464,6 +466,7 @@ static long parse_count(const char* s)
  * state (port/game/bot_state.c) and waits for one line back: the buttons to
  * hold (PC_BTN_* bits, decimal). EOF or a malformed line ends the run. */
 int pc_bot_state(char* buf, int cap, long frame); /* port/game/bot_state.c */
+int pc_emu_layout(char* buf, int cap); /* port/game/emu_layout.c */
 void pc_overlay_data_init(void); /* overlay_data.c */
 static PC_HOST FILE* botState;
 static PC_HOST FILE* botInput;
@@ -486,7 +489,7 @@ static void bot_detach(const char* why, int code)
 
 static void bot_exchange(long frame)
 {
-    char line[4096];
+    static PC_HOST char line[16384]; /* a room's tile map can take 8 KiB */
     char* end;
     long buttons;
     pc_bot_state(line, (int)sizeof line, frame);
@@ -607,6 +610,11 @@ int main(int argc, char** argv)
             if (!load_press_file(argv[++i])) {
                 return 2;
             }
+        } else if (strcmp(argv[i], "--emu-layout") == 0) {
+            char layout[2048];
+            pc_emu_layout(layout, (int)sizeof layout);
+            printf("%s\n", layout);
+            return 0;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = 1;
         } else if (strcmp(argv[i], "--deterministic") == 0) {

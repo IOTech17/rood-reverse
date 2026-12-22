@@ -12,9 +12,12 @@
 #include "src/BATTLE/BATTLE.PRG/146C.h"
 #include "src/BATTLE/BATTLE.PRG/30DB0.h"
 #include "src/BATTLE/BATTLE.PRG/5BF94.h"
+#include "src/SLUS_010.40/gameFlags.h"
 #include "src/SLUS_010.40/gameState.h"
+#include "pc_platform.h"
 
 #include <stdio.h>
+#include <string.h>
 
 extern int inGame;          /* main.c: 1 once the battle program runs */
 extern u_int D_800F196C;    /* 146C.c: field/battle UI state (5 = menu open) */
@@ -43,12 +46,122 @@ static int put(char* buf, int len, int cap, const char* text)
     return len;
 }
 
+/* Floor height at the centre of a tile, as getTerrainHeight (146C.c) reads
+ * it through func_80099514 (2EA3C.c): world units, negative is up;
+ * -32768 off the map. */
+static int tile_height(MpdRoomCollisionMapSection* map, int x, int z)
+{
+    short* cells = (short*)(map + 1);
+    signed char* blocks = (signed char*)(map + 1) + map->unk6 * 4;
+    short cell = cells[z * map->width + x];
+    int sub = blocks[(cell & 0x7FF) * 16 + 2 * 4 + 2]; /* sub-cell (2,2): the centre */
+    int v = (sub + ((cell & 0xF800) >> 9)) & 0x7F;
+    return (short)(((map->unk4 - v * 2) * 8) & 0x7FFF) | (sub & 0x80 ? 0x8000 : 0);
+}
+
+/* Doors, chests and (when it changed) the tile map of the current room. */
+static int room_state(char* buf, int len, int cap)
+{
+    /* What the bot was sent is host state: after a save state loads, send
+     * the map again. */
+    static PC_HOST unsigned long lastSum = 1; /* checksum of the last map sent */
+    MpdRoomSection* r = &vs_battle_roomData;
+    char item[96];
+    int i, n;
+
+    len = put(buf, len, cap, ",\"doors\":[");
+    if (in_ram(r->doorSection, r->header.doorSectionLen)) {
+        n = r->header.doorSectionLen / 12;
+        for (i = 0; i < n; ++i) {
+            vs_Warp* w = &r->doorSection[i];
+            int locked = ((u_char*)&vs_main_stateFlags)[w->unlockFlag] < w->unlockValue;
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d]", i ? "," : "", w->targetTile.x,
+                w->targetTile.z, w->targetTile.surface, w->zndId, w->mpdId, locked);
+            len = put(buf, len, cap, item);
+        }
+    }
+    len = put(buf, len, cap, "],\"lockdoors\":[");
+    if (in_ram(r->sectionA, r->header.sectionALen)) {
+        n = r->header.sectionALen / sizeof *r->sectionA;
+        for (i = 0; i < n; ++i) {
+            MpdRoomSectionA* d = &r->sectionA[i];
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d]", i ? "," : "", d->unk0.unk0,
+                d->unk0.unk2, d->unk0.unk8.lock.state, d->keyOrSigil);
+            len = put(buf, len, cap, item);
+        }
+    }
+    len = put(buf, len, cap, "],\"chests\":[");
+    if (in_ram(r->section13, r->header.section13Len)) {
+        n = r->header.section13Len / sizeof *r->section13;
+        for (i = 0; i < n; ++i) {
+            MpdRoomSection13* c = &r->section13[i];
+            int opened = ((u_char*)&vs_main_stateFlags)[c->unk10 + 0x3C0] != 0;
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "", c->unk0,
+                c->unk2, c->unk4, c->unk6, c->unk8, c->unk10, c->unk12, opened);
+            len = put(buf, len, cap, item);
+        }
+    }
+    len = put(buf, len, cap, "],\"cloudstones\":[");
+    if (in_ram(r->cloudstoneSection, r->header.cloudstoneSectionLen)) {
+        n = r->header.cloudstoneSectionLen / sizeof *r->cloudstoneSection;
+        for (i = 0; i < n; ++i) {
+            MpdCloudstone* c = &r->cloudstoneSection[i];
+            int k;
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,[", i ? "," : "",
+                c->x >> 12, c->y >> 12, c->z >> 12, c->docked, c->toWaypoint, c->rider,
+                c->needsRider, c->stopped);
+            len = put(buf, len, cap, item);
+            for (k = 0; k < 4; ++k) {
+                snprintf(item, sizeof item, "%s[%d,%d,%d,%d]", k ? "," : "",
+                    (int)c->waypoints[k].vx, (int)c->waypoints[k].vy, (int)c->waypoints[k].vz,
+                    (int)c->waypoints[k].pad);
+                len = put(buf, len, cap, item);
+            }
+            len = put(buf, len, cap, "]]");
+        }
+    }
+    len = put(buf, len, cap, "]");
+
+    if (in_ram(r->collisionMapSection, sizeof *r->collisionMapSection)) {
+        int w = r->collisionMapSection->width, h = r->collisionMapSection->height;
+        unsigned long sum = (unsigned long)w * 131 + h + vs_battle_spawnPoint.zndId * 7919u
+                          + vs_battle_spawnPoint.mpdId * 104729u;
+        if (w <= 0 || h <= 0 || w > 64 || h > 64 || !in_ram(r->tileMap, w * h * 4)) {
+            return len;
+        }
+        for (i = 0; i < w * h; ++i) {
+            sum = sum * 31 + r->tileMap[i].shape * 32 + r->tileMap[i].unk0_0;
+        }
+        if (sum != lastSum && cap - len > w * h * 9 + 64) {
+            lastSum = sum;
+            snprintf(item, sizeof item, ",\"map\":{\"w\":%d,\"h\":%d,\"tiles\":\"", w, h);
+            len = put(buf, len, cap, item);
+            for (i = 0; i < w * h; ++i) {
+                buf[len++] = (char)('0' + r->tileMap[i].shape);
+                buf[len++] = (char)('A' + r->tileMap[i].unk0_0);
+            }
+            buf[len] = '\0';
+            len = put(buf, len, cap, "\",\"heights\":[");
+            for (i = 0; i < w * h; ++i) {
+                snprintf(item, sizeof item, "%s%d", i ? "," : "",
+                    tile_height(r->collisionMapSection, i % w, i / w));
+                len = put(buf, len, cap, item);
+            }
+            len = put(buf, len, cap, "]}");
+        }
+    }
+    return len;
+}
+
 /* One JSON object describing what the bot needs:
  *   in_game   1 when the battle program (field and combat) is running
  *   event     event script state (4 = a cutscene/script is running)
  *   hp, mp    Ashley's [current, max]
  *   pos       Ashley's world position [x, y, z]
  *   drawn     1 when Ashley's weapon is drawn (battle mode)
+ *   facing    Ashley's facing angle (0-4095; 38C1C.c func_800A38E0 turns
+ *             it into the tile in front)
+ *   carrying  1 while Ashley holds a crate
  *   room      [zone, room] most recently entered (vs_battle_spawnPoint)
  *   ui        the battle loop's UI state (146C.c D_800F196C; 1 = free
  *             control, 5 = a menu is open)
@@ -62,7 +175,56 @@ static int put(char* buf, int len, int cap, const char* text)
  *   items     [[id, count], ...] misc (consumable) items carried
  *   effect    id of the last action effect requested (D_800F5230.effectId:
  *             attacks, techniques and spells of anyone in the fight)
+ *   actors    [[slot, id, subType, role, tile x, tile z, x, y, z, object], ...]
+ *             of every actor (Ashley, enemies, and objects such as crates:
+ *             object = the cube type, D_800F45E0[slot]->unk16C.actorId; -1
+ *             for actors with a model)
+ *   doors     [[tile x, tile z, surface, to zone, to room, locked], ...] of
+ *             the room (locked: its unlock flag is below its unlock value,
+ *             as checked by 146C.c when Ashley steps on it)
+ *             (vs_battle_roomData.doorSection; a door is taken by walking
+ *             onto its tile)
+ *   chests    [[tile x, tile z, surface, unk6, unk8, flag, side, opened],
+ *             ...] (section13; 146C.c func_80074950: Cross opens one when
+ *             Ashley faces it from side `side` (a facing quadrant) and its
+ *             flag (+0x3C0) is still 0; opened = that flag is set)
+ *   lockdoors [[tile x, tile z, lock state, key or sigil item], ...]: door
+ *             objects (lock state 1 or 3: locked; 146C.c func_8008BC04 area)
+ *   cloudstones [[x, y, z, docked, toWaypoint, rider, needsRider, stopped,
+ *             [[wx, wy, wz, wait], x4]], ...]: moving platforms (world units;
+ *             waypoints raw)
+ *   flags     vs_main_stateFlags as hex, only when a flag changed
+ *   map       only when the room or its tiles changed: {"w":W,"h":H,
+ *             "tiles":"..."}, two characters per tile, row by row (z then
+ *             x): the shape (0 = full floor, 1-4 = triangles, 5 = blocked)
+ *             and the 5-bit type field (unk0_0) as a letter 'A' + value;
+ *             "heights": floor height at each tile's centre (negative is
+ *             up; the 0x8000 bit marks special floor)
  * Returns the length written to buf. */
+/* The story state flags (vs_main_stateFlags) as hex, when they changed. */
+static int flags_state(char* buf, int len, int cap)
+{
+    static PC_HOST unsigned char last[sizeof vs_main_stateFlags];
+    static PC_HOST int sent;
+    const unsigned char* f = (const unsigned char*)&vs_main_stateFlags;
+    int i;
+
+    if (sent && memcmp(last, f, sizeof last) == 0) {
+        return len;
+    }
+    if (cap - len < (int)sizeof last * 2 + 16) {
+        return len;
+    }
+    memcpy(last, f, sizeof last);
+    sent = 1;
+    len = put(buf, len, cap, ",\"flags\":\"");
+    for (i = 0; i < (int)sizeof last; ++i) {
+        snprintf(buf + len, cap - len, "%02x", f[i]);
+        len += 2;
+    }
+    return put(buf, len, cap, "\"");
+}
+
 int pc_bot_state(char* buf, int cap, long frame)
 {
     char item[160];
@@ -97,9 +259,10 @@ int pc_bot_state(char* buf, int cap, long frame)
     }
     model = D_800F4538[0];
     if (in_ram(model, sizeof *model)) {
-        snprintf(item, sizeof item, ",\"pos\":[%d,%d,%d],\"drawn\":%d",
+        snprintf(item, sizeof item,
+            ",\"pos\":[%d,%d,%d],\"drawn\":%d,\"facing\":%d,\"carrying\":%d",
             model->unk0.position.vx, model->unk0.position.vy, model->unk0.position.vz,
-            model->unk0.weaponDrawn);
+            model->unk0.weaponDrawn, model->unk0.facing & 0xFFF, model->unk5AC_3);
         len = put(buf, len, cap, item);
     }
 
@@ -122,7 +285,36 @@ int pc_bot_state(char* buf, int cap, long frame)
         len = put(buf, len, cap, item);
         first = 0;
     }
-    len = put(buf, len, cap, "],\"items\":[");
+    len = put(buf, len, cap, "],\"actors\":[");
+    first = 1;
+    for (i = 0; i < 16; ++i) {
+        Actor* a = vs_battle_actors[i];
+        D_800F4538_t* m = D_800F4538[i];
+        if (!in_ram(a, sizeof *a)) {
+            continue;
+        }
+        if (in_ram(m, sizeof *m)) {
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,-1]", first ? "" : ",",
+                i, a->id, a->subType, a->role, a->currentTile.x, a->currentTile.z,
+                m->unk0.position.vx, m->unk0.position.vy, m->unk0.position.vz);
+        } else if (in_ram(D_800F45E0[i], sizeof *D_800F45E0[i])) {
+            /* An object (crate, cube): position in its own record. */
+            D_800F45E0_t* o = D_800F45E0[i];
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",",
+                i, a->id, a->subType, a->role, o->unk0.currentTile.x, o->unk0.currentTile.z,
+                o->unk0.position.vx, o->unk0.position.vy, o->unk0.position.vz,
+                o->unk16C.actorId);
+        } else {
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,null,null,null,-1]",
+                first ? "" : ",", i, a->id, a->subType, a->role, a->currentTile.x,
+                a->currentTile.z);
+        }
+        len = put(buf, len, cap, item);
+        first = 0;
+    }
+    len = put(buf, len, cap, "]");
+    len = room_state(buf, len, cap);
+    len = put(buf, len, cap, ",\"items\":[");
     first = 1;
     for (i = 0; i < (int)(sizeof vs_main_inventory.misc / sizeof vs_main_inventory.misc[0]); ++i) {
         vs_InventoryMisc* m = &vs_main_inventory.misc[i];
@@ -133,5 +325,7 @@ int pc_bot_state(char* buf, int cap, long frame)
         len = put(buf, len, cap, item);
         first = 0;
     }
-    return put(buf, len, cap, "]}");
+    len = put(buf, len, cap, "]");
+    len = flags_state(buf, len, cap);
+    return put(buf, len, cap, "}");
 }
