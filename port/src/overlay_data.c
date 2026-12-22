@@ -72,14 +72,31 @@ void pc_overlay_data_init(void)
 }
 
 /* The game finished reading `lba` from the disc: reset that overlay's
- * data if it is an overlay file. */
+ * data if it is an overlay file. With VS_TRACE_OVERLAYS=1 in the
+ * environment, every overlay load is logged with its frame (debugging: which
+ * effect plug-ins an attack or spell loads). */
 void pc_overlay_loaded(unsigned int lba)
 {
+    static PC_HOST int trace = -1;
     size_t i;
+    int known = 0;
+    if (trace < 0) {
+        const char* e = getenv("VS_TRACE_OVERLAYS");
+        trace = e != NULL && *e != '\0' && *e != '0';
+    }
     for (i = 0; i < OVERLAY_COUNT; ++i) {
         PcOverlay* o = &overlays[i];
-        if (o->lba != 0 && o->lba == lba && o->snapshot != NULL) {
-            memcpy(o->start, o->snapshot, (size_t)(o->end - o->start));
+        if (o->lba != 0 && o->lba == lba) {
+            known = 1;
+            if (trace) {
+                pc_log("overlay: frame %ld: %s loaded", pc_frames_shown(), o->discPath);
+            }
+            if (o->snapshot != NULL) {
+                memcpy(o->start, o->snapshot, (size_t)(o->end - o->start));
+            }
         }
+    }
+    if (trace && !known) {
+        pc_log("overlay: frame %ld: read at lba %u (not an overlay)", pc_frames_shown(), lba);
     }
 }

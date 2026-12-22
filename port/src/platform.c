@@ -420,6 +420,8 @@ static void apply_presses(long frame)
 static PC_HOST const char* vramDumpPath; /* --dump-vram: written when exiting */
 static long framesShown; /* machine state: a loaded state continues its count */
 
+long pc_frames_shown(void) { return framesShown; }
+
 /* --fast (tests only): no pixels are drawn (nor movie frames decoded),
  * except in the frames leading up to a dumped frame or to the --dump-vram
  * exit. The game itself (logic, sound, CD, timing) runs unchanged: a bot run

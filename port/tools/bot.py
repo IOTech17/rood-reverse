@@ -51,6 +51,7 @@ REACH = 330             # world units: starting guess for the attack reach
 MIN_REACH = 96          # never close in further than this
 MISSES_TO_SHRINK = 2    # attacks in a row that hurt nobody before closing in
 ATTACK_PERIOD = 45      # frames between attack attempts
+KEEP_BAND = 60          # --keep-distance: tolerance around the distance
 TRY_FRAMES = 12         # frames to hold a direction before judging it
 MIN_FIGHT_FRAMES = 30   # shorter "fights" are scene-transition noise
 EXPLORE_TURN = 240      # frames before picking a new exploration direction
@@ -143,6 +144,13 @@ class Bot:
         import random
         self.rng = random.Random(1)  # fixed seed: runs stay reproducible
         self.fight_start = self.fight_enemies = 0
+        self.keep = None           # --keep-distance: hold this distance, no attacks
+        self.keep_dir = {1: 0, -1: 0}  # learned direction to move away / closer
+        self.keep_since = 0
+        self.keep_start_dist = None
+        self.keep_want = 0
+        self.last_dist = None
+        self.last_effect = None
 
     def log(self, frame, text):
         self.events.append("%d: %s" % (frame, text))
@@ -163,10 +171,18 @@ class Bot:
         if hp:
             if self.last_ashley_hp is not None and hp[0] < self.last_ashley_hp:
                 self.stats["damage_taken"] += self.last_ashley_hp - hp[0]
+                if self.keep is not None:
+                    self.log(frame, "Ashley hit: -%d HP (effect %s, distance %s)" % (
+                        self.last_ashley_hp - hp[0], s.get("effect"),
+                        None if self.last_dist is None else int(self.last_dist)))
             if hp[0] == 0 and (self.last_ashley_hp or 0) > 0:
                 self.stats["deaths"] += 1
                 self.log(frame, "Ashley died")
             self.last_ashley_hp = hp[0]
+        if self.keep is not None and s.get("effect") != self.last_effect:
+            self.last_effect = s.get("effect")
+            self.log(frame, "action effect %s (distance %s)" % (
+                self.last_effect, None if self.last_dist is None else int(self.last_dist)))
         alive = 0
         for slot, ehp, emax, *_ in s.get("enemies", []):
             prev = self.last_hp.get(slot)
@@ -338,6 +354,10 @@ class Bot:
         target = min(enemies, key=dist3)
         dist = dist3(target)
         enemy_hp = sum(e[1] for e in enemies)
+        self.last_dist = dist
+        if self.keep is not None:
+            self.attack_step = 0
+            return self.hold_distance(dist, frame)
 
         if dist <= self.reach:
             # Attack: circle opens the targeting sphere (the weapon's range),
@@ -370,6 +390,22 @@ class Bot:
                 self.dir_index = (self.dir_index + 1) % len(DIRECTIONS)
             self.dir_start_dist, self.dir_since = dist, frame
         return buttons(*DIRECTIONS[self.dir_index])
+
+    def hold_distance(self, dist, frame):
+        """--keep-distance: stays about self.keep units from the nearest
+        enemy without attacking (to see attacks used only at range), learning
+        which D-pad direction moves away and which moves closer."""
+        want = 1 if dist < self.keep - KEEP_BAND else -1 if dist > self.keep + KEEP_BAND else 0
+        if want == 0:
+            self.keep_want, self.keep_start_dist = 0, None
+            return 0
+        if want != self.keep_want or self.keep_start_dist is None:
+            self.keep_want, self.keep_start_dist, self.keep_since = want, dist, frame
+        elif frame - self.keep_since >= TRY_FRAMES:
+            if (dist - self.keep_start_dist) * want < 8:  # not moving the right way
+                self.keep_dir[want] = (self.keep_dir[want] + 1) % len(DIRECTIONS)
+            self.keep_start_dist, self.keep_since = dist, frame
+        return buttons(*DIRECTIONS[self.keep_dir[want]])
 
     def judge_attack(self, enemy_hp, frame):
         """After an attack: if no enemy lost HP, it missed (out of range)."""
@@ -466,6 +502,9 @@ def main():
     p.add_argument("--fast", action="store_true",
                    help="test mode: the game skips drawing except before screenshots "
                         "(about 10x faster; game, sound and timing unchanged)")
+    p.add_argument("--keep-distance", type=int, metavar="UNITS",
+                   help="in fights, keep about this distance from the nearest enemy and "
+                        "never attack (to see attacks enemies use only at range)")
     p.add_argument("--record", action="store_true",
                    help="write every frame's game state to OUT/states.jsonl (to compare "
                         "two runs, e.g. with and without --fast)")
@@ -507,6 +546,7 @@ def main():
     # finally blocks below stop the game instead of leaving it running.
     signal.signal(signal.SIGTERM, raise_interrupt)
     bot, start, last, game = Bot(), time.time(), None, None
+    bot.keep = args.keep_distance
     bot.save_card = args.save
     bot.load_card = args.load
     try:

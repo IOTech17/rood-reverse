@@ -29,6 +29,9 @@
  * fail its check on return ("stack smashing detected"). */
 #define PC_NO_CANARY __attribute__((no_stack_protector))
 
+/* Frames displayed so far (the --max-frames / --press frame number). */
+long pc_frames_shown(void);
+
 /* Creates the parent directories of path (like mkdir -p). */
 void pc_make_parent_dirs(const char* path);
 

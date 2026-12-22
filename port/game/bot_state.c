@@ -60,6 +60,8 @@ static int put(char* buf, int len, int cap, const char* text)
  *             read with free control, when the room is loaded)
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
  *   items     [[id, count], ...] misc (consumable) items carried
+ *   effect    id of the last action effect requested (D_800F5230.effectId:
+ *             attacks, techniques and spells of anyone in the fight)
  * Returns the length written to buf. */
 int pc_bot_state(char* buf, int cap, long frame)
 {
@@ -76,9 +78,9 @@ int pc_bot_state(char* buf, int cap, long frame)
     if (!inGame) {
         return put(buf, len, cap, "}");
     }
-    snprintf(item, sizeof item, ",\"event\":%d,\"ui\":%u,\"room\":[%d,%d],\"particles\":[%d,%d],\"menu\":%d",
+    snprintf(item, sizeof item, ",\"event\":%d,\"ui\":%u,\"room\":[%d,%d],\"particles\":[%d,%d],\"menu\":%d,\"effect\":%d",
         getEventState(), D_800F196C, vs_battle_spawnPoint.zndId, vs_battle_spawnPoint.mpdId,
-        D_800F55F8, D_800F55F0, vs_battle_menuState.currentMenu);
+        D_800F55F8, D_800F55F0, vs_battle_menuState.currentMenu, D_800F5230.effectId);
     len = put(buf, len, cap, item);
 
     ashley = vs_battle_actors[0];
