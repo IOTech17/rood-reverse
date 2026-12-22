@@ -1383,6 +1383,15 @@ static int func_800A3BC4(int arg0, int arg1)
 
 D_800F4538_t* func_800A3C00(D_800F45E0_t* arg0, u_int arg1)
 {
+#ifdef PLATFORM_PC
+    /* Game bug: 30DB0.c func_8009F530 passes D_800F45E0[0], always NULL,
+     * when no object is found (room-change cleanup of objects, e.g. leaving
+     * room 9/7). The PS1 reads tile and height from low RAM, which holds
+     * 0 there (checked in PCSX-Redux): search tile (0, 0) at height 0. */
+    if (arg0 == NULL) {
+        return func_800A3C34(0, 0, 0, arg1);
+    }
+#endif
     return func_800A3C34(
         arg0->unk0.currentTile.x, arg0->unk0.currentTile.z, arg0->unk0.position.vy, arg1);
 }

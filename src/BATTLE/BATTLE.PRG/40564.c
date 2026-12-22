@@ -640,6 +640,15 @@ void func_800A9D24(int arg0, SVECTOR* arg1, int arg2)
     u_short temp_s0;
     D_800F4538_t* temp_s1 = D_800F4538[arg0];
 
+#ifdef PLATFORM_PC
+    /* Game bug: an event can move an actor that is not there (room 9/6:
+     * actor 4, hidden until flag 0x82 reaches 11). On the
+     * PS1 func_800AA698 returns at once and the unk5C2 write below is
+     * restored, so the call does nothing; on PC it would crash. */
+    if (temp_s1 == NULL) {
+        return;
+    }
+#endif
     if (arg2 == -1) {
         func_800AA698(arg0, arg1, -1);
         return;
@@ -659,6 +668,14 @@ void slideActorToCoordinate(int arg0, SVECTOR* arg1, int arg2)
     u_short temp_s0;
     D_800F4538_t* temp_s1 = D_800F4538[arg0];
 
+#ifdef PLATFORM_PC
+    /* Game bug: see func_800A9D24. Seen in room 9/6, whose entry event
+     * slides the missing actor 4; PCSX-Redux confirms
+     * the PS1 makes the same call (with a NULL model) and goes on. */
+    if (temp_s1 == NULL) {
+        return;
+    }
+#endif
     sp10.vx = arg1->vx - temp_s1->unk0.position.vx;
     sp10.vy = arg1->vy - temp_s1->unk0.position.vy;
     sp10.vz = arg1->vz - temp_s1->unk0.position.vz;
