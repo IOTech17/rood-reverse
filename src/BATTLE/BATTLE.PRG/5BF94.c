@@ -7654,13 +7654,17 @@ int func_800D4AB4(EffectInstance* arg0)
 
 int func_800D4AEC(EffectInstance* arg0)
 {
-    arg0->unk10[func_800D5170(arg0)] = func_800D5198(arg0);
+    // Read the slot operand before the value operand (script order)
+    u_char slot = func_800D5170(arg0);
+    arg0->unk10[slot] = func_800D5198(arg0);
     return 1;
 }
 
 int func_800D4B34(EffectInstance* arg0)
 {
-    func_800D46DC(arg0->unk10[func_800D5170(arg0)] == (func_800D5198(arg0)), arg0);
+    // Read the slot operand before the value operand (script order)
+    u_char slot = func_800D5170(arg0);
+    func_800D46DC(arg0->unk10[slot] == (func_800D5198(arg0)), arg0);
     return 1;
 }
 
