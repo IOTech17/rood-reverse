@@ -31,6 +31,7 @@ PROBE_ORDER = [UP, RIGHT, DOWN, LEFT]
 MIN_STEP = 3           # world units per frame that count as walking freely
 DECAY = 0.9            # weight of older camera samples, per sample
 SETTLE_FRAMES = 45     # frames to wait in a new room for its map
+PIT_FALL_Y = 1200       # Ashley's y (downward) past this: falling into a pit
 CLIMB = 256            # highest step Ashley climbs by walking into it (measured)
 JUMP = 384             # highest step tried with a jump (from a crate: 320 works)
 CRATE_HEIGHT = 128     # a crate raises its tile by this much
@@ -201,6 +202,15 @@ class Navigator:
             room.unreachable.clear()
             room.failed_doors.clear()
             self.goal, self.path, self.step_start = None, [], None
+        # A pit: Ashley falls (y grows downward far below any floor; 13/17:
+        # y 3000, then -20 HP and back at the room entrance). x and z stay
+        # put while falling, so that tile is the hole's: avoid it as a trap.
+        if "pos" in s and s["pos"][1] > PIT_FALL_Y and key == self.last_room:
+            tile = self.tile_of(s["pos"])
+            if tile not in room.traps:
+                room.traps.add(tile)
+                self.path, self.goal = [], None
+                self.log(s["frame"], "pit at %s in zone %d room %d" % ((tile,) + key))
         # A trap panel: HP drops while no enemy is alive. Avoid that tile.
         hp = s.get("hp")
         if (hp and self.last_hp and key == self.last_room and hp[0] < self.last_hp

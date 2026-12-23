@@ -69,6 +69,7 @@ NEVER_IGNORE = 300      # an enemy this near is never ignored
 HURT_NEAR = 400         # nor one this near while Ashley lost HP in the last
 HURT_RECENT = 900       # this many frames
 CHASE_GIVE_UP = 300     # frames without getting closer to an enemy before ignoring it
+CHASE_PATH_AFTER = 150  # frames without getting closer before following a path to it
 IGNORE_FRAMES = 1800    # how long such an enemy is ignored
 HEAL_BELOW = 0.5        # heal when HP drops under this share of max HP
 HEAL_COOLDOWN = 600     # frames before trying again after a failed heal
@@ -810,7 +811,11 @@ class Bot:
             self.chase = [target[0], frame, dist]
         elif (frame - self.chase[1] > CHASE_GIVE_UP and dist > self.reach
               and dist > NEVER_IGNORE
-              and not (dist < HURT_NEAR and frame - self.last_hurt < HURT_RECENT)):
+              and not (dist < HURT_NEAR and frame - self.last_hurt < HURT_RECENT)
+              # While a path leads to it keep going (a Ghost across a room
+              # of walls, 13/4, has to be killed in time), up to a limit.
+              and (frame - self.chase[1] > CHASE_GIVE_UP * 4
+                   or self.path_toward(s, frame, target) is None)):
             # (Never an enemy close by, or one near while Ashley keeps
             # losing HP: the Minotaur knocks him back, so he gets no closer,
             # yet it is the fight.)
@@ -854,10 +859,15 @@ class Bot:
         if self.attack_hp is not None:
             self.judge_attack(enemy_hp, frame)
         if self.nav.camera() is not None:
-            if target[4] - ay > ENEMY_BELOW:
+            here_room = self.nav.rooms.get(tuple(s.get("room", ())))
+            if (target[4] - ay > ENEMY_BELOW or frame - self.chase[1] > CHASE_PATH_AFTER
+                    or (here_room is not None and here_room.traps)):
                 # The enemy is below Ashley's ledge (the Minotaur in 12/0):
                 # walking straight at him can slide along the edge, so follow
-                # a path down to his tile (paths may drop from ledges).
+                # a path down to his tile (paths may drop from ledges). The
+                # same when walking straight has not got closer for a while
+                # (walls in between), and in a room with known traps or pits
+                # (paths avoid them, a straight walk does not).
                 pad = self.path_toward(s, frame, target)
                 if pad is not None:
                     return pad
