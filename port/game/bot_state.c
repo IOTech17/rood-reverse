@@ -15,6 +15,7 @@
 #include "src/SLUS_010.40/gameFlags.h"
 #include "src/SLUS_010.40/gameState.h"
 #include "pc_platform.h"
+#include "pc_pad.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -152,6 +153,9 @@ static int room_state(char* buf, int len, int cap)
         }
         for (i = 0; i < w * h; ++i) {
             sum = sum * 31 + r->tileMap[i].shape * 32 + r->tileMap[i].unk0_0;
+            /* Heights too: room events can raise or lower floors (the
+             * Chamber of Fear earthquake) without changing the tiles. */
+            sum = sum * 31 + (unsigned)tile_height(r->collisionMapSection, i % w, i / w);
         }
         if (sum != lastSum && cap - len > w * h * 9 + 64) {
             lastSum = sum;
@@ -176,6 +180,8 @@ static int room_state(char* buf, int len, int cap)
 
 /* One JSON object describing what the bot needs:
  *   in_game   1 when the battle program (field and combat) is running
+ *   keys      buttons held on the keyboard/gamepad (PC_BTN_* bits), so a
+ *             recorder can log a person's play
  *   event     event script state (4 = a cutscene/script is running)
  *   hp, mp    Ashley's [current, max]
  *   equip     [shield id, accessory id, [armor id per limb x6]] (0 = none;
@@ -260,7 +266,8 @@ int pc_bot_state(char* buf, int cap, long frame)
     if (cap < 64) {
         return 0;
     }
-    snprintf(item, sizeof item, "{\"frame\":%ld,\"in_game\":%d", frame, inGame);
+    snprintf(item, sizeof item, "{\"frame\":%ld,\"in_game\":%d,\"keys\":%u", frame, inGame,
+             (unsigned)pc_pad_host_buttons());
     len = put(buf, 0, cap, item);
     if (!inGame) {
         return put(buf, len, cap, "}");

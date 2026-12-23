@@ -40,6 +40,11 @@ void pc_pad_set_buttons(uint16_t pressed)
     pc_pad_poll();
 }
 
+uint16_t pc_pad_host_buttons(void)
+{
+    return heldButtons;
+}
+
 void pc_pad_set_script_buttons(uint16_t pressed)
 {
     scriptButtons = pressed;

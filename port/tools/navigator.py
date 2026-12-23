@@ -48,6 +48,21 @@ BREAK_PERIOD = 90      # frames per strike attempt at a crate
 DOOR_OPEN_FRAMES = 150  # frames to spend opening a door before giving up on it
 CHEST_TIMEOUT = 300     # frames trying to open a chest before giving up on it
 JUMP_TIMEOUT = 150      # frames of jump attempts at a ledge before giving up on it
+# Gap jump (9/13, recorded from a person's play): walking toward a drop,
+# Ashley stops at its edge; Square with the direction still held leaps
+# ~200 units at walking speed and grabs a ledge up to 256 above, two tiles
+# past the drop edge (the east ledge (10,9) to the terrace (7,9)).
+GAP_TILES = (2, 3)      # target distance in tiles (straight)
+GAP_UP = 256            # highest target above the start
+GAP_DROP = 128          # the tiles crossed are at least this much lower
+GAP_STILL = 3           # frames standing still at the edge before the jump
+GAP_AIR = 60            # frames from the jump to standing on the target (27 measured)
+GAP_RETRY = 10          # frames after the press still on the start tile: not jumped
+# Ashley's facing for a straight jump along each world axis (measured in
+# 9/13: west 1024, east 3072; 38C1C.c facing, 0-4095).
+GAP_FACING = {(-1, 0): 1024, (1, 0): 3072, (0, -1): 0, (0, 1): 2048}
+GAP_FACING_ERR = 128    # facing error that still jumps straight enough
+GAP_PAD_TRIES = (1, -1, 2, -2, 0)  # D-pad neighbours to try when facing off the line
 
 
 LIFTABLE = (4, 5, 6)    # cube types Cross lifts (38C1C.c func_800A3E6C)
@@ -123,6 +138,7 @@ class Navigator:
         self.goal = None          # ("door", index) or ("tile", (x, z))
         self.step_start = None    # (tile, frame) the current step began
         self.push = None          # (door index, frame, pad) while walking out of a door
+        self.gap = None           # (start tile, last position, still frames) in a gap jump
         self.last_room = None
         self.last_door = None     # (room, door index) last taken
 
@@ -330,9 +346,95 @@ class Navigator:
             if up > JUMP or (up > CLIMB and (dx and dz)):
                 continue  # jumps only straight
             yield nxt
+        if not carrying:
+            for g in self.gaps(room, cur):
+                yield g
         for i, k, (tx, tz), ph in self.docks(room):
             if abs(tx - x) + abs(tz - z) == 1 and abs(room.height(x, z) - ph) <= CLIMB:
                 yield ("cs", i, k)
+
+    @staticmethod
+    def gaps(room, cur):
+        """Gap jumps from a tile: straight over lower tiles to one that no
+        ordinary step reaches from them (see GAP_*)."""
+        x, z = cur
+        h = room.height(x, z)
+        for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+            for n in GAP_TILES:
+                mids = [(x + dx * k, z + dz * k) for k in range(1, n)]
+                t = (x + dx * n, z + dz * n)
+                if not all(room.walkable(*m) and room.height(*m) - h >= GAP_DROP for m in mids):
+                    break  # a higher tile in between: no longer gap either
+                if (room.walkable(*t) and 0 <= h - room.height(*t) <= GAP_UP
+                        and room.height(*mids[-1]) - room.height(*t) > JUMP):
+                    yield t
+
+    def gap_step(self, s, frame, room, here, nxt):
+        """One frame of a gap jump to nxt: line up on the tile's centre
+        line, walk to the drop edge (Ashley stops there), check that he
+        faces straight along the jump, then Square with the direction held;
+        gap_air holds it until he lands."""
+        dx = (nxt[0] > here[0]) - (nxt[0] < here[0])
+        dz = (nxt[1] > here[1]) - (nxt[1] < here[1])
+        if self.camera() is None:  # not known (yet, or again): walk to learn it
+            self.gap = None
+            return self.move_toward(s, frame, here[0] * TILE + TILE // 2, here[1] * TILE + TILE // 2)
+        g = self.gap
+        if g is None or g["start"] != here or g["nxt"] != nxt:
+            g = self.gap = {"start": here, "nxt": nxt, "off": 0, "tries": 0, "back": False,
+                            "pad": 0, "last": None, "still": 0, "jumped": None}
+            self.log(frame, "gap jump from %s to %s" % (here, nxt))
+        x, z = s["pos"][0], s["pos"][2]
+        cx, cz = here[0] * TILE + TILE // 2, here[1] * TILE + TILE // 2
+        if g["back"] and abs(x - cx) + abs(z - cz) > 24:
+            return self.move_toward(s, frame, cx, cz)  # away from the edge before turning
+        g["back"] = False
+        if abs((z - cz) if dx else (x - cx)) > 24:
+            g["still"], g["last"] = 0, None
+            return self.move_toward(s, frame, cx if dz else x, cz if dx else z)
+        ring = list(PAD_ANGLE)
+        g["pad"] = ring[(ring.index(self.pad_toward(dx * 100, dz * 100)) + g["off"]) % len(ring)]
+        cur = (x, z, s.get("facing"))
+        g["still"] = g["still"] + 1 if g["last"] == cur else 0
+        g["last"] = cur
+        if g["still"] < GAP_STILL:
+            return g["pad"]
+        err = ((s.get("facing", 0) - GAP_FACING[(dx, dz)] + 2048) & 0xFFF) - 2048
+        if abs(err) > GAP_FACING_ERR:
+            # Settled at the edge off the jump line: the camera estimate
+            # picked a neighbouring D-pad direction (9/13, both in the port
+            # and PCSX-Redux: north-west for west). Back to the tile centre
+            # (turning at the edge walks Ashley off it), then try the
+            # neighbours in turn.
+            g["off"] = GAP_PAD_TRIES[g["tries"] % len(GAP_PAD_TRIES)]
+            g["tries"] += 1
+            g["back"], g["still"], g["last"] = True, 0, None
+            self.log(frame, "gap jump: facing %d, not %d; D-pad offset %+d"
+                     % (s.get("facing", 0), GAP_FACING[(dx, dz)], g["off"]))
+            return 0
+        g["jumped"] = frame
+        return g["pad"] | SQUARE
+
+    def gap_air(self, frame, room, here):
+        """A gap jump in the air: the same direction until Ashley lands on
+        the target (a new direction mid-air bends the jump); short of it,
+        the step is marked impassable."""
+        g = self.gap
+        if here == g["nxt"]:
+            self.gap = None
+            return None
+        if here == g["start"] and frame - g["jumped"] >= GAP_RETRY:
+            # Still on the start tile: the jump press was not taken (in
+            # PCSX-Redux a Square right after turning can be dropped). Press
+            # again; JUMP_TIMEOUT ends the attempts.
+            g["jumped"], g["still"], g["last"] = None, 0, None
+            return None
+        if frame - g["jumped"] < GAP_AIR:
+            return g["pad"] | (SQUARE if frame - g["jumped"] < 4 else 0)
+        self.log(frame, "gap jump from %s to %s fell short" % (g["start"], g["nxt"]))
+        room.blocked_steps.add((g["start"], g["nxt"]))
+        self.goal, self.path, self.step_start, self.gap = None, [], None, None
+        return 0
 
     def find_path(self, room, start, goals, carrying=False):
         """Breadth-first search over walkable tiles (8 directions, no corner
@@ -571,6 +673,10 @@ class Navigator:
         if self.path and here == self.path[0]:
             self.path.pop(0)
             self.step_start = None
+        if self.gap is not None and self.gap["jumped"] is not None:
+            pad = self.gap_air(frame, room, here)
+            if pad is not None:
+                return pad
         if self.path and (self.path[0][0] == "cs" or here[0] == "cs"):
             return self.platform_step(s, frame, room, here)
         if self.goal is not None and self.goal[0] == "lever" and not self.path:
@@ -588,6 +694,20 @@ class Navigator:
             self.last_door = (key, i)
             return self.push_out(s, frame, key, room, here)
         nxt = self.path[0]
+        if nxt[0] != "cs" and max(abs(nxt[0] - here[0]), abs(nxt[1] - here[1])) > 1:
+            if nxt not in set(self.gaps(room, here)):
+                # Fell short onto a tile in between: not a gap from here.
+                if self.gap is not None:
+                    room.blocked_steps.add((self.gap["start"], nxt))
+                self.goal, self.path, self.step_start, self.gap = None, [], None, None
+                return 0
+            if self.step_start is None or self.step_start[0] != here:
+                self.step_start = (here, frame)
+            elif frame - self.step_start[1] > JUMP_TIMEOUT:
+                room.blocked_steps.add((here, nxt))
+                self.goal, self.path, self.step_start, self.gap = None, [], None, None
+                return 0
+            return self.gap_step(s, frame, room, here, nxt)
         door = [d for d in room.lockdoors if (d[0], d[1]) == nxt]
         jump = (nxt[0] != "cs" and room.walkable(*nxt)
                 and room.height(*here) - room.height(*nxt) > CLIMB)

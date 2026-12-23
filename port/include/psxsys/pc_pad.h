@@ -31,3 +31,7 @@ void pc_pad_poll(void);
 
 /* Buttons held by the --press test script, combined with the host input. */
 void pc_pad_set_script_buttons(uint16_t pressed);
+
+/* Buttons held on the host (keyboard and gamepad), for the bot state's
+ * "keys" field: a recorder can log what a person pressed. */
+uint16_t pc_pad_host_buttons(void);
