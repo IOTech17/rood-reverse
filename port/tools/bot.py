@@ -843,7 +843,11 @@ def open_fifo(path, mode, game):
 
 # Globals the emulator bridge reads (bot_state.c's), and the ELF holding each.
 EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_stateFlags", "VSync",
-                                   "vs_main_actions", "vs_main_settings"],
+                                   "vs_main_actions", "vs_main_settings",
+                                   "vs_main_inventoryIndices"],
+               # File statics of 58EC.c (the item lists' cursor), LOCAL
+               # symbols; other statics share the name selectedRow (ABS).
+               "MENU/MAINMENU.PRG.elf": ["itemsText", "selectedRow", "subMenuPage"],
                "BATTLE/BATTLE.PRG.elf": ["eventState", "D_800F196C", "D_800F55F8", "D_800F55F0",
                                          "vs_battle_actors", "D_800F4538", "vs_battle_spawnPoint",
                                          "vs_battle_menuState", "D_800F5230", "vs_battle_roomData",
@@ -865,7 +869,7 @@ def emu_command(args, state_path, input_path):
                              check=True).stdout
         for line in out.splitlines():
             cols = line.split()
-            if len(cols) >= 8 and cols[7] in names:
+            if len(cols) >= 8 and cols[7] in names and cols[6] != "ABS":
                 addr[cols[7]] = int(cols[1], 16)
         for n in names:
             if n not in addr and n.startswith("D_8"):

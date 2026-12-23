@@ -277,6 +277,20 @@ local function state(frame)
         end
     end
     parts[#parts + 1] = ',"items":[' .. table.concat(items, ",") .. "]"
+    -- As bot_state.c misc_list, while the items shortcut list is open (menu
+    -- 4: MAINMENU, whose statics these are, is loaded).
+    local text, row = rd(A.itemsText, 4, false), rd(A.selectedRow, 4, true)
+    if field(A.vs_battle_menuState, "menu.currentMenu") == 4 and in_ram(text) and row >= 0 then
+        local ids = {}
+        local order = A.vs_main_inventoryIndices + L["indices.misc"][1]
+        for i = 0, 63 do
+            local index = rd(order + i, 1, false)
+            if index == 0 then break end
+            ids[#ids + 1] = tostring(field(misc + (index - 1) * L["misc.size"], "misc.id"))
+        end
+        parts[#parts + 1] = string.format(',"misc_list":[%d,[%s]]',
+            row + rd(A.subMenuPage, 1, true), table.concat(ids, ","))
+    end
     local hex = {}
     for i = 0, L["flags.size"] - 1 do
         hex[#hex + 1] = string.format("%02x", rd(A.vs_main_stateFlags + i, 1, false))

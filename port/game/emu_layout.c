@@ -90,6 +90,7 @@ int pc_emu_layout(char* buf, int cap)
     len += snprintf(buf + len, cap - len, ",\"inventory.misc\":[%u,%u]",
         OFFSET(__typeof__(vs_main_inventory), misc), (unsigned)sizeof vs_main_inventory.misc);
     len += snprintf(buf + len, cap - len, ",\"flags.size\":%u", (unsigned)sizeof vs_main_stateFlags);
+    FIELD("indices.misc", vs_InventoryIndices, misc[0]);
     FIELD("misc.id", vs_InventoryMisc, id);
     FIELD("misc.count", vs_InventoryMisc, count);
     len += snprintf(buf + len, cap - len, ",\"misc.size\":%u", (unsigned)sizeof(vs_InventoryMisc));
