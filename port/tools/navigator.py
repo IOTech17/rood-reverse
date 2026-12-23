@@ -33,14 +33,40 @@ DECAY = 0.9            # weight of older camera samples, per sample
 SETTLE_FRAMES = 45     # frames to wait in a new room for its map
 PIT_FALL_Y = 1200       # Ashley's y (downward) past this: falling into a pit
 CLIMB = 256            # highest step Ashley climbs by walking into it (measured)
+CORNER_RISE = 64       # a diagonal step passes corners at most this much higher
 JUMP = 384             # highest step tried with a jump (from a crate: 320 works)
 CRATE_HEIGHT = 128     # a crate raises its tile by this much
 MAX_CRATE_MOVES = 6     # crate put-downs per room before giving up on crate plans
+STACK_MAX = 2           # plan_stack: crates per stack (a crate on a crate)
+PUSHABLE = (0, 1, 2)    # cube types Cross pushes one tile (type 3 slides)
+# Hand-written crate solutions for rooms the planner cannot solve (several
+# crates working together), from the walkthroughs and the game's rules:
+# ("push", crate, to, stand) / ("carry", crate, to, lift from, put down from).
+RECIPES = {
+    # 13/10 The Bloody Hallway: roll the lower cube under the raised floor,
+    # push the cube up there west until it drops by the crates (a step of
+    # 128), put a crate by it, put a second on that, lift the second from
+    # the cube onto the raised floor, carry it east down to the exit;
+    # twice: two crates under the exit, then jump (640 = 256 + 384).
+    (13, 10): [("push", (10, 2), (10, 3), (10, 1)), ("push", (10, 3), (10, 4), (10, 2)),
+               ("push", (9, 4), (8, 4), (10, 4)), ("push", (8, 4), (7, 4), (9, 4)),
+               ("push", (7, 4), (6, 4), (8, 4)),
+               ("carry", (6, 6), (6, 5), (5, 6), (5, 5)),
+               ("carry", (6, 3), (6, 5), (6, 2), (5, 5)),
+               ("carry", (6, 5), (7, 4), (6, 4), (6, 4)),
+               ("carry", (7, 4), (13, 3), (8, 4), (12, 3)),
+               ("carry", (5, 3), (6, 5), (4, 3), (5, 5)),
+               ("carry", (6, 5), (7, 4), (6, 4), (6, 4)),
+               ("carry", (7, 4), (13, 3), (8, 4), (12, 3))],
+}
+PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
+MAX_PUSHES = 30         # pushes per room before giving up on push plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
 PLATFORM_TIMEOUT = 900  # frames to wait for a cloudstone step before giving up on it
 SQUARE = 1 << 7        # jump (out of battle mode)
 CROSS = 1 << 6         # open a door / lift a crate (out of battle mode)
 ROLE_LEVER = 8         # actor role of a lever (9/11: opens the exit door for ~2 s)
+HIDDEN_ROLE = 0x8000   # actor role bit: not a target yet (146C.c target search)
 UI_EVENT = 3           # a scene plays (ui value)
 LEVER_FRAMES = 240     # frames of Cross presses at a lever before calling it pulled
 CIRCLE = 1 << 5        # draw the weapon; with it drawn, target then strike
@@ -48,6 +74,7 @@ UP = 1 << 12           # in the target sphere: next target (Down, Left too; not 
 BREAK_PERIOD = 90      # frames per strike attempt at a crate
 DOOR_OPEN_FRAMES = 150  # frames to spend opening a door before giving up on it
 CHEST_TIMEOUT = 300     # frames trying to open a chest before giving up on it
+CHEST_BELOW = 96        # a chest opens with Ashley's feet this far below its top
 JUMP_TIMEOUT = 150      # frames of jump attempts at a ledge before giving up on it
 # Gap jump (9/13, recorded from a person's play): walking toward a drop,
 # Ashley stops at its edge; Square with the direction still held leaps
@@ -94,7 +121,9 @@ class Room:
         self.lockdoors = []          # door objects: [x, z, lock state, key item]
         self.crates = []             # crate actors as in the state (not the carried one)
         self.failed_plans = set()    # crate plans that did not work
+        self.recipe_step = 0         # next step of this room's RECIPES entry
         self.crate_moves = 0         # crates put down in this room (cap: MAX_CRATE_MOVES)
+        self.pushes = 0              # crates pushed in this room (cap: MAX_PUSHES)
         self.blocked_steps = set()   # ((x, z), (x, z)) learned to be impassable
         self.failed_doors = set()    # door indexes that could not be taken
         self.unreachable = set()     # door indexes with no path (until the room changes)
@@ -130,6 +159,7 @@ class Navigator:
         self.entered = 0          # frame the current room was entered
         self.riding = None        # ("cs", platform, stop) while on a cloudstone
         self.plan = None          # crate plan being carried out (see plan_crate)
+        self.hidden = False       # the room has enemies not targetable yet
         self.items = set()        # ids of the misc items carried (keys, sigils)
         self.flags = b""          # vs_main_stateFlags (the state sends them on change)
         self.no_plan = None       # situation in which plan_crate found nothing
@@ -168,6 +198,9 @@ class Navigator:
 
     # -- state -------------------------------------------------------------
     def update(self, s):
+        # Enemies the game will not target yet (role bit 0x8000, 146C.c
+        # target search): they appear when Ashley explores the room.
+        self.hidden = any(len(e) > 6 and e[6] & HIDDEN_ROLE for e in s.get("enemies", []))
         """Records the room data from a state line. Returns the room key."""
         key = tuple(s.get("room", (0, 0)))
         room = self.rooms[key]
@@ -350,6 +383,11 @@ class Navigator:
             if dx and dz and not (room.walkable(x + dx, z) and room.walkable(x, z + dz)
                                   and (x + dx, z) not in levers and (x, z + dz) not in levers):
                 continue  # no corner cutting (a lever's corner stops Ashley too)
+            if dx and dz:
+                top = min(room.height(x, z), room.height(*nxt))  # y grows downward
+                if (room.height(x + dx, z) < top - CORNER_RISE
+                        or room.height(x, z + dz) < top - CORNER_RISE):
+                    continue  # nor between raised corners (13/10: two crates)
             up = room.height(x, z) - room.height(*nxt)  # > 0: nxt is higher
             if carrying and up > CARRY_CLIMB:
                 continue  # with a crate in his arms Ashley neither climbs nor jumps
@@ -487,12 +525,34 @@ class Navigator:
         for c in room.chests:
             if len(c) < 8 or c[7] or (key, c[5]) in self.chests_done:
                 continue
-            dx, dz = QUAD_STEP.get(c[6], (0, 0))
-            stand = (c[0] - dx, c[1] - dz)
+            stand = self.chest_stand(c)
+            if not self.chest_height_ok(room, c):
+                continue  # out of reach from that tile (a crate plan may fix it)
             path = [] if here == stand else self.find_path(room, here, [stand])
             if path is not None and (best is None or len(path) < len(best[1])):
                 best = (("chest", c[5], stand, c[6]), path)
         return best
+
+    @staticmethod
+    def chest_stand(c):
+        dx, dz = QUAD_STEP.get(c[6], (0, 0))
+        return (c[0] - dx, c[1] - dz)
+
+    @staticmethod
+    def chest_height_ok(room, c):
+        """A chest opens only with Ashley's feet 96 below its tile's top
+        (146C.c func_80074950; 13/9: a crate under the niche)."""
+        st = Navigator.chest_stand(c)
+        if not (room.walkable(*st) and 0 <= c[0] < room.w and 0 <= c[1] < room.h):
+            return False
+        return room.height(*st) == room.height(c[0], c[1]) + CHEST_BELOW
+
+    def goal_ok(self, room, start, target):
+        """A wanted target (label, tile, chest or None) has a path from
+        start (and, for a chest, the right height there)."""
+        if target[2] is not None and not self.chest_height_ok(room, target[2]):
+            return None
+        return [] if start == target[1] else self.find_path(room, start, [target[1]])
 
     def chest_step(self, s, frame, key, room, here):
         """On the tile in front of the chest: face it and press Cross until
@@ -600,6 +660,24 @@ class Navigator:
         chest = self.chest_goal(key, room, here)
         if chest is not None:
             return chest
+        if self.hidden:
+            # Enemies hidden until Ashley walks somewhere (14/0 The Beast's
+            # Domain: the raised far corner): walk every tile not seen yet.
+            prev = {here: None}
+            queue = collections.deque([here])
+            while queue:
+                cur = queue.popleft()
+                if cur not in room.visited and cur[0] != "cs":
+                    path = []
+                    while cur != here:
+                        path.append(cur)
+                        cur = prev[cur]
+                    return ("tile",), path[::-1]
+                for nxt in self.neighbours(room, cur, False):
+                    if nxt[0] in ("wall", "cs") or nxt in prev or nxt in room.traps:
+                        continue
+                    prev[nxt] = cur
+                    queue.append(nxt)
         stands = self.lever_stands(room)
         if stands:
             path = [] if here in stands else self.find_path(room, here, list(stands))
@@ -617,9 +695,12 @@ class Navigator:
         if best is not None:
             return ("door", best[0]), best[1]
         room.unreachable |= {i for i, d in unknown}
-        # A door to an unvisited room here, out of reach: a crate move may
-        # open the way (the walkthrough's crate puzzles) before going elsewhere.
-        if unknown and self.try_plan(key, room, here):
+        # A door to an unvisited room here, or a chest, out of reach: a
+        # crate move may open the way (the walkthrough's crate puzzles)
+        # before going elsewhere.
+        closed = any(len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
+                     for c in room.chests)
+        if (unknown or closed) and self.try_plan(key, room, here):
             return ("plan",), []
         # Head for the nearest room with work left.
         target = self.route_to_unfinished(key)
@@ -696,6 +777,9 @@ class Navigator:
                 self.goal, self.path, self.step_start = None, [], None  # opened
             elif not self.path or here == self.goal[2]:
                 return self.chest_step(s, frame, key, room, here)
+        if self.goal is not None and self.goal[0] == "tile" and not self.path:
+            self.goal = None  # explored that tile
+            return 0
         if not self.path:
             # On the door tile: walk on out of the room.
             i = self.goal[1]
@@ -787,10 +871,17 @@ class Navigator:
         """Looks for one crate move (lift it from a side, carry it, put it
         down on the tile in front) after which a wanted door has a path.
         Returns the plan, or None."""
-        wanted = [("door %d" % i, (d[0], d[1])) for i, d in self.wanted_doors(key, room)]
-        wanted += [("lever at %s" % (v[0],), t) for t, v in self.lever_stands(room).items()]
+        wanted = [("door %d" % i, (d[0], d[1]), None) for i, d in self.wanted_doors(key, room)]
+        wanted += [("lever at %s" % (v[0],), t, None) for t, v in self.lever_stands(room).items()]
+        wanted += [("chest %d" % c[5], self.chest_stand(c), c) for c in room.chests
+                   if len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
+                   and not (self.chest_height_ok(room, c)
+                            and self.find_path(room, here, [self.chest_stand(c)]) is not None)]
         if not wanted or not room.crates:
             return None
+        plan = self.recipe_plan(key, room)
+        if plan is not None:
+            return plan
         if room.crate_moves >= MAX_CRATE_MOVES:
             return None  # the planner's model does not match this room
         saved = dict(room.objects)
@@ -830,8 +921,9 @@ class Navigator:
                                 if carry is None and drop_from != lift_from:
                                     continue
                                 room.objects[dst] = CRATE_HEIGHT
-                                for i, target in wanted:
-                                    after = self.find_path(room, drop_from, [target])
+                                for target in wanted:
+                                    i = target[0]
+                                    after = self.goal_ok(room, drop_from, target)
                                     if after is not None:
                                         cost = (len(to_lift or []) + len(carry or []) + len(after)
                                                 + 5 * breaks)
@@ -843,6 +935,10 @@ class Navigator:
                     room.objects = dict(saved)
         finally:
             room.objects = saved
+        if best is None:
+            best = self.plan_stack(key, room, here, wanted)
+        if best is None and room.pushes < MAX_PUSHES:
+            best = self.plan_push(room, here, wanted)
         if best is None:
             return None
         plan = best[1]
@@ -862,12 +958,243 @@ class Navigator:
         if self.plan is None:
             self.no_plan = sig
             return False
+        if self.plan.get("recipe"):
+            self.log(self.frame, "crate recipe step %d: %s the crate on %s to %s"
+                     % (room.recipe_step, "push" if self.plan.get("push") else "carry",
+                        self.plan["src"], self.plan["dst"]))
+            return True
+        if self.plan.get("break_only"):
+            self.log(self.frame, "crate plan: break the crate on %s (from %s) to push another, "
+                     "toward the %s" % (self.plan["src"], self.plan["lift_from"], self.plan["target"]))
+            return True
+        if self.plan.get("push"):
+            self.log(self.frame, "crate plan: push the crate on %s to %s (from %s) toward the %s"
+                     % (self.plan["src"], self.plan["dst"], self.plan["lift_from"], self.plan["target"]))
+            return True
         self.log(self.frame, "crate plan: move the crate on %s to %s (stand on %s, then %s) to "
                  "reach the %s%s" % (self.plan["src"], self.plan["dst"], self.plan["lift_from"],
                                       self.plan["drop_from"], self.plan["target"],
                                       ", after breaking %d crate(s) under it" % self.plan["breaks"]
                                       if self.plan["breaks"] else ""))
         return True
+
+    def recipe_plan(self, key, room):
+        """The next step of a hand-written crate solution (RECIPES), while
+        the crates are where it expects; else None (back to the planner)."""
+        steps = RECIPES.get(tuple(key), ())
+        if room.recipe_step >= len(steps):
+            return None
+        st = steps[room.recipe_step]
+        if st[1] not in room.objects:
+            self.log(self.frame, "crate recipe of zone %d room %d: no crate on %s, "
+                     "recipe dropped" % (tuple(key) + (st[1],)))
+            room.recipe_step = len(steps)
+            return None
+        if st[0] == "push":
+            _, src, dst, stand = st
+            plan = dict(src=src, dst=dst, lift_from=stand, drop_from=stand,
+                        target="recipe step %d" % room.recipe_step, breaks=0, push=True)
+        else:
+            _, src, dst, lift_from, drop_from = st
+            plan = dict(src=src, dst=dst, lift_from=lift_from, drop_from=drop_from,
+                        target="recipe step %d" % room.recipe_step, breaks=0)
+        plan.update(recipe=True, phase="to_lift", start=self.frame,
+                    left=room.objects[src] - CRATE_HEIGHT)
+        return plan
+
+    def plan_stack(self, key, room, here, wanted):
+        """Two-crate stairs (13/10: an exit 640 above the floor = a stack of
+        two (256, climbed) + a jump (384)). Searched from the goal: for any
+        tile, would a stack of 1 or 2 crates
+        there give a path? Then plan the first crate move onto that tile;
+        once done, the next plan (this or plan_crate) adds the next crate.
+        Returns (cost, plan) like plan_crate's best, or None."""
+        saved = dict(room.objects)
+        stacks = {(c[4], c[5]) for c in room.crates if c[9] in LIFTABLE}
+        best = None
+        try:
+            for target in wanted:
+                i = target[0]
+                for tz in range(room.h):
+                    for tx in range(room.w):
+                        t = (tx, tz)
+                        if (not room.walkable(*t)
+                                or any((d[0], d[1]) == t for d in room.doors)):
+                            continue
+                        have = saved.get(t, 0) // CRATE_HEIGHT
+                        spare = sum(1 for c in room.crates
+                                    if c[9] in LIFTABLE and (c[4], c[5]) != t)
+                        for k in range(1, min(STACK_MAX - have, spare) + 1):
+                            room.objects = dict(saved)
+                            room.objects[t] = (have + k) * CRATE_HEIGHT
+                            if self.goal_ok(room, here, target) is None:
+                                continue
+                            # Stack works: first move = a crate from another
+                            # stack onto t, put down from a tile beside t on
+                            # t's floor (a crate on a crate: at most one below).
+                            room.objects = dict(saved)
+                            for src in stacks - {t}:
+                                for dx, dz in QUAD_STEP.values():
+                                    lift_from = (src[0] - dx, src[1] - dz)
+                                    if not room.walkable(*lift_from) or lift_from in room.objects:
+                                        continue
+                                    to_lift = self.find_path(room, here, [lift_from])
+                                    if to_lift is None and lift_from != here:
+                                        continue
+                                    breaks = self.breaks_to_lift(room, src, lift_from, saved)
+                                    if breaks is None:
+                                        continue
+                                    room.objects = dict(saved)
+                                    room.objects[src] -= CRATE_HEIGHT * (breaks + 1)
+                                    if room.objects[src] <= 0:
+                                        del room.objects[src]
+                                    for ex, ez in QUAD_STEP.values():
+                                        drop_from = (t[0] - ex, t[1] - ez)
+                                        # Put down on a tile at most 128 above
+                                        # the feet (38C1C.c func_800A38E0).
+                                        if (not room.walkable(*drop_from) or drop_from in room.objects
+                                                or not (room.height(*drop_from) - CRATE_HEIGHT
+                                                        <= room.height(*t) <= room.height(*drop_from))
+                                                or (src, t) in room.failed_plans):
+                                            continue
+                                        carry = self.find_path(room, lift_from, [drop_from], True)
+                                        if carry is None and drop_from != lift_from:
+                                            continue
+                                        cost = (len(to_lift or []) + len(carry or []) + 5 * breaks
+                                                + 20 * k)
+                                        if best is None or cost < best[0]:
+                                            best = (cost, dict(src=src, dst=t, lift_from=lift_from,
+                                                               drop_from=drop_from, target=i,
+                                                               breaks=breaks))
+                                    room.objects = dict(saved)
+        finally:
+            room.objects = saved
+        return best
+
+    def plan_push(self, room, here, wanted):
+        """Push-crate moves (cube types 0-2, Cross pushes one tile; 13/8:
+        push the crate under the ledge, put a carried crate on it, jump).
+        Breadth-first over the positions of one push crate; a position
+        is good when, with 0-2 crates more on it (lifted later by
+        plan_stack), a wanted target has a path. Failing that, a position
+        that opens floor Ashley cannot reach now (13/9: roll the cube
+        under the raised floor, then push the crate there under the chest).
+        A push crate on the tile Ashley must push from is broken first
+        (13/9). Returns the first step as a plan, or None. The game
+        (func_800A38E0) pushes when the crate's base is 128 above to 64
+        below the feet, the tile beyond is not higher than the base and
+        holds no crate; it drops if lower."""
+        saved = dict(room.objects)
+        lifts = len({(c[4], c[5]) for c in room.crates if c[9] in LIFTABLE})
+        types = {(c[4], c[5]): c[9] for c in room.crates}
+        reach0 = self.reachable(room, here)
+        best = None   # (cost, plan) reaching a wanted target
+        opener = None  # (-new tiles, cost, plan) opening new floor
+        try:
+            for c in room.crates:
+                p0 = (c[4], c[5])
+                if c[9] not in PUSHABLE or saved.get(p0) != CRATE_HEIGHT:
+                    continue  # one crate alone on its tile
+                rest = dict(saved)
+                del rest[p0]
+                prev = {p0: None}
+                first_break = {}  # first position -> push crate to break first
+                queue = collections.deque([(p0, 0)])
+                while queue:
+                    q, n = queue.popleft()
+                    room.objects = dict(rest)
+                    room.objects[q] = CRATE_HEIGHT
+                    if q != p0:
+                        first = q
+                        while prev[first] != p0:
+                            first = prev[first]
+                        d = (first[0] - p0[0], first[1] - p0[1])
+                        stand = (p0[0] - d[0], p0[1] - d[1])
+                        brk = first_break.get(first)
+                        if brk is not None:
+                            room.objects.pop(brk, None)
+                        for target in wanted:
+                            for k in range(0, min(STACK_MAX, lifts) + 1):
+                                room.objects[q] = CRATE_HEIGHT * (k + 1)
+                                if self.goal_ok(room, here, target) is not None:
+                                    break
+                            else:
+                                continue
+                            cost = n + 20 * k
+                            if best is None or cost < best[0]:
+                                best = (cost, self.push_plan(room, p0, first, stand, brk, target[0]))
+                            break
+                        room.objects[q] = CRATE_HEIGHT
+                        if best is None:
+                            new = len(self.reachable(room, here) - reach0 - {q})
+                            if new and (opener is None or (-new, n) < opener[:2]):
+                                opener = (-new, n, self.push_plan(room, p0, first, stand, brk,
+                                                                  "new floor"))
+                        if brk is not None:
+                            room.objects[brk] = CRATE_HEIGHT
+                    if n >= PUSH_DEPTH:
+                        continue
+                    base = room.height(*q) + CRATE_HEIGHT  # floor under the crate
+                    for d in QUAD_STEP.values():
+                        stand = (q[0] - d[0], q[1] - d[1])
+                        far = (q[0] + d[0], q[1] + d[1])
+                        if (far in prev or not room.walkable(*stand) or not room.walkable(*far)
+                                or far in room.objects
+                                or any((dd[0], dd[1]) == far for dd in room.doors)):
+                            continue
+                        brk = None
+                        if stand in room.objects:
+                            # Only for the first push: break a lone push
+                            # crate standing there.
+                            if (q != p0 or room.objects[stand] != CRATE_HEIGHT
+                                    or types.get(stand) not in PUSHABLE):
+                                continue
+                            brk = stand
+                            room.objects.pop(stand)
+                        feet = room.height(*stand)
+                        ok = (feet - CRATE_HEIGHT <= base <= feet + 64
+                              and room.height(*far) >= base  # not higher than the base
+                              and (stand == here or self.find_path(room, here, [stand]) is not None
+                                   or brk is not None))
+                        if brk is not None:
+                            room.objects[brk] = CRATE_HEIGHT
+                        if not ok:
+                            continue
+                        prev[far] = q
+                        if brk is not None:
+                            first_break[far] = brk
+                        queue.append((far, n + 1))
+        finally:
+            room.objects = saved
+        if best is None and opener is not None:
+            return (opener[1], opener[2])
+        return best
+
+    def push_plan(self, room, src, dst, stand, brk, target):
+        """The first step of a push sequence: break the crate on the push
+        tile (from a free side), or push."""
+        if brk is not None:
+            for d in QUAD_STEP.values():
+                frm = (brk[0] - d[0], brk[1] - d[1])
+                if room.walkable(*frm) and frm not in room.objects and frm != src:
+                    return dict(src=brk, dst=brk, lift_from=frm, drop_from=frm, target=target,
+                                breaks=1, break_only=True)
+        return dict(src=src, dst=dst, lift_from=stand, drop_from=stand, target=target,
+                    breaks=0, push=True)
+
+    def reachable(self, room, start):
+        """Tiles with a path from start."""
+        seen = {start}
+        queue = collections.deque([start])
+        while queue:
+            cur = queue.popleft()
+            for nxt in self.neighbours(room, cur, False):
+                if nxt[0] == "wall":
+                    continue
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return seen
 
     def breaks_to_lift(self, room, src, lift_from, objects):
         """How many crates of the stack on src must be broken (attacked)
@@ -917,6 +1244,11 @@ class Navigator:
             # Face the stack, weapon drawn, attack (Circle opens the target
             # sphere, Circle again strikes) until enough crates broke.
             if room.objects.get(p["src"], 0) <= p["left"]:
+                if p.get("break_only"):
+                    self.log(frame, "crate on %s broken" % (p["src"],))
+                    room.pushes += 1
+                    self.plan, self.path, self.goal = None, [], None
+                    return CROSS  # sheathe
                 p["phase"] = "face_lift"
                 return CROSS  # sheathe: crates are lifted bare-handed
             q = [k for k, v in QUAD_STEP.items()
@@ -952,7 +1284,14 @@ class Navigator:
             if not path:
                 return 0
             nxt = path[0]
-            return self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
+            pad = self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
+            # Too high to climb (13/9: the rolled cube to the raised floor):
+            # jump at it, as in walk_step.
+            if (nxt[0] != "cs" and ph == "to_lift" and room.walkable(*nxt)
+                    and room.height(*here) - room.height(*nxt) > CLIMB
+                    and self.camera() is not None and frame % 30 == 10):
+                pad |= SQUARE
+            return pad
         if ph in ("face_lift", "face_drop"):
             target = p["src"] if ph == "face_lift" else p["dst"]
             stand = p["lift_from"] if ph == "face_lift" else p["drop_from"]
@@ -964,6 +1303,15 @@ class Navigator:
             pad = self.face(s, q, frame)
             if pad is not None:
                 return pad
+            if p.get("push"):
+                if room.objects.get(p["src"]) != CRATE_HEIGHT or p["dst"] in room.objects:
+                    self.log(frame, "crate pushed from %s to %s" % (p["src"], p["dst"]))
+                    room.pushes += 1
+                    if p.get("recipe"):
+                        room.recipe_step += 1
+                    self.plan, self.path, self.goal = None, [], None
+                    return 0
+                return CROSS if frame % 30 == 0 else 0
             want_carry = ph == "face_lift"
             if bool(s.get("carrying")) == want_carry:
                 if want_carry:
@@ -974,6 +1322,8 @@ class Navigator:
                     # plan must not just carry the crate back (9/11 ping-pong).
                     room.failed_plans.add((p["dst"], p["src"]))
                     room.crate_moves += 1
+                    if p.get("recipe"):
+                        room.recipe_step += 1
                     self.plan, self.path, self.goal = None, [], None
                 return 0
             return CROSS if frame % 30 == 0 else 0

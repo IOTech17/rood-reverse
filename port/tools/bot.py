@@ -84,6 +84,8 @@ HEAL_COOLDOWN = 600     # frames before trying again after a failed heal
 # leads to equipment, so it cannot be used for this.)
 UI_FREE, UI_MENU, UI_SHORTCUT = 1, 5, 6
 ROLE_LEVER = 8  # a lever is an actor with HP too (9/11): not an enemy
+HIDDEN_ROLE = 0x8000  # role bit: the game does not target it yet (146C.c);
+                      # 14/0's Lizardmen until Ashley explores the room
 UI_BATTLE = (2, 10, 12)  # target sphere open, drawing the weapon, a hit landing
 # Cross on a chest-like object gives ui 9: menu 12 is a chest's item list
 # (Circle get, Square all, Cross end); menus 7 then 14 are the storage
@@ -281,7 +283,7 @@ class Bot:
                 self.last_effect, None if self.last_dist is None else int(self.last_dist)))
         alive = 0
         for slot, ehp, emax, *rest in s.get("enemies", []):
-            if rest and rest[-1] == ROLE_LEVER:
+            if rest and (rest[-1] == ROLE_LEVER or rest[-1] & HIDDEN_ROLE):
                 continue
             prev = self.last_hp.get(slot)
             if prev is not None and ehp < prev:
@@ -477,7 +479,8 @@ class Bot:
         of reach, and not a story actor (999 max HP and not hurting Ashley:
         after the Minotaur one stands on 9/17's save point)."""
         return [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None
-                and e[6] != ROLE_LEVER and self.ignored.get(e[0], -1) < frame
+                and e[6] != ROLE_LEVER and not e[6] & HIDDEN_ROLE
+                and self.ignored.get(e[0], -1) < frame
                 and not (e[2] >= STORY_HP and frame - self.last_hurt > HURT_RECENT)]
 
     def chain(self, s, frame):
