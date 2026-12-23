@@ -189,6 +189,7 @@ class Bot:
         self.rng = random.Random(1)  # fixed seed: runs stay reproducible
         self.fight_start = self.fight_enemies = 0
         self.keep = None           # --keep-distance: hold this distance, no attacks
+        self.keep_zone = None      # --keep-zone: only in this zone (fight normally elsewhere)
         self.keep_dir = {1: 0, -1: 0}  # learned direction to move away / closer
         self.keep_since = 0
         self.keep_start_dist = None
@@ -558,7 +559,8 @@ class Bot:
             return 0
         enemy_hp = sum(e[1] for e in enemies)
         self.last_dist = dist
-        if self.keep is not None:
+        if self.keep is not None and (self.keep_zone is None
+                                      or (s.get("room") or [None])[0] == self.keep_zone):
             self.attack_step = 0
             return self.hold_distance(dist, frame)
 
@@ -801,6 +803,9 @@ def main():
     p.add_argument("--keep-distance", type=int, metavar="UNITS",
                    help="in fights, keep about this distance from the nearest enemy and "
                         "never attack (to see attacks enemies use only at range)")
+    p.add_argument("--keep-zone", type=int, metavar="ZONE",
+                   help="--keep-distance only in this zone; fight normally elsewhere "
+                        "(e.g. 6: reach the dragon from New Game, then watch its breath)")
     p.add_argument("--nav-memory", metavar="FILE",
                    help="load what the navigator knows (rooms, door links) from FILE if it "
                         "exists, and save it there at the end (for runs from a save state)")
@@ -855,15 +860,23 @@ def main():
         if args.fast or args.save or args.game_args:
             sys.exit("--emu: --fast, --save and game options are for the port only")
         cmd = emu_command(args, state_path, input_path)
+        # The emulator reads its slot 1 card from its own directory.
+        card = os.path.join(EMU_DIR, "memcard1.mcd")
         if args.load:
-            # The emulator reads its slot 1 card from its own directory.
-            shutil.copyfile(args.load, os.path.join(EMU_DIR, "memcard1.mcd"))
+            shutil.copyfile(args.load, card)
+        elif os.path.exists(card):
+            # Like the port without --load: no save, so the title starts a
+            # New Game (a card left by an earlier --load run preselects
+            # Continue and the bot ends in the LOAD menu). PCSX-Redux makes a
+            # blank card when the file is missing.
+            os.remove(card)
 
     # A kill signal (e.g. from a QA script) unwinds like Ctrl+C, so the
     # finally blocks below stop the game instead of leaving it running.
     signal.signal(signal.SIGTERM, raise_interrupt)
     bot, start, last, game = BOT_CLASS(), time.time(), None, None
     bot.keep = args.keep_distance
+    bot.keep_zone = args.keep_zone
     bot.save_card = args.save
     if args.save:
         bot.save_card_before = bot.card_bytes()
