@@ -34,10 +34,18 @@ SETTLE_FRAMES = 45     # frames to wait in a new room for its map
 CLIMB = 256            # highest step Ashley climbs by walking into it (measured)
 JUMP = 384             # highest step tried with a jump (from a crate: 320 works)
 CRATE_HEIGHT = 128     # a crate raises its tile by this much
+CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
 PLATFORM_TIMEOUT = 900  # frames to wait for a cloudstone step before giving up on it
 SQUARE = 1 << 7        # jump (out of battle mode)
 CROSS = 1 << 6         # open a door / lift a crate (out of battle mode)
+ROLE_LEVER = 8         # actor role of a lever (9/11: opens the exit door for ~2 s)
+UI_EVENT = 3           # a scene plays (ui value)
+LEVER_FRAMES = 240     # frames of Cross presses at a lever before calling it pulled
+CIRCLE = 1 << 5        # draw the weapon; with it drawn, target then strike
+UP = 1 << 12           # in the target sphere: next target (Down, Left too; not Right, L1, R1)
+BREAK_PERIOD = 90      # frames per strike attempt at a crate
 DOOR_OPEN_FRAMES = 150  # frames to spend opening a door before giving up on it
+CHEST_TIMEOUT = 300     # frames trying to open a chest before giving up on it
 JUMP_TIMEOUT = 150      # frames of jump attempts at a ledge before giving up on it
 
 
@@ -74,6 +82,9 @@ class Room:
         self.unreachable = set()     # door indexes with no path (until the room changes)
         self.visited = set()
         self.controlled = False      # Ashley had free control here
+        self.traps = set()           # tiles where HP dropped with no enemy alive
+        self.levers = []             # [((x, z), y)] lever objects (actors with role 8)
+        self.levers_done = set()     # lever tiles already pulled
 
     def walkable(self, x, z):
         if not (0 <= x < self.w and 0 <= z < self.h):
@@ -103,6 +114,8 @@ class Navigator:
         self.plan = None          # crate plan being carried out (see plan_crate)
         self.items = set()        # ids of the misc items carried (keys, sigils)
         self.no_plan = None       # situation in which plan_crate found nothing
+        self.last_hp = None
+        self.chests_done = set()  # (room, chest flag) given up on
         self.path = []
         self.goal = None          # ("door", index) or ("tile", (x, z))
         self.step_start = None    # (tile, frame) the current step began
@@ -115,18 +128,23 @@ class Navigator:
                    "controlled")
 
     def dump(self):
-        """What the navigator learned, as JSON-able data (rooms and links)."""
-        return {"rooms": [[list(k), {f: getattr(r, f) for f in self.ROOM_FIELDS}]
+        """What the navigator learned, as JSON-able data (rooms, traps,
+        links, chests given up on)."""
+        return {"rooms": [[list(k), dict({f: getattr(r, f) for f in self.ROOM_FIELDS},
+                                         traps=sorted(r.traps))]
                           for k, r in self.rooms.items()],
-                "links": [[list(k[0]), k[1], list(v)] for k, v in self.links.items()]}
+                "links": [[list(k[0]), k[1], list(v)] for k, v in self.links.items()],
+                "chests_done": [[list(k), f] for k, f in self.chests_done]}
 
     def load(self, data):
         for k, fields in data.get("rooms", []):
             room = self.rooms[tuple(k)]
             for f, v in fields.items():
-                setattr(room, f, v)
+                setattr(room, f, {tuple(t) for t in v} if f == "traps" else v)
         for room_key, i, dest in data.get("links", []):
             self.links[(tuple(room_key), i)] = tuple(dest)
+        for k, f in data.get("chests_done", []):
+            self.chests_done.add((tuple(k), f))
 
     # -- state -------------------------------------------------------------
     def update(self, s):
@@ -147,10 +165,33 @@ class Navigator:
                 room.objects = objects
                 self.path, self.goal = [], None  # a crate moved: plan again
                 room.unreachable.clear()
+        if "actors" in s:
+            room.levers = [((a[6] // TILE, a[8] // TILE), a[7]) for a in s["actors"]
+                           if a[3] == ROLE_LEVER and a[6] is not None]
         if "items" in s:
             self.items = {it[0] for it in s["items"]}
         if s.get("ui") == 1 and room.w > 0:
             room.controlled = True
+        if self.goal is not None and self.goal[0] == "lever" and s.get("ui") == UI_EVENT:
+            # The pull plays a scene (the door opening), then a countdown
+            # runs: head for the door at once, never pull it again.
+            self.log(s["frame"], "lever at %s of zone %d room %d pulled" % ((self.goal[1],) + key))
+            room.levers_done.add(self.goal[1])
+            room.unreachable.clear()
+            room.failed_doors.clear()
+            self.goal, self.path, self.step_start = None, [], None
+        # A trap panel: HP drops while no enemy is alive. Avoid that tile.
+        hp = s.get("hp")
+        if (hp and self.last_hp and key == self.last_room and hp[0] < self.last_hp
+                and "pos" in s and not any(e[1] > 0 and e[6] != ROLE_LEVER for e in s.get("enemies", []))):
+            tile = self.tile_of(s["pos"])
+            if tile not in room.traps:
+                room.traps.add(tile)
+                self.path, self.goal = [], None
+                self.log(s["frame"], "trap at %s in zone %d room %d (%d HP lost)"
+                         % ((tile,) + key + (self.last_hp - hp[0],)))
+        if hp:
+            self.last_hp = hp[0]
         room.doors = s.get("doors", room.doors)
         room.cloudstones = s.get("cloudstones", room.cloudstones)
         room.lockdoors = s.get("lockdoors", room.lockdoors)
@@ -253,7 +294,7 @@ class Navigator:
                 out.append((i, k, (wx // TILE, wz // TILE), -wy))
         return out
 
-    def neighbours(self, room, cur):
+    def neighbours(self, room, cur, carrying=False):
         """Steps from a node: a tile (x, z), or ("cs", platform, dock) for
         standing on a cloudstone docked at one of its stops."""
         if cur[0] == "cs":
@@ -267,14 +308,19 @@ class Navigator:
                             yield t
             return
         x, z = cur
+        levers = {t for t, _ in room.levers}  # a lever blocks its tile
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
             nxt = (x + dx, z + dz)
+            if nxt in levers:
+                continue
             if not room.walkable(*nxt):
                 yield ("wall", nxt)
                 continue
             if dx and dz and not (room.walkable(x + dx, z) and room.walkable(x, z + dz)):
                 continue
             up = room.height(x, z) - room.height(*nxt)  # > 0: nxt is higher
+            if carrying and up > CARRY_CLIMB:
+                continue  # with a crate in his arms Ashley neither climbs nor jumps
             if up > JUMP or (up > CLIMB and (dx and dz)):
                 continue  # jumps only straight
             yield nxt
@@ -282,11 +328,19 @@ class Navigator:
             if abs(tx - x) + abs(tz - z) == 1 and abs(room.height(x, z) - ph) <= CLIMB:
                 yield ("cs", i, k)
 
-    def find_path(self, room, start, goals):
+    def find_path(self, room, start, goals, carrying=False):
         """Breadth-first search over walkable tiles (8 directions, no corner
         cutting, heights within a climb or a straight jump) and cloudstone
-        rides. Returns the node list to the nearest goal, or None."""
+        rides. Returns the node list to the nearest goal, or None. Known
+        trap tiles are crossed only when there is no other way."""
         goals = set(goals)
+        if room.traps:
+            path = self.bfs(room, start, goals, room.traps - goals, carrying)
+            if path is not None:
+                return path
+        return self.bfs(room, start, goals, set(), carrying)
+
+    def bfs(self, room, start, goals, avoid, carrying=False):
         prev = {start: None}
         queue = collections.deque([start])
         while queue:
@@ -297,16 +351,101 @@ class Navigator:
                     path.append(cur)
                     cur = prev[cur]
                 return path[::-1]
-            for nxt in self.neighbours(room, cur):
+            for nxt in self.neighbours(room, cur, carrying):
                 if nxt[0] == "wall":
                     nxt = nxt[1]
                     if nxt not in goals:
                         continue  # a door tile may be marked blocked
-                if nxt in prev or (cur, nxt) in room.blocked_steps:
+                if nxt in prev or nxt in avoid or (cur, nxt) in room.blocked_steps:
                     continue
                 prev[nxt] = cur
                 queue.append(nxt)
         return None
+
+    def chest_goal(self, key, room, here):
+        """Nearest chest not opened yet: ("chest", flag), path to the tile
+        in front of its side."""
+        best = None
+        for c in room.chests:
+            if len(c) < 8 or c[7] or (key, c[5]) in self.chests_done:
+                continue
+            dx, dz = QUAD_STEP.get(c[6], (0, 0))
+            stand = (c[0] - dx, c[1] - dz)
+            path = [] if here == stand else self.find_path(room, here, [stand])
+            if path is not None and (best is None or len(path) < len(best[1])):
+                best = (("chest", c[5], stand, c[6]), path)
+        return best
+
+    def chest_step(self, s, frame, key, room, here):
+        """On the tile in front of the chest: face it and press Cross until
+        its item list opens (bot.py takes the items; the game then sets the
+        chest's opened flag and chest_goal stops choosing it)."""
+        _, flag, stand, side = self.goal
+        cx, cz = stand[0] * TILE + TILE // 2, stand[1] * TILE + TILE // 2
+        if abs(s["pos"][0] - cx) > 20 or abs(s["pos"][2] - cz) > 20:
+            return self.move_toward(s, frame, cx, cz)
+        if self.step_start is None or self.step_start[0] != ("chest", flag):
+            self.step_start = (("chest", flag), frame)
+        elif frame - self.step_start[1] > CHEST_TIMEOUT:
+            self.log(frame, "chest %d of zone %d room %d does not open" % ((flag,) + key))
+            self.chests_done.add((key, flag))
+            self.goal, self.path, self.step_start = None, [], None
+            return 0
+        pad = self.face(s, side, frame)
+        if pad is not None:
+            return pad
+        return CROSS if frame % 30 == 0 else 0
+
+    def fight_over(self):
+        """Steps and doors found impassable in this room may have failed
+        because an enemy hit Ashley (a jump knocked back): try them again."""
+        room = self.rooms[self.last_room]
+        room.blocked_steps.clear()
+        room.unreachable.clear()
+        self.goal, self.path, self.step_start = None, [], None
+
+    def lever_stands(self, room):
+        """{stand tile: (lever tile, facing quadrant)} for levers not pulled
+        yet: tiles next to the lever at its height."""
+        out = {}
+        for tile, y in room.levers:
+            if tile in room.levers_done:
+                continue
+            for q, (dx, dz) in QUAD_STEP.items():
+                stand = (tile[0] - dx, tile[1] - dz)
+                if room.walkable(*stand) and abs(room.height(*stand) - y) <= 64:
+                    out[stand] = (tile, q)
+        return out
+
+    def lever_step(self, s, frame, key, room, here):
+        """On the tile next to the lever: face it and press Cross; then the
+        exit door opens for a moment (the next goal is that door)."""
+        _, tile, q = self.goal
+        if self.step_start is None or self.step_start[0] != ("lever", tile):
+            self.step_start = (("lever", tile), frame)
+        elif frame - self.step_start[1] > LEVER_FRAMES:
+            self.log(frame, "lever at %s of zone %d room %d pulled (or given up)" % ((tile,) + key))
+            room.levers_done.add(tile)
+            room.unreachable.clear()
+            room.failed_doors.clear()
+            self.goal, self.path, self.step_start = None, [], None
+            return 0
+        pad = self.face(s, q, frame)
+        if pad is not None:
+            return pad
+        return CROSS if frame % 30 == 0 else 0
+
+    def give_up_chest(self, s, frame, why):
+        """Never choose the chest next to Ashley again (bot.py found it is a
+        container)."""
+        key = self.last_room
+        x, z = self.tile_of(s["pos"]) if "pos" in s else (-99, -99)
+        for c in self.rooms[key].chests:
+            if abs(c[0] - x) <= 1 and abs(c[1] - z) <= 1 and (key, c[5]) not in self.chests_done:
+                self.log(frame, "chest %d of zone %d room %d: %s" % ((c[5],) + key + (why,)))
+                self.chests_done.add((key, c[5]))
+        if self.goal is not None and self.goal[0] == "chest":
+            self.goal, self.path, self.step_start = None, [], None
 
     def known(self, dest):
         """True once Ashley has walked in that room (free control there; a
@@ -333,6 +472,17 @@ class Navigator:
         way to the nearest room that has such a door. Each door's entry
         names the room it leads to, so a door to a known room is never
         taken just to find out."""
+        chest = self.chest_goal(key, room, here)
+        if chest is not None:
+            return chest
+        stands = self.lever_stands(room)
+        if stands:
+            path = [] if here in stands else self.find_path(room, here, list(stands))
+            if path is not None:
+                stand = here if not path else path[-1]
+                return ("lever",) + stands[stand], path
+            if self.try_plan(key, room, here):
+                return ("plan",), []
         unknown = [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))]
         best = None
         for i, d in unknown:
@@ -342,6 +492,10 @@ class Navigator:
         if best is not None:
             return ("door", best[0]), best[1]
         room.unreachable |= {i for i, d in unknown}
+        # A door to an unvisited room here, out of reach: a crate move may
+        # open the way (the walkthrough's crate puzzles) before going elsewhere.
+        if unknown and self.try_plan(key, room, here):
+            return ("plan",), []
         # Head for the nearest room with work left.
         target = self.route_to_unfinished(key)
         if target is not None:
@@ -396,28 +550,23 @@ class Navigator:
         if self.goal is None or not self.path:
             self.goal, self.path = self.choose_goal(key, room, here)
             self.step_start = None
+            if self.goal == ("plan",):
+                self.goal = None
+                return 0  # try_plan set self.plan
             if self.goal is None:
-                # The search is slow: try again only when the room changes
-                # (a crate moved, a door opened) or Ashley moved elsewhere.
-                sig = (key, here, tuple(sorted(room.objects.items())), json.dumps(room.doors),
-                       json.dumps(room.lockdoors), tuple(sorted(self.items)))
-                if sig == self.no_plan:
-                    return None
-                self.plan = self.plan_crate(key, room, here)
-                if self.plan is None:
-                    self.no_plan = sig
-                if self.plan is not None:
-                    self.log(frame, "crate plan: move the crate on %s to %s (stand on %s, then "
-                             "%s) to reach door %d" % (self.plan["src"], self.plan["dst"],
-                                                       self.plan["lift_from"], self.plan["drop_from"],
-                                                       self.plan["door"]))
-                    return 0
-                return None
+                return 0 if self.try_plan(key, room, here) else None
         if self.path and here == self.path[0]:
             self.path.pop(0)
             self.step_start = None
         if self.path and (self.path[0][0] == "cs" or here[0] == "cs"):
             return self.platform_step(s, frame, room, here)
+        if self.goal is not None and self.goal[0] == "lever" and not self.path:
+            return self.lever_step(s, frame, key, room, here)
+        if self.goal is not None and self.goal[0] == "chest":
+            if not any(c[5] == self.goal[1] and not c[7] for c in room.chests if len(c) >= 8):
+                self.goal, self.path, self.step_start = None, [], None  # opened
+            elif not self.path or here == self.goal[2]:
+                return self.chest_step(s, frame, key, room, here)
         if not self.path:
             # On the door tile: walk on out of the room.
             i = self.goal[1]
@@ -494,16 +643,16 @@ class Navigator:
         """Looks for one crate move (lift it from a side, carry it, put it
         down on the tile in front) after which a wanted door has a path.
         Returns the plan, or None."""
-        wanted = self.wanted_doors(key, room)
+        wanted = [("door %d" % i, (d[0], d[1])) for i, d in self.wanted_doors(key, room)]
+        wanted += [("lever at %s" % (v[0],), t) for t, v in self.lever_stands(room).items()]
         if not wanted or not room.crates:
             return None
         saved = dict(room.objects)
         best = None
         try:
-            for c in room.crates:
-                if c[9] not in LIFTABLE:
-                    continue
-                src = (c[4], c[5])
+            # One try per stack: only its top crate can be lifted.
+            stacks = {(c[4], c[5]) for c in room.crates if c[9] in LIFTABLE}
+            for src in stacks:
                 for dx, dz in QUAD_STEP.values():
                     lift_from = (src[0] - dx, src[1] - dz)
                     if not room.walkable(*lift_from) or lift_from in room.objects:
@@ -511,8 +660,11 @@ class Navigator:
                     to_lift = self.find_path(room, here, [lift_from])
                     if to_lift is None and lift_from != here:
                         continue
+                    breaks = self.breaks_to_lift(room, src, lift_from, saved)
+                    if breaks is None:
+                        continue
                     room.objects = dict(saved)
-                    room.objects[src] -= CRATE_HEIGHT
+                    room.objects[src] -= CRATE_HEIGHT * (breaks + 1)
                     if room.objects[src] <= 0:
                         del room.objects[src]
                     for z in range(room.h):
@@ -522,23 +674,25 @@ class Navigator:
                                 continue
                             for ex, ez in QUAD_STEP.values():
                                 dst = (x + ex, z + ez)
-                                if (src, dst) in room.failed_plans:
+                                if (src, dst) in room.failed_plans or dst == src:
                                     continue
                                 if (not room.walkable(*dst) or dst in room.objects
                                         or room.height(*dst) != room.height(*drop_from)
                                         or any((d[0], d[1]) == dst for d in room.doors)):
                                     continue
-                                carry = self.find_path(room, lift_from, [drop_from])
+                                carry = self.find_path(room, lift_from, [drop_from], True)
                                 if carry is None and drop_from != lift_from:
                                     continue
                                 room.objects[dst] = CRATE_HEIGHT
-                                for i, d in wanted:
-                                    after = self.find_path(room, drop_from, [(d[0], d[1])])
+                                for i, target in wanted:
+                                    after = self.find_path(room, drop_from, [target])
                                     if after is not None:
-                                        cost = (len(to_lift or []) + len(carry or []) + len(after))
+                                        cost = (len(to_lift or []) + len(carry or []) + len(after)
+                                                + 5 * breaks)
                                         if best is None or cost < best[0]:
                                             best = (cost, dict(src=src, dst=dst, lift_from=lift_from,
-                                                               drop_from=drop_from, door=i))
+                                                               drop_from=drop_from, target=i,
+                                                               breaks=breaks))
                                 del room.objects[dst]
                     room.objects = dict(saved)
         finally:
@@ -546,14 +700,55 @@ class Navigator:
         if best is None:
             return None
         plan = best[1]
-        plan.update(phase="to_lift", start=self.frame)
+        plan.update(phase="to_lift", start=self.frame,
+                    left=saved[plan["src"]] - CRATE_HEIGHT * plan["breaks"])
         return plan
+
+    def try_plan(self, key, room, here):
+        """Looks for a crate plan (sets self.plan, returns True). The search
+        is slow: it runs again only when the room changes (a crate moved, a
+        door opened) or Ashley stands elsewhere."""
+        sig = (key, here, tuple(sorted(room.objects.items())), json.dumps(room.doors),
+               json.dumps(room.lockdoors), tuple(sorted(self.items)))
+        if sig == self.no_plan:
+            return False
+        self.plan = self.plan_crate(key, room, here)
+        if self.plan is None:
+            self.no_plan = sig
+            return False
+        self.log(self.frame, "crate plan: move the crate on %s to %s (stand on %s, then %s) to "
+                 "reach the %s%s" % (self.plan["src"], self.plan["dst"], self.plan["lift_from"],
+                                      self.plan["drop_from"], self.plan["target"],
+                                      ", after breaking %d crate(s) under it" % self.plan["breaks"]
+                                      if self.plan["breaks"] else ""))
+        return True
+
+    def breaks_to_lift(self, room, src, lift_from, objects):
+        """How many crates of the stack on src must be broken (attacked)
+        before its top crate can be lifted from lift_from, or None if it
+        never can. The game (38C1C.c func_800A38E0) lifts a crate whose
+        base is at most 128 above Ashley's feet and 64 below them; a hit
+        breaks the bottom crate and the ones above drop by 128."""
+        stack = objects.get(src, 0) // CRATE_HEIGHT
+        ground = room.height(*src) + room.objects.get(src, 0)  # floor under the stack
+        feet = room.height(*lift_from)
+        for breaks in range(stack):
+            base = ground - (stack - breaks - 1) * CRATE_HEIGHT  # y grows downward
+            if feet - CRATE_HEIGHT <= base <= feet + 64:
+                return breaks
+        return None
+
+    def wants_weapon(self):
+        """True while a plan needs the weapon drawn (to break crates)."""
+        return self.plan is not None and self.plan["phase"] == "break"
 
     def face(self, s, target_quad, frame):
         """Buttons that turn Ashley toward a quadrant (taps, so he does not
         walk off), or None once he faces it."""
         if quadrant(s.get("facing", 0)) == target_quad:
             return None
+        if self.camera() is None:  # walk around first: the D-pad mapping is not known yet
+            return PROBE_ORDER[(frame // PROBE_FRAMES) % len(PROBE_ORDER)]
         return self.pad_toward(*QUAD_STEP[target_quad]) if frame % 4 == 0 else 0
 
     def crate_step(self, s, frame, key, room, here):
@@ -564,15 +759,42 @@ class Navigator:
             self.plan, self.path, self.goal = None, [], None
             return 0
         ph = p["phase"]
+        if ph == "break":
+            # Face the stack, weapon drawn, attack (Circle opens the target
+            # sphere, Circle again strikes) until enough crates broke.
+            if room.objects.get(p["src"], 0) <= p["left"]:
+                p["phase"] = "face_lift"
+                return CROSS  # sheathe: crates are lifted bare-handed
+            q = [k for k, v in QUAD_STEP.items()
+                 if v == (p["src"][0] - p["lift_from"][0], p["src"][1] - p["lift_from"][1])][0]
+            pad = self.face(s, q, frame)
+            if pad is not None:
+                return pad
+            if not s.get("drawn"):
+                return CIRCLE if frame % 30 == 0 else 0
+            # Circle opens the target sphere, Circle again strikes. The
+            # sphere may pick an unbreakable block ("Cube Indestructable",
+            # 9/11) first: each attempt presses Up a different number of
+            # times (0, 1, 2) to switch target before striking.
+            t = frame % BREAK_PERIOD
+            k = frame // BREAK_PERIOD % 3
+            if t == 0 or t == 20 + 12 * k:
+                return CIRCLE
+            if 0 < t < 20 + 12 * k and t >= 20 and (t - 20) % 12 == 0:
+                return UP
+            return 0
         if ph in ("to_lift", "to_drop"):
             want = p["lift_from"] if ph == "to_lift" else p["drop_from"]
             if here == want:
                 cx, cz = want[0] * TILE + TILE // 2, want[1] * TILE + TILE // 2
                 if abs(s["pos"][0] - cx) < 20 and abs(s["pos"][2] - cz) < 20:
-                    p["phase"] = "face_lift" if ph == "to_lift" else "face_drop"
+                    if ph == "to_lift" and p["breaks"] and room.objects.get(p["src"], 0) > p["left"]:
+                        p["phase"] = "break"
+                    else:
+                        p["phase"] = "face_lift" if ph == "to_lift" else "face_drop"
                     return 0
                 return self.move_toward(s, frame, cx, cz)
-            path = self.find_path(room, here, [want])
+            path = self.find_path(room, here, [want], ph == "to_drop")
             if not path:
                 return 0
             nxt = path[0]

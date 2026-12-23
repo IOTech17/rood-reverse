@@ -75,8 +75,9 @@ static int room_state(char* buf, int len, int cap)
         for (i = 0; i < n; ++i) {
             vs_Warp* w = &r->doorSection[i];
             int locked = ((u_char*)&vs_main_stateFlags)[w->unlockFlag] < w->unlockValue;
-            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d]", i ? "," : "", w->targetTile.x,
-                w->targetTile.z, w->targetTile.surface, w->zndId, w->mpdId, locked);
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "",
+                w->targetTile.x, w->targetTile.z, w->targetTile.surface, w->zndId, w->mpdId,
+                locked, w->unlockFlag, w->unlockValue);
             len = put(buf, len, cap, item);
         }
     }
@@ -157,6 +158,8 @@ static int room_state(char* buf, int len, int cap)
  *   in_game   1 when the battle program (field and combat) is running
  *   event     event script state (4 = a cutscene/script is running)
  *   hp, mp    Ashley's [current, max]
+ *   equip     [shield id, accessory id, [armor id per limb x6]] (0 = none;
+ *             limbs in vs_ActorStats order)
  *   pos       Ashley's world position [x, y, z]
  *   drawn     1 when Ashley's weapon is drawn (battle mode)
  *   facing    Ashley's facing angle (0-4095; 38C1C.c func_800A38E0 turns
@@ -179,8 +182,9 @@ static int room_state(char* buf, int len, int cap)
  *             of every actor (Ashley, enemies, and objects such as crates:
  *             object = the cube type, D_800F45E0[slot]->unk16C.actorId; -1
  *             for actors with a model)
- *   doors     [[tile x, tile z, surface, to zone, to room, locked], ...] of
- *             the room (locked: its unlock flag is below its unlock value,
+ *   doors     [[tile x, tile z, surface, to zone, to room, locked, flag,
+ *             value], ...] of the room (locked: story flag `flag` (a byte of
+ *             vs_main_stateFlags) is below `value`,
  *             as checked by 146C.c when Ashley steps on it)
  *             (vs_battle_roomData.doorSection; a door is taken by walking
  *             onto its tile)
@@ -256,6 +260,15 @@ int pc_bot_state(char* buf, int cap, long frame)
         len = put(buf, len, cap, item);
         snprintf(item, sizeof item, ",\"delay\":%u", ashley->stats->actionDelay);
         len = put(buf, len, cap, item);
+        {
+            vs_ActorStats* st = ashley->stats;
+            snprintf(item, sizeof item, ",\"equip\":[%d,%d,[%d,%d,%d,%d,%d,%d]]",
+                st->shield.base.id, st->accessory.accessory.id, st->limbs[0].armor.armor.id,
+                st->limbs[1].armor.armor.id, st->limbs[2].armor.armor.id,
+                st->limbs[3].armor.armor.id, st->limbs[4].armor.armor.id,
+                st->limbs[5].armor.armor.id);
+            len = put(buf, len, cap, item);
+        }
     }
     model = D_800F4538[0];
     if (in_ram(model, sizeof *model)) {

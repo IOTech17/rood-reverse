@@ -81,9 +81,10 @@ local function room_state(parts)
             local w = doors + i * L["warp.size"]
             local locked = rd(A.vs_main_stateFlags + bf(w, "warp.unlockFlag"), 1, false)
                 < bf(w, "warp.unlockValue")
-            list[#list + 1] = string.format("[%d,%d,%d,%d,%d,%d]", bf(w, "warp.x"), bf(w, "warp.z"),
-                bf(w, "warp.surface"), field(w, "warp.zndId"), field(w, "warp.mpdId"),
-                locked and 1 or 0)
+            list[#list + 1] = string.format("[%d,%d,%d,%d,%d,%d,%d,%d]", bf(w, "warp.x"),
+                bf(w, "warp.z"), bf(w, "warp.surface"), field(w, "warp.zndId"),
+                field(w, "warp.mpdId"), locked and 1 or 0, bf(w, "warp.unlockFlag"),
+                bf(w, "warp.unlockValue"))
         end
     end
     parts[#parts + 1] = ',"doors":[' .. table.concat(list, ",") .. "]"

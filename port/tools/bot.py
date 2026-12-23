@@ -40,7 +40,8 @@ import navigator
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # PC_BTN_* bits (port/include/psxsys/pc_pad.h).
-BTN = {"l2": 1 << 0, "triangle": 1 << 4, "circle": 1 << 5, "cross": 1 << 6, "start": 1 << 11, "up": 1 << 12,
+BTN = {"l2": 1 << 0, "triangle": 1 << 4, "circle": 1 << 5, "cross": 1 << 6, "square": 1 << 7,
+       "start": 1 << 11, "up": 1 << 12,
        "right": 1 << 13, "down": 1 << 14, "left": 1 << 15}
 # The 8 D-pad directions, in rotation order (used by the direction search).
 DIRECTIONS = [("up",), ("up", "right"), ("right",), ("down", "right"),
@@ -58,6 +59,7 @@ MIN_FIGHT_FRAMES = 30   # shorter "fights" are scene-transition noise
 EXPLORE_TURN = 240      # frames before picking a new exploration direction
 STUCK_FRAMES = 24       # frames without moving that count as blocked
 TILE = 128              # world units per floor tile (used to track visits)
+LOOT_WAIT = 30          # frames before taking a chest's items (the list must be up)
 CHASE_GIVE_UP = 300     # frames without getting closer to an enemy before ignoring it
 IGNORE_FRAMES = 1800    # how long such an enemy is ignored
 HEAL_BELOW = 0.5        # heal when HP drops under this share of max HP
@@ -72,9 +74,20 @@ HEAL_COOLDOWN = 600     # frames before trying again after a failed heal
 # HP to know whether the heal worked. (The COMMAND menu's ITEMS entry only
 # leads to equipment, so it cannot be used for this.)
 UI_FREE, UI_MENU, UI_SHORTCUT = 1, 5, 6
+ROLE_LEVER = 8  # a lever is an actor with HP too (9/11): not an enemy
+UI_BATTLE = (2, 10, 12)  # target sphere open, drawing the weapon, a hit landing
+# Cross on a chest-like object gives ui 9: menu 12 is a chest's item list
+# (Circle get, Square all, Cross end); menus 7 then 14 are the storage
+# container ("Check the container?", then Remove/Store), nothing to loot.
+UI_CHEST, MENU_LOOT, MENU_CONTAINER, MENU_NONE = 9, 12, (7, 14), 63
 HEAL_OPEN_FRAMES = 60   # give up if the menu has not opened by then
 HEAL_PRESS_GAP = 30     # frames between circle presses inside the menu
 HEAL_PRESSES = 4        # circle presses before judging the attempt
+HEAL_DOWN_GAP = 30      # frames between Down taps (the cursor ignores input while it moves)
+HEAL_MENU_SETTLE = 20   # frames after the item list opens before the first tap
+# HP items (Cure Root, Bulb, Tonic, Potion). 327-330 are the Mana items,
+# 331-334 Vera (Root: "Lowers RISK by 25 points"), seen in the item menu.
+CURE_ITEMS = (323, 324, 325, 326)
 HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 
 
@@ -157,6 +170,9 @@ class Bot:
         self.nav = navigator.Navigator(self.log)
         self.held = 0              # buttons sent for the previous frame
         self.chase = None          # [enemy slot, frame, best distance] while approaching
+        self.loot_start = None     # frame a chest's item list appeared
+        self.heal_downs = 0        # Down taps to the Cure item in the item menu
+        self.out_of_cures = False
         self.ignored = {}          # enemy slot -> frame until which it is ignored
 
     def log(self, frame, text):
@@ -191,7 +207,9 @@ class Bot:
             self.log(frame, "action effect %s (distance %s)" % (
                 self.last_effect, None if self.last_dist is None else int(self.last_dist)))
         alive = 0
-        for slot, ehp, emax, *_ in s.get("enemies", []):
+        for slot, ehp, emax, *rest in s.get("enemies", []):
+            if rest and rest[-1] == ROLE_LEVER:
+                continue
             prev = self.last_hp.get(slot)
             if prev is not None and ehp < prev:
                 self.stats["damage_dealt"] += prev - ehp
@@ -210,6 +228,7 @@ class Bot:
                 self.stats["fights"] += 1
                 self.log(self.fight_start, "fight started: %d enemies" % self.fight_enemies)
                 self.log(frame, "fight over after %d frames" % (frame - self.fight_start))
+                self.nav.fight_over()
         self.in_fight = fight
         self.stats["frames_in_fight"] += fight
 
@@ -229,6 +248,16 @@ class Bot:
                     or frame < self.heal_retry or not s.get("items")
                     or s.get("event") == 4 or ui != UI_FREE or s.get("delay", 1) != 0):
                 return None
+            ids = [it[0] for it in s["items"]]
+            cures = [i for i, item in enumerate(ids) if item in CURE_ITEMS]
+            if not cures:
+                if not self.out_of_cures:
+                    self.out_of_cures = True
+                    self.log(frame, "no HP item left (items %s)" % s["items"])
+                return None
+            self.out_of_cures = False
+            # The item menu lists the items in this order, cursor on the first.
+            self.heal_downs = cures[0]
             self.heal_start, self.heal_hp = frame, hp[0]
             self.heal_presses, self.heal_menu_frame = 0, None
             self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
@@ -249,7 +278,13 @@ class Bot:
                 return buttons("l2", "up") if t % 10 < 3 else buttons("l2")
             else:
                 return buttons("l2")
-        since = frame - self.heal_menu_frame
+        since = frame - self.heal_menu_frame - HEAL_MENU_SETTLE - self.heal_downs * HEAL_DOWN_GAP
+        if since < 0 and frame - self.heal_menu_frame < HEAL_MENU_SETTLE:
+            return 0  # the list ignores input while it opens
+        if since < 0:
+            # Down to the Cure item first (one tap every HEAL_DOWN_GAP frames).
+            # Held 3 frames: the game does not read the pad every frame.
+            return buttons("down") if (-since) % HEAL_DOWN_GAP < 3 else 0
         if self.heal_presses >= HEAL_PRESSES and since >= (HEAL_PRESSES + 2) * HEAL_PRESS_GAP:
             return self.heal_failed(frame, "HP did not rise")
         if since > 0 and since % HEAL_PRESS_GAP == 0 and self.heal_presses < HEAL_PRESSES:
@@ -346,10 +381,31 @@ class Bot:
             late = frame - NEW_GAME_FRAME
             return buttons("start") if late >= 0 and late % START_RETRY < 4 else 0
         enemies = [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None
-                   and self.ignored.get(e[0], -1) < frame]
+                   and e[6] != ROLE_LEVER and self.ignored.get(e[0], -1) < frame]
         ui = s.get("ui")
         attacking = self.attack_step > 0  # the targeting sphere changes ui
-        if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking):
+        if ui == UI_CHEST and s.get("menu") == MENU_LOOT:
+            # A chest's item list: take everything, then close it.
+            if self.loot_start is None:
+                self.loot_start = frame
+                self.log(frame, "chest opened in zone %d room %d" % tuple(s["room"]))
+            t = frame - self.loot_start
+            if t == LOOT_WAIT:
+                return buttons("square")
+            return buttons("cross") if t > LOOT_WAIT + 40 and t % 40 == 0 else 0
+        if ui == UI_CHEST and s.get("menu") in MENU_CONTAINER:
+            if self.loot_start is None:
+                self.loot_start = frame
+                self.nav.give_up_chest(s, frame, "a storage container, not a chest")
+            return buttons("cross") if (frame - self.loot_start) % 30 == 15 else 0
+        if ui == UI_CHEST and s.get("menu") == MENU_NONE:
+            return 0  # the lid is opening
+        if self.loot_start is not None and ui != UI_CHEST:
+            self.loot_start = None
+            self.log(frame, "chest closed; items now %s" % s.get("items"))
+        breaking = self.nav.wants_weapon() and ui in UI_BATTLE  # striking a crate
+        if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking
+                                                      and not breaking):
             # Cutscene, dialogue or a menu: advance it.
             self.attack_step = 0
             return buttons("circle") if frame % 90 < 4 else 0
@@ -358,7 +414,7 @@ class Bot:
             # swing the weapon, not advance anything.) Put the weapon away
             # first: in battle mode Ashley cannot climb.
             self.attack_step = 0
-            if s.get("drawn"):
+            if s.get("drawn") and not self.nav.wants_weapon():
                 return buttons("cross") if frame % 20 < 3 else 0
             return self.explore(s, frame)
         if not s.get("drawn"):
@@ -680,9 +736,14 @@ def main():
                 if inp is None:
                     bot.log(-1, "the game exited before connecting (see game.log)")
                 else:
+                    prev = prev2 = 0
                     for line in state:
                         last = json.loads(line)
-                        bot.held = bot.decide(last)
+                        # Hold every new press at least 2 frames: the game
+                        # reads the pad every other frame (30 Hz logic), so a
+                        # 1-frame tap is lost half the time.
+                        bot.held = bot.decide(last) | (prev & ~prev2)
+                        prev2, prev = prev, bot.held
                         inp.write("%d\n" % bot.held)
                         if record is not None:
                             # The state plus the buttons the bot answered.
