@@ -91,6 +91,10 @@ int pc_emu_layout(char* buf, int cap)
         OFFSET(__typeof__(vs_main_inventory), misc), (unsigned)sizeof vs_main_inventory.misc);
     len += snprintf(buf + len, cap - len, ",\"flags.size\":%u", (unsigned)sizeof vs_main_stateFlags);
     FIELD("indices.misc", vs_InventoryIndices, misc[0]);
+    FIELD("menuItem.state", vs_MenuItem, state);
+    FIELD("menuItem.highlighted", vs_MenuItem, highlighted);
+    FIELD("menuItem.y", vs_MenuItem, y);
+    SIZE("menuItem.size", vs_MenuItem);
     FIELD("misc.id", vs_InventoryMisc, id);
     FIELD("misc.count", vs_InventoryMisc, count);
     len += snprintf(buf + len, cap - len, ",\"misc.size\":%u", (unsigned)sizeof(vs_InventoryMisc));
@@ -105,12 +109,13 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("settings.chain", vs_Settings, mappedChainAbilities[0]);
     FIELD("settings.defense", vs_Settings, mappedDefenseAbilities[0]);
     {
-        unsigned off[7];
+        unsigned off[10];
         pc_chain_layout(off);
         len += snprintf(buf + len, cap - len,
             ",\"chain.hits\":%u,\"chain.timer\":%u,\"chain.window\":%u,\"chain.attempted\":%u,"
-            "\"chain.successful\":%u,\"chain.previous\":%u,\"chain.size\":%u",
-            off[0], off[1], off[2], off[3], off[4], off[5], off[6]);
+            "\"chain.successful\":%u,\"chain.previous\":%u,\"chain.size\":%u,"
+            "\"chain.actions\":%u,\"chain.actionSize\":%u,\"chain.source\":%u",
+            off[0], off[1], off[2], off[3], off[4], off[5], off[6], off[7], off[8], off[9]);
     }
 
     /* Room data (bot_state.c room_state) */

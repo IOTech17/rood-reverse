@@ -187,9 +187,11 @@ static int room_state(char* buf, int len, int cap)
  *             break arts 0xB8+); chain_map / defense_map: the ability ids on
  *             Circle, Triangle, Square (vs_main_settings)
  *   chain     [hits so far, ability timer, target window, input attempted,
- *             input successful, previous button] of the current attack
- *             (146C.c func_80078AB4: a mapped button counts when the timer
- *             is past the window by at most a margin of 2-10)
+ *             input successful, previous button, acting actor] of the
+ *             current attack; acting actor 0 = Ashley's chain window, else
+ *             the enemy whose hit Ashley may defend against (146C.c
+ *             func_80078AB4: a mapped button counts when the timer is past
+ *             the window by at most a margin of 2-14)
  *   keys      buttons held on the keyboard/gamepad (PC_BTN_* bits), so a
  *             recorder can log a person's play
  *   event     event script state (4 = a cutscene/script is running)
@@ -348,10 +350,10 @@ int pc_bot_state(char* buf, int cap, long frame)
             len = put(buf, len, cap, item);
         }
         {
-            int c[6];
+            int c[7];
             if (pc_chain_state(in_ram, c)) {
-                snprintf(item, sizeof item, ",\"chain\":[%d,%d,%d,%d,%d,%d]", c[0], c[1], c[2],
-                    c[3], c[4], c[5]);
+                snprintf(item, sizeof item, ",\"chain\":[%d,%d,%d,%d,%d,%d,%d]", c[0], c[1],
+                    c[2], c[3], c[4], c[5], c[6]);
                 len = put(buf, len, cap, item);
             }
         }

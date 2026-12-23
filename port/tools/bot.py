@@ -129,7 +129,11 @@ CHAIN_BUTTONS = ("circle", "triangle", "square")
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
+DEFENSE_IDS = tuple(range(0x28, 0x36))
+DEFENSE_PREFER = (46, 43, 40)  # Impact Guard, Reflect Damage, Ward: first mapped one is used
 MAP_TRIES = 2
+MAP_STEP_TIMEOUT = 300  # frames for one mapping step before backing out
+MENU_SETTLE = 25        # frames between a menu move and the next press
 MENU_TAP = 20           # frames between taps while moving a menu cursor
 EQUIP_STEP = 40         # frames between presses in the equip menus
 EQUIP_TRIES = 2
@@ -169,7 +173,8 @@ class Bot:
                       "deaths": 0, "fights": 0, "frames_in_fight": 0,
                       "heals": 0, "heals_failed": 0, "hp_healed": 0,
                       "missed_attacks": 0, "rooms": 0, "tiles_explored": 0,
-                      "chain_inputs": 0, "chain_links": 0}
+                      "chain_inputs": 0, "chain_links": 0, "defense_inputs": 0, "defenses": 0}
+        self.defended = False      # the current window's defense already counted
         self.chain_hits = 0        # links of the current chain (state "chain"[0])
         self.events = []
         self.in_fight = False
@@ -193,8 +198,8 @@ class Bot:
         self.save_room = None      # --save-room: (zone, room) to save in
         self.save_after = 0        # --save-after: no saving before this frame
         self.save_tiles = {}       # (zone, room) -> tile of its save point, once stood on
-        self.map_job = None        # (start frame, presses) while mapping chain abilities
-        self.map_tries = 0
+        self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
+        self.map_tries = [0, 0]    # chain, defense
         self.equip_wanted = False  # a chest was looted: try the equipment
         self.equip_job = None      # [slot index, try, start frame, sequence]
         self.equip_given_up = set()
@@ -453,62 +458,103 @@ class Bot:
         twice in a row: alternate the mapped ones. While the window is open,
         no other presses (an attack press would count as a failed input)."""
         c = s.get("chain")
-        if c and c[0] > self.chain_hits:
+        if c and c[4] == 2 and not self.defended:
+            self.stats["defenses"] += 1
+        self.defended = bool(c and c[4] == 2)
+        if c and c[0] > self.chain_hits and not (len(c) > 6 and c[6]):
             self.stats["chain_links"] += c[0] - self.chain_hits
         self.chain_hits = c[0] if c else 0
         if not c or not c[2] or c[3]:
             return None
-        mapped = [i for i in range(3) if (s.get("chain_map") or [0, 0, 0])[i]]
+        defend = len(c) > 6 and c[6] != 0
+        if defend:
+            # A defense window (an enemy hit on Ashley): one press of the
+            # button of the preferred mapped defense ability.
+            dmap = s.get("defense_map") or [0, 0, 0]
+            mapped = [dmap.index(a) for a in DEFENSE_PREFER if a in dmap[:3]][:1]
+        else:
+            mapped = [i for i in range(3) if (s.get("chain_map") or [0, 0, 0])[i]]
         if not mapped:
             return None
         if c[2] + CHAIN_EARLIEST <= c[1] <= c[2] + CHAIN_LATEST:
             if c[1] == c[2] + CHAIN_EARLIEST:
-                self.stats["chain_inputs"] += 1
+                self.stats["defense_inputs" if defend else "chain_inputs"] += 1
             button = CHAIN_BUTTONS[mapped[c[0] % len(mapped)]]
             return buttons(button)
         if c[1] <= c[2] + CHAIN_QUIET:
             return 0
         return None
 
-    def map_chains(self, s, frame):
-        """Once chain abilities are learned and none is on a button: map
-        them through Battle Abilities > Chain Abilities (Circle, Triangle,
-        Square on the first three), closed loop on chain_map."""
+    def map_abilities(self, s, frame):
+        """Once chain or defense abilities are learned and none of that kind
+        is on a button: map them through Battle Abilities > Chain / Defense
+        Abilities, the n-th ability of the list on Circle, Triangle, Square.
+        Every menu level remembers its cursor, so each step first moves the
+        cursor (menu_cursor) and only then presses."""
         learned = set(s.get("learned") or [])
-        chain_ids = [a for a in CHAIN_IDS if a in learned]
-        cmap = s.get("chain_map")
         if self.map_job is None:
-            if (not chain_ids or cmap is None or any(cmap[:3]) or self.map_tries >= MAP_TRIES
-                    or s.get("ui") != UI_FREE or "pos" not in s or s.get("drawn")
-                    or s.get("carrying") or self.nav.wants_weapon()):
+            if (s.get("ui") != UI_FREE or "pos" not in s or s.get("drawn")
+                    or s.get("carrying") or self.nav.wants_weapon() or self.hostile(s, frame)):
                 return None
-            if self.hostile(s, frame):
+            for kind, (ids, key) in enumerate(((CHAIN_IDS, "chain_map"), (DEFENSE_IDS, "defense_map"))):
+                have = sorted(a for a in ids if a in learned)
+                current = s.get(key)
+                if have and current is not None and not any(current[:3]) \
+                        and self.map_tries[kind] < MAP_TRIES:
+                    break
+            else:
                 return None
-            presses = ["circle", "down", "triangle", "down", "square"][:2 * len(chain_ids) - 1]
-            # From Battle Abilities in the COMMAND menu (command_row),
-            # Circle twice enters Chain Abilities; the button pressed on an
-            # ability maps it.
-            self.map_job = [None, ["circle", "wait", "circle", "wait"] + presses
-                            + ["wait", "cross", "cross", "cross", "cross"]]
-            self.map_tries += 1
-            self.log(frame, "mapping chain abilities %s" % chain_ids)
-        start, seq = self.map_job
-        if start is None:
-            there = self.command_row(s, frame, "abilities")
-            if there is not True:
-                return there
-            self.map_job[0] = start = frame
-        k, r = divmod(frame - start, EQUIP_STEP)
-        if k < len(seq):
-            return buttons(seq[k]) if r < 3 and seq[k] != "wait" else 0
+            # COMMAND: Battle Abilities, then Chain (row 10) or Defense (row
+            # 11), then on list row n (rows 20-) the button that maps it.
+            steps = [("cursor", 2, 9, 0), ("press", "circle"), ("cursor", 10, 11, kind),
+                     ("press", "circle")]
+            for n, _ in enumerate(have[:3]):
+                steps += [("cursor", 20, 29, n), ("press", CHAIN_BUTTONS[n])]
+            self.map_job = [kind, key, steps, 0, frame]
+            self.map_tries[kind] += 1
+            self.log(frame, "mapping %s abilities %s" % (("chain", "defense")[kind], have[:3]))
+        kind, key, steps, k, since = self.map_job
+        if frame - since > MAP_STEP_TIMEOUT:
+            k = len(steps)  # stuck: back out and check
+        if k < len(steps):
+            step = steps[k]
+            if step[0] == "cursor":
+                if step[1] == 2:
+                    there = self.command_row(s, frame, "abilities")
+                else:
+                    there = self.menu_cursor(s, frame, step[1], step[2], step[3])
+                if there is not True:
+                    return there
+                self.map_job[3:] = [k + 1, frame]
+                return 0
+            if frame - since < MENU_SETTLE:
+                return 0
+            self.map_job[3:] = [k + 1, frame]
+            return buttons(step[1])
+        self.map_job[3] = len(steps)
         if s.get("ui") != UI_FREE:
-            return buttons("cross") if r == 0 else 0
+            return buttons("cross") if frame % MENU_TAP < 3 else 0
         self.map_job = None
-        if cmap and any(cmap[:3]):
-            self.log(frame, "chain abilities mapped: %s" % cmap)
+        mapped = s.get(key)
+        what = ("chain", "defense")[kind]
+        if mapped and any(mapped[:3]):
+            self.log(frame, "%s abilities mapped: %s" % (what, mapped))
         else:
-            self.log(frame, "chain abilities not mapped (try %d)" % self.map_tries)
+            self.log(frame, "%s abilities not mapped (try %d)" % (what, self.map_tries[kind]))
         return 0
+
+    def menu_cursor(self, s, frame, lo, hi, want):
+        """Moves the cursor of the menu level whose rows are menu items
+        lo..hi (bot_state.c rows) to its want-th row. True once there, else
+        the buttons to hold (0 while the level is not on screen yet)."""
+        rows = [r for r in s.get("rows") or [] if lo <= r[0] <= hi]
+        ids = sorted(r[0] for r in rows)
+        cursor = [ids.index(r[0]) for r in rows if r[2]]
+        if not cursor or want >= len(ids):
+            return 0
+        if cursor[0] == want:
+            return True
+        return buttons("down" if want > cursor[0] else "up") if frame % MENU_TAP < 3 else 0
 
     def card_bytes(self):
         try:
@@ -635,7 +681,7 @@ class Bot:
             equipping = self.equip(s, frame)
             if equipping is not None:
                 return equipping
-            mapping = self.map_chains(s, frame)
+            mapping = self.map_abilities(s, frame)
             if mapping is not None:
                 return mapping
         if self.load_card is not None:
@@ -882,7 +928,7 @@ EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_state
                "BATTLE/BATTLE.PRG.elf": ["eventState", "D_800F196C", "D_800F55F8", "D_800F55F0",
                                          "vs_battle_actors", "D_800F4538", "vs_battle_spawnPoint",
                                          "vs_battle_menuState", "D_800F5230", "vs_battle_roomData",
-                                         "D_800F45E0", "D_800F19CC"]}
+                                         "D_800F45E0", "D_800F19CC", "vs_battle_menuItems"]}
 EMU_DIR = os.path.join(ROOT, "build-pc", "qa", "emu")
 
 
@@ -1142,6 +1188,7 @@ def main():
                  s["missed_attacks"], bot.reach),
              "- rooms entered: %d, floor tiles explored: %d" % (s["rooms"], s["tiles_explored"]),
              "- chain inputs: %d, chain links: %d" % (s["chain_inputs"], s["chain_links"]),
+             "- defense inputs: %d, successful defenses: %d" % (s["defense_inputs"], s["defenses"]),
              "", "## Events", ""] + ["- " + e for e in
                                      sorted(bot.events, key=lambda e: int(e.split(":")[0]))]
     if result["backtrace"]:

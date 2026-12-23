@@ -331,6 +331,9 @@ int pc_chain_state(int (*valid)(const void*, unsigned long), int* out)
     out[3] = p->battleAbilityInputAttempted;
     out[4] = p->battleAbilityInputSuccessful;
     out[5] = p->previousChainInput;
+    /* Who acts: 0 = Ashley (chain window), else the attacking actor (defense
+     * window), as checkBattleAbilityInput tests it. */
+    out[6] = p->unk854[p->unk0 & 3].unk4.unk0.hit.targetActor;
     return 1;
 }
 
@@ -344,6 +347,9 @@ void pc_chain_layout(unsigned* off)
     off[4] = __builtin_offsetof(D_800F19CC_t, battleAbilityInputSuccessful);
     off[5] = __builtin_offsetof(D_800F19CC_t, previousChainInput);
     off[6] = sizeof(D_800F19CC_t);
+    off[7] = __builtin_offsetof(D_800F19CC_t, unk854);
+    off[8] = sizeof(D_800F19CC_t2);
+    off[9] = __builtin_offsetof(D_800F19CC_t2, unk4.unk0.hit.targetActor);
 }
 #endif
 SphericalCamera vs_battle_cameraCurrentSpherical;

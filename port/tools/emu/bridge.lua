@@ -227,10 +227,13 @@ local function state(frame)
                 rd(s + d + 1, 1, true), rd(s + d + 2, 1, true), rd(s + d + 3, 1, true))
             local p = rd(A.D_800F19CC, 4, false)
             if p ~= 0 and in_ram(p, L["chain.size"]) then
-                parts[#parts + 1] = string.format(',"chain":[%d,%d,%d,%d,%d,%d]',
-                    rd(p + L["chain.hits"], 4, false), rd(p + L["chain.timer"], 2, false),
+                local hits = rd(p + L["chain.hits"], 4, false)
+                local action = p + L["chain.actions"] + (hits % 4) * L["chain.actionSize"]
+                parts[#parts + 1] = string.format(',"chain":[%d,%d,%d,%d,%d,%d,%d]',
+                    hits, rd(p + L["chain.timer"], 2, false),
                     rd(p + L["chain.window"], 2, false), rd(p + L["chain.attempted"], 1, true),
-                    rd(p + L["chain.successful"], 1, true), rd(p + L["chain.previous"], 1, true))
+                    rd(p + L["chain.successful"], 1, true), rd(p + L["chain.previous"], 1, true),
+                    rd(action + L["chain.source"], 1, false))
             end
         end
     end
@@ -277,6 +280,19 @@ local function state(frame)
         end
     end
     parts[#parts + 1] = ',"items":[' .. table.concat(items, ",") .. "]"
+    -- As bot_state.c rows: the menu rows on screen.
+    local items = rd(A.vs_battle_menuItems, 4, false)
+    if in_ram(items, 40 * L["menuItem.size"]) then
+        local rows = {}
+        for i = 0, 39 do
+            local m = items + i * L["menuItem.size"]
+            if field(m, "menuItem.state") ~= 0 then
+                rows[#rows + 1] = string.format("[%d,%d,%d]", i, field(m, "menuItem.y"),
+                    field(m, "menuItem.highlighted"))
+            end
+        end
+        parts[#parts + 1] = ',"rows":[' .. table.concat(rows, ",") .. "]"
+    end
     -- As bot_state.c misc_list, while the items shortcut list is open (menu
     -- 4: MAINMENU, whose statics these are, is loaded).
     local text, row = rd(A.itemsText, 4, false), rd(A.selectedRow, 4, true)
