@@ -96,6 +96,10 @@ HEAL_MENU_SETTLE = 20   # frames after the item list opens before the first tap
 # HP items (Cure Root, Bulb, Tonic, Potion). 327-330 are the Mana items,
 # 331-334 Vera (Root: "Lowers RISK by 25 points"), seen in the item menu.
 CURE_ITEMS = (323, 324, 325, 326)
+# High RISK raises the damage Ashley takes (a fire breath at RISK 98 took
+# 214 HP in one go): out of fights, lower it with a Vera item.
+RISK_ITEMS = (331, 332, 333, 334)
+RISK_ABOVE = 60
 HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 
 
@@ -171,7 +175,7 @@ class Bot:
         self.last_ashley_hp = None
         self.stats = {"kills": 0, "damage_dealt": 0, "damage_taken": 0, "attacks": 0,
                       "deaths": 0, "fights": 0, "frames_in_fight": 0,
-                      "heals": 0, "heals_failed": 0, "hp_healed": 0,
+                      "heals": 0, "heals_failed": 0, "hp_healed": 0, "risk_lowered": 0,
                       "missed_attacks": 0, "rooms": 0, "tiles_explored": 0,
                       "chain_inputs": 0, "chain_links": 0, "defense_inputs": 0, "defenses": 0}
         self.defended = False      # the current window's defense already counted
@@ -179,6 +183,8 @@ class Bot:
         self.events = []
         self.in_fight = False
         self.heal_start = None     # frame a heal attempt started
+        self.heal_items = CURE_ITEMS
+        self.heal_risk = None      # RISK when a Vera item use started (None: HP heal)
         self.heal_on_cure = False  # the item list's cursor reached a cure item
         self.heal_hp = 0           # HP when it started
         self.heal_retry = 0        # no new attempt before this frame
@@ -308,12 +314,20 @@ class Bot:
                 return 0
             return buttons("cross") if self.backing_out % 10 < 3 else 0
         if self.heal_start is None:
-            if (not hp or hp[1] <= 0 or hp[0] <= 0 or hp[0] >= hp[1] * HEAL_BELOW
+            if (not hp or hp[1] <= 0 or hp[0] <= 0
                     or frame < self.heal_retry or not s.get("items")
                     or s.get("event") == 4 or ui != UI_FREE or s.get("delay", 1) != 0):
                 return None
             ids = [it[0] for it in s["items"]]
-            cures = [i for i, item in enumerate(ids) if item in CURE_ITEMS]
+            risk = s.get("risk", 0)
+            if hp[0] < hp[1] * HEAL_BELOW:
+                self.heal_items, self.heal_risk = CURE_ITEMS, None
+            elif (risk > RISK_ABOVE and not self.hostile(s, frame)
+                    and any(i in RISK_ITEMS for i in ids)):
+                self.heal_items, self.heal_risk = RISK_ITEMS, risk
+            else:
+                return None
+            cures = [i for i, item in enumerate(ids) if item in self.heal_items]
             if not cures:
                 if not self.out_of_cures:
                     self.out_of_cures = True
@@ -324,9 +338,19 @@ class Bot:
             self.heal_downs = cures[0]
             self.heal_start, self.heal_hp = frame, hp[0]
             self.heal_presses, self.heal_menu_frame, self.heal_on_cure = 0, None, False
-            self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
+            if self.heal_risk is None:
+                self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
+            else:
+                self.log(frame, "lowering RISK %d" % risk)
         t = frame - self.heal_start
-        if hp and hp[0] > self.heal_hp:
+        # Vera Root takes 25: more than RISK falls by itself meanwhile.
+        if self.heal_risk is not None and s.get("risk", 0) < self.heal_risk - 10:
+            self.stats["risk_lowered"] += 1
+            self.log(frame, "RISK lowered to %d" % s["risk"])
+            self.heal_start = None
+            self.backing_out = HEAL_BACK_OUT * 10
+            return 0
+        if self.heal_risk is None and hp and hp[0] > self.heal_hp:
             self.stats["heals"] += 1
             self.stats["hp_healed"] += hp[0] - self.heal_hp
             self.log(frame, "healed to %d/%d HP" % (hp[0], hp[1]))
@@ -348,7 +372,7 @@ class Bot:
             # (bot_state.c misc_list): move to the first cure item (the list
             # wraps), then confirm from there.
             row, ids = ml
-            target = next((k for k, i in enumerate(ids) if i in CURE_ITEMS), None)
+            target = next((k for k, i in enumerate(ids) if i in self.heal_items), None)
             if target is None:
                 return self.heal_failed(frame, "no cure item in the list")
             if row != target:
@@ -921,7 +945,8 @@ def open_fifo(path, mode, game):
 # Globals the emulator bridge reads (bot_state.c's), and the ELF holding each.
 EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_stateFlags", "VSync",
                                    "vs_main_actions", "vs_main_settings",
-                                   "vs_main_inventoryIndices"],
+                                   "vs_main_inventoryIndices", "vs_main_artsStatus",
+                                   "vs_main_artsPointsRequirements"],
                # File statics of 58EC.c (the item lists' cursor), LOCAL
                # symbols; other statics share the name selectedRow (ABS).
                "MENU/MAINMENU.PRG.elf": ["itemsText", "selectedRow", "subMenuPage"],
@@ -968,7 +993,8 @@ def emu_command(args, state_path, input_path):
 
     shots = os.path.abspath(os.path.join(args.out, "frames")) if args.shots > 0 else None
     cfg = {"state": state_path, "input": input_path, "max_frames": args.frames,
-           "shots_dir": shots, "shots_every": max(args.shots, 1), "layout": layout, "addr": addr}
+           "shots_dir": shots, "shots_every": max(args.shots, 1),
+           "shots_from": args.shots_from, "layout": layout, "addr": addr}
     with open(os.path.join(EMU_DIR, "bridge_config.lua"), "w") as f:
         f.write("BRIDGE = %s\n" % lua(cfg))
     shutil.copy(os.path.join(ROOT, "port", "tools", "emu", "bridge.lua"), EMU_DIR)
@@ -1049,6 +1075,8 @@ def main():
         "~/.local/opt/mipsel/bin/mipsel-linux-gnu-readelf"), help=argparse.SUPPRESS)
     p.add_argument("--shots", type=int, default=0, metavar="N",
                    help="save a screenshot every N frames in OUT/frames (PPM)")
+    p.add_argument("--shots-from", type=int, default=0, metavar="F",
+                   help="with --shots: only from frame F on")
     args = p.parse_args()
     if not os.access(args.exe, os.X_OK):
         sys.exit("game executable not found: %s (build it first)" % args.exe)
@@ -1072,6 +1100,8 @@ def main():
             cmd.insert(2, "--deterministic")  # needs --headless
     if args.shots > 0:
         cmd += ["--dump-frames", frames_dir, "--dump-every", str(args.shots)]
+        if args.shots_from:
+            cmd += ["--dump-from", str(args.shots_from)]
     if args.fast:
         if args.window or args.realtime:
             sys.exit("--fast needs the deterministic headless mode (no --window/--realtime)")
@@ -1182,8 +1212,8 @@ def main():
              "- fights: %d, kills: %d, deaths: %d" % (s["fights"], s["kills"], s["deaths"]),
              "- attacks: %d, damage dealt: %d, damage taken: %d" % (
                  s["attacks"], s["damage_dealt"], s["damage_taken"]),
-             "- heals: %d (+%d HP), failed heal attempts: %d" % (
-                 s["heals"], s["hp_healed"], s["heals_failed"]),
+             "- heals: %d (+%d HP), failed heal attempts: %d, RISK lowered: %d" % (
+                 s["heals"], s["hp_healed"], s["heals_failed"], s["risk_lowered"]),
              "- attacks that hit nobody: %d, final reach: %d units" % (
                  s["missed_attacks"], bot.reach),
              "- rooms entered: %d, floor tiles explored: %d" % (s["rooms"], s["tiles_explored"]),

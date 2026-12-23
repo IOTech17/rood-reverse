@@ -11,7 +11,7 @@
 -- run with -debugger -interpreter.
 --
 -- BRIDGE = { state = path, input = path, max_frames = n, shots_dir = dir or
---            nil, shots_every = n, layout = {...}, addr = {...} }
+--            nil, shots_every = n, shots_from = n, layout = {...}, addr = {...} }
 
 local ffi = require("ffi")
 local B = BRIDGE
@@ -198,10 +198,10 @@ local function state(frame)
     if in_ram(ashley, L["actor.size"]) then
         local stats = field(ashley, "actor.stats")
         if in_ram(stats, L["stats.size"]) then
-            parts[#parts + 1] = string.format(',"hp":[%d,%d],"mp":[%d,%d],"delay":%d',
+            parts[#parts + 1] = string.format(',"hp":[%d,%d],"mp":[%d,%d],"delay":%d,"risk":%d',
                 field(stats, "stats.currentHP"), field(stats, "stats.maxHP"),
                 field(stats, "stats.currentMP"), field(stats, "stats.maxMP"),
-                field(stats, "stats.actionDelay"))
+                field(stats, "stats.actionDelay"), field(stats, "stats.risk"))
             -- As bot_state.c: [shield, accessory, [armour of the 6 limbs]].
             local limbs = {}
             for i = 0, 5 do
@@ -225,6 +225,16 @@ local function state(frame)
                 table.concat(learned, ","), rd(s + c, 1, true), rd(s + c + 1, 1, true),
                 rd(s + c + 2, 1, true), rd(s + c + 3, 1, true), rd(s + d, 1, true),
                 rd(s + d + 1, 1, true), rd(s + d + 2, 1, true), rd(s + d + 3, 1, true))
+            -- As bot_state.c "arts": [category, arts learned, kills with the
+            -- category, kills for the next art (0: all), total kills].
+            local wc = field(ashley, "actor.weaponCategory")
+            local cat = wc % 10
+            local a = A.vs_main_artsStatus
+            local got = rd(a + L["arts.learned"][1] + cat, 1, false)
+            parts[#parts + 1] = string.format(',"arts":[%d,%d,%d,%d,%d]', wc, got,
+                rd(a + L["arts.kills"][1] + cat * 2, 2, false),
+                got < 4 and rd(A.vs_main_artsPointsRequirements + (cat * 4 + got) * 2, 2, false) or 0,
+                rd(a + L["arts.total"][1], 2, false))
             local p = rd(A.D_800F19CC, 4, false)
             if p ~= 0 and in_ram(p, L["chain.size"]) then
                 local hits = rd(p + L["chain.hits"], 4, false)
@@ -371,7 +381,7 @@ local function on_vsync()
         return true -- counter reads, not a frame
     end
     exchange()
-    if B.shots_dir and frame % B.shots_every == 0 then
+    if B.shots_dir and frame >= (B.shots_from or 0) and frame % B.shots_every == 0 then
         write_shot(frame)
     end
     frame = frame + 1

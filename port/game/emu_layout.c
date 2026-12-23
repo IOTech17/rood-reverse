@@ -68,10 +68,15 @@ int pc_emu_layout(char* buf, int cap)
     len += snprintf(buf + len, cap - len, "{");
     FIELD("actor.stats", Actor, stats);
     FIELD("actor.role", Actor, role);
+    FIELD("actor.weaponCategory", Actor, equippedWeaponCategory);
+    FIELD("arts.learned", vs_ArtsStatus, artsLearned[0]);
+    FIELD("arts.kills", vs_ArtsStatus, kills.weaponCategories[0]);
+    FIELD("arts.total", vs_ArtsStatus, kills.total);
     FIELD("stats.currentHP", vs_ActorStats, currentHP);
     FIELD("stats.maxHP", vs_ActorStats, maxHP);
     FIELD("stats.currentMP", vs_ActorStats, currentMP);
     FIELD("stats.maxMP", vs_ActorStats, maxMP);
+    FIELD("stats.risk", vs_ActorStats, risk);
     FIELD("stats.actionDelay", vs_ActorStats, actionDelay);
     FIELD("stats.shieldId", vs_ActorStats, shield.base.id);
     FIELD("stats.accessoryId", vs_ActorStats, accessory.accessory.id);
