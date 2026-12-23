@@ -214,6 +214,8 @@ static int room_state(char* buf, int len, int cap)
  *   items     [[id, count], ...] misc (consumable) items carried
  *   misc_list [cursor row, [id, ...]] while an item list is open: the misc
  *             items in list order (only meaningful for the MISC list)
+ *   rows      [[id, y, selected], ...] menu rows on screen (the COMMAND
+ *             menu is rows 2-9; selected marks its cursor)
  *   effect    id of the last action effect requested (D_800F5230.effectId:
  *             attacks, techniques and spells of anyone in the fight)
  *   actors    [[slot, id, subType, role, tile x, tile z, x, y, z, object], ...]
@@ -438,6 +440,22 @@ int pc_bot_state(char* buf, int cap, long frame)
             }
             len = put(buf, len, cap, "]]");
         }
+    }
+    if (vs_battle_menuItems != NULL) {
+        /* Menu rows on screen: [[id, y, selected], ...] (vs_battle_menuItems;
+         * the COMMAND menu remembers its cursor: find it here). */
+        len = put(buf, len, cap, ",\"rows\":[");
+        first = 1;
+        for (i = 0; i < 40; ++i) {
+            vs_MenuItem* m = &vs_battle_menuItems[i];
+            if (m->state == 0) {
+                continue;
+            }
+            snprintf(item, sizeof item, "%s[%d,%d,%d]", first ? "" : ",", i, m->y, m->selected);
+            len = put(buf, len, cap, item);
+            first = 0;
+        }
+        len = put(buf, len, cap, "]");
     }
     len = flags_state(buf, len, cap);
     return put(buf, len, cap, "}");

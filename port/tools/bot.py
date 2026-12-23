@@ -130,6 +130,7 @@ CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
 MAP_TRIES = 2
+MENU_TAP = 20           # frames between taps while moving a menu cursor
 EQUIP_STEP = 40         # frames between presses in the equip menus
 EQUIP_TRIES = 2
 
@@ -388,12 +389,17 @@ class Bot:
                 self.equip_wanted = False
                 return None
             i = todo[0]
-            seq = (["triangle", "circle", "circle"] + ["down"] * EQUIP_SLOTS[i][1]
-                   + ["circle", "down", "circle"])
-            self.equip_job = [i, 1, frame, seq, e]
+            # From Items in the COMMAND menu (command_row): Equip, the slot.
+            seq = ["circle", "circle"] + ["down"] * EQUIP_SLOTS[i][1] + ["circle", "down", "circle"]
+            self.equip_job = [i, 1, None, seq, e]
             self.log(frame, "equipping the %s (equip %s)" % (EQUIP_SLOTS[i][0], e))
         i, tries, start, seq, before = self.equip_job
         name, _, want, done = EQUIP_SLOTS[i]
+        if start is None:
+            there = self.command_row(s, frame, "items")
+            if there is not True:
+                return there
+            self.equip_job[2] = start = frame
         k, r = divmod(frame - start, EQUIP_STEP)
         if k < len(seq):
             return buttons(seq[k]) if r == 0 else 0
@@ -403,12 +409,32 @@ class Bot:
             self.log(frame, "equipped the %s: equip %s -> %s" % (name, before, e))
             self.equip_job = None
         elif tries < EQUIP_TRIES:
-            self.equip_job = [i, tries + 1, frame, seq, before]
+            self.equip_job = [i, tries + 1, None, seq, before]
         else:
             self.log(frame, "equip failed for the %s (equip %s)" % (name, e))
             self.equip_given_up.add(i)
             self.equip_job = None
         return 0
+
+    def command_row(self, s, frame, row):
+        """Opens the COMMAND menu and puts its cursor on `row` ("items" or
+        "abilities"). The menu remembers its cursor between openings; its
+        rows are menu items 2-9 (bot_state.c rows), 8 once Battle Abilities
+        (first) is there, else 7 (items 3-9) with Items first. Returns True
+        once the cursor is there, else the buttons to hold."""
+        rows = [r for r in s.get("rows") or [] if 2 <= r[0] <= 9]
+        if s.get("ui") != UI_MENU or s.get("menu") != 0 or not rows:
+            if s.get("ui") == UI_FREE:
+                return buttons("triangle") if frame % MENU_TAP < 3 else 0
+            return 0
+        ids = sorted(r[0] for r in rows)
+        cursor = [ids.index(r[0]) for r in rows if r[2]]
+        if not cursor:
+            return 0  # still sliding in
+        want = 0 if row == "abilities" else len(rows) - 7
+        if cursor[0] == want:
+            return True
+        return buttons("down" if want > cursor[0] else "up") if frame % MENU_TAP < 3 else 0
 
     def hostile(self, s, frame):
         """Enemies to fight: alive, placed, not a lever, not ignored as out
@@ -459,14 +485,19 @@ class Bot:
             if self.hostile(s, frame):
                 return None
             presses = ["circle", "down", "triangle", "down", "square"][:2 * len(chain_ids) - 1]
-            # The command menu opens on Battle Abilities (its first entry
-            # once an ability is learned), Circle twice enters Chain
-            # Abilities; the button pressed on an ability maps it.
-            self.map_job = (frame, ["triangle", "circle", "wait", "circle", "wait"] + presses
-                            + ["wait", "cross", "cross", "cross", "cross"])
+            # From Battle Abilities in the COMMAND menu (command_row),
+            # Circle twice enters Chain Abilities; the button pressed on an
+            # ability maps it.
+            self.map_job = [None, ["circle", "wait", "circle", "wait"] + presses
+                            + ["wait", "cross", "cross", "cross", "cross"]]
             self.map_tries += 1
             self.log(frame, "mapping chain abilities %s" % chain_ids)
         start, seq = self.map_job
+        if start is None:
+            there = self.command_row(s, frame, "abilities")
+            if there is not True:
+                return there
+            self.map_job[0] = start = frame
         k, r = divmod(frame - start, EQUIP_STEP)
         if k < len(seq):
             return buttons(seq[k]) if r < 3 and seq[k] != "wait" else 0
