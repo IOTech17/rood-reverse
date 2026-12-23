@@ -889,12 +889,20 @@ class Navigator:
 
     def crate_step(self, s, frame, key, room, here):
         p = self.plan
+        # Frames spent elsewhere (fighting: 9/10's bats keep coming back)
+        # do not count against the plan.
+        if frame - p.get("seen", frame) > 1:
+            p["start"] += frame - p["seen"] - 1
+        p["seen"] = frame
         if frame - p["start"] > PLAN_TIMEOUT:
             self.log(frame, "crate plan failed in phase %s" % p["phase"])
             room.failed_plans.add((p["src"], p["dst"]))
             self.plan, self.path, self.goal = None, [], None
             return 0
         ph = p["phase"]
+        if ph == "break" and here != p["lift_from"]:
+            p["phase"] = "to_lift"  # moved off the stand tile (a fight): walk back
+            return 0
         if ph == "break":
             # Face the stack, weapon drawn, attack (Circle opens the target
             # sphere, Circle again strikes) until enough crates broke.
@@ -938,6 +946,10 @@ class Navigator:
         if ph in ("face_lift", "face_drop"):
             target = p["src"] if ph == "face_lift" else p["dst"]
             stand = p["lift_from"] if ph == "face_lift" else p["drop_from"]
+            if here != stand:
+                # Moved off the stand tile (a fight in between): walk back.
+                p["phase"] = "to_lift" if ph == "face_lift" else "to_drop"
+                return 0
             q = [k for k, v in QUAD_STEP.items() if v == (target[0] - stand[0], target[1] - stand[1])][0]
             pad = self.face(s, q, frame)
             if pad is not None:

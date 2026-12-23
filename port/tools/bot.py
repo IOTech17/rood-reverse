@@ -52,6 +52,7 @@ START_RETRY = 600       # frames between Start presses while still on the title
 REACH = 330             # world units: starting guess for the attack reach
 MIN_REACH = 96          # never close in further than this
 MISSES_TO_SHRINK = 2    # attacks in a row that hurt nobody before closing in
+BODY_HEIGHT = 160       # enemy up to this far above Ashley's feet: level with him
 ENEMY_BELOW = 128       # enemy this far below Ashley: approach by path, not straight
 ATTACK_PERIOD = 45      # frames between attack attempts
 KEEP_BAND = 60          # --keep-distance: tolerance around the distance
@@ -62,6 +63,10 @@ STUCK_FRAMES = 24       # frames without moving that count as blocked
 TILE = 128              # world units per floor tile (used to track visits)
 LOOT_WAIT = 30          # frames before taking a chest's items (the list must be up)
 LOOT_TRIES = 8          # Square presses (30 frames apart) before closing anyway
+STALL_ATTACK = 90       # frames not getting closer before attacking from where Ashley is
+NEVER_IGNORE = 300      # an enemy this near is never ignored
+HURT_NEAR = 400         # nor one this near while Ashley lost HP in the last
+HURT_RECENT = 900       # this many frames
 CHASE_GIVE_UP = 300     # frames without getting closer to an enemy before ignoring it
 IGNORE_FRAMES = 1800    # how long such an enemy is ignored
 HEAL_BELOW = 0.5        # heal when HP drops under this share of max HP
@@ -111,10 +116,11 @@ HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 # the field. Closed loop: the "equip" state ([shield, accessory, [armour of
 # the 6 limbs]]) must change, else one retry, then the slot is given up.
 EQUIP_SLOTS = (
-    # name, Downs from Weapon, still wanted (on the equip state)
-    ("shield", 1, lambda e: e[0] == 0),            # nothing on the shield slot
+    # name, Downs from Weapon, still wanted (on the equip state), done
+    ("shield", 1, lambda e: e[0] == 0, lambda e: e[0] != 0),  # nothing on the shield slot
     # R.Arm is limbs[1] in the state (the glove from 9/16 lands there).
-    ("right arm", 2, lambda e: e[2][0] == 191 and e[2][1] == 191),  # starting Bandages
+    ("right arm", 2, lambda e: e[2][0] == 191 and e[2][1] == 191,  # starting Bandages
+     lambda e: e[2][1] not in (0, 191)),
 )
 EQUIP_STEP = 40         # frames between presses in the equip menus
 EQUIP_TRIES = 2
@@ -204,6 +210,7 @@ class Bot:
         self.heal_downs = 0        # Down taps to the Cure item in the item menu
         self.out_of_cures = False
         self.ignored = {}          # enemy slot -> frame until which it is ignored
+        self.last_hurt = -10 ** 9  # frame Ashley last lost HP
 
     def log(self, frame, text):
         self.events.append("%d: %s" % (frame, text))
@@ -224,6 +231,7 @@ class Bot:
         if hp:
             if self.last_ashley_hp is not None and hp[0] < self.last_ashley_hp:
                 self.stats["damage_taken"] += self.last_ashley_hp - hp[0]
+                self.last_hurt = frame
                 if self.keep is not None:
                     self.log(frame, "Ashley hit: -%d HP (effect %s, distance %s)" % (
                         self.last_ashley_hp - hp[0], s.get("effect"),
@@ -231,6 +239,9 @@ class Bot:
             if hp[0] == 0 and (self.last_ashley_hp or 0) > 0:
                 self.stats["deaths"] += 1
                 self.log(frame, "Ashley died")
+                # The game goes back to the last save: gear looted since
+                # then is gone, so a pending equip would pick the wrong item.
+                self.equip_wanted, self.equip_job = False, None
             self.last_ashley_hp = hp[0]
         if self.keep is not None and s.get("effect") != self.last_effect:
             self.last_effect = s.get("effect")
@@ -339,7 +350,7 @@ class Bot:
                 return None
             if s.get("carrying") or self.nav.wants_weapon():
                 return None
-            todo = [i for i, (_, _, want) in enumerate(EQUIP_SLOTS)
+            todo = [i for i, (_, _, want, _) in enumerate(EQUIP_SLOTS)
                     if want(e) and i not in self.equip_given_up]
             if not todo:
                 self.equip_wanted = False
@@ -350,13 +361,13 @@ class Bot:
             self.equip_job = [i, 1, frame, seq, e]
             self.log(frame, "equipping the %s (equip %s)" % (EQUIP_SLOTS[i][0], e))
         i, tries, start, seq, before = self.equip_job
-        name, _, want = EQUIP_SLOTS[i]
+        name, _, want, done = EQUIP_SLOTS[i]
         k, r = divmod(frame - start, EQUIP_STEP)
         if k < len(seq):
             return buttons(seq[k]) if r == 0 else 0
         if s.get("ui") != UI_FREE:
             return buttons("cross") if r == 0 else 0  # back out to the field
-        if e is not None and not want(e):
+        if e is not None and done(e):
             self.log(frame, "equipped the %s: equip %s -> %s" % (name, before, e))
             self.equip_job = None
         elif tries < EQUIP_TRIES:
@@ -542,7 +553,13 @@ class Bot:
             return buttons("circle") if frame % 30 < 4 else 0
 
         ax, ay, az = s["pos"]
-        dist3 = lambda e: math.sqrt((e[3] - ax) ** 2 + (e[4] - ay) ** 2 + (e[5] - az) ** 2)
+        def dist3(e):
+            # Height measured to Ashley's body, not his feet: a bat biting
+            # swoops to ~150 above them (9/10), and from the feet it would
+            # always look out of reach.
+            above = ay - e[4]  # > 0: enemy higher (y grows downward)
+            dy = max(0, above - BODY_HEIGHT) if above > 0 else -above
+            return math.sqrt((e[3] - ax) ** 2 + dy ** 2 + (e[5] - az) ** 2)
         target = min(enemies, key=dist3)
         dist = dist3(target)
         # An enemy the bot cannot get closer to (out of reach, not yet in
@@ -551,7 +568,12 @@ class Bot:
             self.chase = [target[0], frame, dist]
         elif dist < self.chase[2] - 32:
             self.chase = [target[0], frame, dist]
-        elif frame - self.chase[1] > CHASE_GIVE_UP and dist > self.reach:
+        elif (frame - self.chase[1] > CHASE_GIVE_UP and dist > self.reach
+              and dist > NEVER_IGNORE
+              and not (dist < HURT_NEAR and frame - self.last_hurt < HURT_RECENT)):
+            # (Never an enemy close by, or one near while Ashley keeps
+            # losing HP: the Minotaur knocks him back, so he gets no closer,
+            # yet it is the fight.)
             self.ignored[target[0]] = frame + IGNORE_FRAMES
             self.log(frame, "enemy in slot %d out of reach (distance %d): ignored for now"
                      % (target[0], dist))
@@ -564,7 +586,10 @@ class Bot:
             self.attack_step = 0
             return self.hold_distance(dist, frame)
 
-        if dist <= self.reach:
+        # Can get no closer (a big enemy: the Minotaur's centre stays ~200
+        # away) but it is near: attack from here anyway.
+        stalled = frame - self.chase[1] > STALL_ATTACK and dist < NEVER_IGNORE
+        if dist <= self.reach or stalled:
             # Attack: circle opens the targeting sphere (the weapon's range),
             # circle confirms. An attack that hurts nobody means the target
             # was outside that sphere: close in further next time.
