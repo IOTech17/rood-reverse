@@ -1228,6 +1228,12 @@ void func_800AEF94(MATRIX* camera)
                         func_800AEEC4(attached);
 
                         for (j = 0; j < i; ++j) {
+#ifdef PLATFORM_PC
+                            /* Same game bug as the loop above: empty slots. */
+                            if (D_800F4538[j] == NULL) {
+                                continue;
+                            }
+#endif
                             if (D_800F4538[j]->unk6E6 == attached->unk6E6) {
                                 goto attachedLoaded;
                             }
