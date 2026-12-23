@@ -211,6 +211,27 @@ local function state(frame)
             parts[#parts + 1] = string.format(',"equip":[%d,%d,[%s]]',
                 field(stats, "stats.shieldId"), field(stats, "stats.accessoryId"),
                 table.concat(limbs, ","))
+            -- As bot_state.c: learned actions, mapped abilities, chain timing.
+            local learned = {}
+            for i = 0, 255 do
+                if bf(A.vs_main_actions + i * L["action.size"], "action.unlocked") ~= 0 then
+                    learned[#learned + 1] = tostring(i)
+                end
+            end
+            local c, d = L["settings.chain"][1], L["settings.defense"][1]
+            local s = A.vs_main_settings
+            parts[#parts + 1] = string.format(
+                ',"learned":[%s],"chain_map":[%d,%d,%d,%d],"defense_map":[%d,%d,%d,%d]',
+                table.concat(learned, ","), rd(s + c, 1, true), rd(s + c + 1, 1, true),
+                rd(s + c + 2, 1, true), rd(s + c + 3, 1, true), rd(s + d, 1, true),
+                rd(s + d + 1, 1, true), rd(s + d + 2, 1, true), rd(s + d + 3, 1, true))
+            local p = rd(A.D_800F19CC, 4, false)
+            if p ~= 0 and in_ram(p, L["chain.size"]) then
+                parts[#parts + 1] = string.format(',"chain":[%d,%d,%d,%d,%d,%d]',
+                    rd(p + L["chain.hits"], 4, false), rd(p + L["chain.timer"], 2, false),
+                    rd(p + L["chain.window"], 2, false), rd(p + L["chain.attempted"], 1, true),
+                    rd(p + L["chain.successful"], 1, true), rd(p + L["chain.previous"], 1, true))
+            end
         end
     end
     local model = rd(A.D_800F4538, 4, false)

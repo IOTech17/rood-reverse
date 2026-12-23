@@ -312,6 +312,40 @@ int recordRoomSeen;
 u_char D_800F19A8[32];
 int firstPersonRendering;
 D_800F19CC_t* D_800F19CC;
+
+#ifdef PLATFORM_PC
+/* Port test bot (port/game/bot_state.c): the chain/defense ability timing
+ * of the current attack. valid() checks the pointer is in game RAM. Fills
+ * out[] with unk0 (hits in the chain so far), battleAbilityTimer,
+ * battleAbilityTargetWindow, battleAbilityInputAttempted,
+ * battleAbilityInputSuccessful, previousChainInput. */
+int pc_chain_state(int (*valid)(const void*, unsigned long), int* out)
+{
+    D_800F19CC_t* p = D_800F19CC;
+    if (p == NULL || !valid(p, sizeof *p)) {
+        return 0;
+    }
+    out[0] = p->unk0;
+    out[1] = p->battleAbilityTimer;
+    out[2] = p->battleAbilityTargetWindow;
+    out[3] = p->battleAbilityInputAttempted;
+    out[4] = p->battleAbilityInputSuccessful;
+    out[5] = p->previousChainInput;
+    return 1;
+}
+
+/* The same fields' offsets, for the emulator bridge (port/game/emu_layout.c). */
+void pc_chain_layout(unsigned* off)
+{
+    off[0] = __builtin_offsetof(D_800F19CC_t, unk0);
+    off[1] = __builtin_offsetof(D_800F19CC_t, battleAbilityTimer);
+    off[2] = __builtin_offsetof(D_800F19CC_t, battleAbilityTargetWindow);
+    off[3] = __builtin_offsetof(D_800F19CC_t, battleAbilityInputAttempted);
+    off[4] = __builtin_offsetof(D_800F19CC_t, battleAbilityInputSuccessful);
+    off[5] = __builtin_offsetof(D_800F19CC_t, previousChainInput);
+    off[6] = sizeof(D_800F19CC_t);
+}
+#endif
 SphericalCamera vs_battle_cameraCurrentSpherical;
 Actor* vs_battle_characterState;
 u_int D_800F1A00;

@@ -63,6 +63,7 @@ STUCK_FRAMES = 24       # frames without moving that count as blocked
 TILE = 128              # world units per floor tile (used to track visits)
 LOOT_WAIT = 30          # frames before taking a chest's items (the list must be up)
 LOOT_TRIES = 8          # Square presses (30 frames apart) before closing anyway
+STORY_HP = 999          # max HP of story actors (not to be fought unless they hurt)
 STALL_ATTACK = 90       # frames not getting closer before attacking from where Ashley is
 NEVER_IGNORE = 300      # an enemy this near is never ignored
 HURT_NEAR = 400         # nor one this near while Ashley lost HP in the last
@@ -122,6 +123,13 @@ EQUIP_SLOTS = (
     ("right arm", 2, lambda e: e[2][0] == 191 and e[2][1] == 191,  # starting Bandages
      lambda e: e[2][1] not in (0, 191)),
 )
+# Chain abilities (vs_battle_chainAbilityOffsets) and their buttons.
+CHAIN_IDS = (0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x22, 0x23, 0x25)
+CHAIN_BUTTONS = ("circle", "triangle", "square")
+CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
+CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
+CHAIN_QUIET = 20        # no other presses until the timer reads window + this
+MAP_TRIES = 2
 EQUIP_STEP = 40         # frames between presses in the equip menus
 EQUIP_TRIES = 2
 
@@ -159,10 +167,13 @@ class Bot:
         self.stats = {"kills": 0, "damage_dealt": 0, "damage_taken": 0, "attacks": 0,
                       "deaths": 0, "fights": 0, "frames_in_fight": 0,
                       "heals": 0, "heals_failed": 0, "hp_healed": 0,
-                      "missed_attacks": 0, "rooms": 0, "tiles_explored": 0}
+                      "missed_attacks": 0, "rooms": 0, "tiles_explored": 0,
+                      "chain_inputs": 0, "chain_links": 0}
+        self.chain_hits = 0        # links of the current chain (state "chain"[0])
         self.events = []
         self.in_fight = False
         self.heal_start = None     # frame a heal attempt started
+        self.heal_on_cure = False  # the item list's cursor reached a cure item
         self.heal_hp = 0           # HP when it started
         self.heal_retry = 0        # no new attempt before this frame
         self.backing_out = 0       # frames of menu back-out left
@@ -179,6 +190,10 @@ class Bot:
         self.save_done = False
         self.save_menu_seen = None
         self.save_room = None      # --save-room: (zone, room) to save in
+        self.save_after = 0        # --save-after: no saving before this frame
+        self.save_tiles = {}       # (zone, room) -> tile of its save point, once stood on
+        self.map_job = None        # (start frame, presses) while mapping chain abilities
+        self.map_tries = 0
         self.equip_wanted = False  # a chest was looted: try the equipment
         self.equip_job = None      # [slot index, try, start frame, sequence]
         self.equip_given_up = set()
@@ -223,6 +238,8 @@ class Bot:
             self.stats["rooms"] = len(self.rooms)
             self.log(frame, "entered zone %d room %d" % room)
         sp = s.get("save_point", 0)
+        if sp and room and s.get("pos"):
+            self.save_tiles[room] = self.nav.tile_of(s["pos"])
         if sp and sp not in self.save_points:
             self.save_points.add(sp)
             self.log(frame, "on save point %d (zone %d room %d, pos %s)"
@@ -300,7 +317,7 @@ class Bot:
             # The item menu lists the items in this order, cursor on the first.
             self.heal_downs = cures[0]
             self.heal_start, self.heal_hp = frame, hp[0]
-            self.heal_presses, self.heal_menu_frame = 0, None
+            self.heal_presses, self.heal_menu_frame, self.heal_on_cure = 0, None, False
             self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
         t = frame - self.heal_start
         if hp and hp[0] > self.heal_hp:
@@ -319,6 +336,21 @@ class Bot:
                 return buttons("l2", "up") if t % 10 < 3 else buttons("l2")
             else:
                 return buttons("l2")
+        ml = s.get("misc_list")
+        if ml is not None and not self.heal_on_cure:
+            # The list remembers its cursor and follows its own order
+            # (bot_state.c misc_list): move to the first cure item (the list
+            # wraps), then confirm from there.
+            row, ids = ml
+            target = next((k for k, i in enumerate(ids) if i in CURE_ITEMS), None)
+            if target is None:
+                return self.heal_failed(frame, "no cure item in the list")
+            if row != target:
+                down = (target - row) % len(ids)
+                key = "down" if down <= len(ids) - down else "up"
+                return buttons(key) if (frame - self.heal_menu_frame) % HEAL_DOWN_GAP < 3 else 0
+            self.heal_on_cure, self.heal_downs = True, 0
+            self.heal_menu_frame = frame - HEAL_MENU_SETTLE
         since = frame - self.heal_menu_frame - HEAL_MENU_SETTLE - self.heal_downs * HEAL_DOWN_GAP
         if since < 0 and frame - self.heal_menu_frame < HEAL_MENU_SETTLE:
             return 0  # the list ignores input while it opens
@@ -346,7 +378,7 @@ class Bot:
         if self.equip_job is None:
             if not self.equip_wanted or e is None or s.get("ui") != UI_FREE or "pos" not in s:
                 return None
-            if any(x[1] > 0 and x[6] != ROLE_LEVER for x in s.get("enemies", [])):
+            if self.hostile(s, frame):
                 return None
             if s.get("carrying") or self.nav.wants_weapon():
                 return None
@@ -378,6 +410,75 @@ class Bot:
             self.equip_job = None
         return 0
 
+    def hostile(self, s, frame):
+        """Enemies to fight: alive, placed, not a lever, not ignored as out
+        of reach, and not a story actor (999 max HP and not hurting Ashley:
+        after the Minotaur one stands on 9/17's save point)."""
+        return [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None
+                and e[6] != ROLE_LEVER and self.ignored.get(e[0], -1) < frame
+                and not (e[2] >= STORY_HP and frame - self.last_hurt > HURT_RECENT)]
+
+    def chain(self, s, frame):
+        """Chain abilities: after a hit, a mapped button (Circle, Triangle,
+        Square = chain_map[0..2]) counts when pressed while the ability timer
+        is past the target window by at most a margin (146C.c
+        func_80078AB4; the game compares the timer value the state showed,
+        so press when it reads window+2..window+4), and never the same button
+        twice in a row: alternate the mapped ones. While the window is open,
+        no other presses (an attack press would count as a failed input)."""
+        c = s.get("chain")
+        if c and c[0] > self.chain_hits:
+            self.stats["chain_links"] += c[0] - self.chain_hits
+        self.chain_hits = c[0] if c else 0
+        if not c or not c[2] or c[3]:
+            return None
+        mapped = [i for i in range(3) if (s.get("chain_map") or [0, 0, 0])[i]]
+        if not mapped:
+            return None
+        if c[2] + CHAIN_EARLIEST <= c[1] <= c[2] + CHAIN_LATEST:
+            if c[1] == c[2] + CHAIN_EARLIEST:
+                self.stats["chain_inputs"] += 1
+            button = CHAIN_BUTTONS[mapped[c[0] % len(mapped)]]
+            return buttons(button)
+        if c[1] <= c[2] + CHAIN_QUIET:
+            return 0
+        return None
+
+    def map_chains(self, s, frame):
+        """Once chain abilities are learned and none is on a button: map
+        them through Battle Abilities > Chain Abilities (Circle, Triangle,
+        Square on the first three), closed loop on chain_map."""
+        learned = set(s.get("learned") or [])
+        chain_ids = [a for a in CHAIN_IDS if a in learned]
+        cmap = s.get("chain_map")
+        if self.map_job is None:
+            if (not chain_ids or cmap is None or any(cmap[:3]) or self.map_tries >= MAP_TRIES
+                    or s.get("ui") != UI_FREE or "pos" not in s or s.get("drawn")
+                    or s.get("carrying") or self.nav.wants_weapon()):
+                return None
+            if self.hostile(s, frame):
+                return None
+            presses = ["circle", "down", "triangle", "down", "square"][:2 * len(chain_ids) - 1]
+            # The command menu opens on Battle Abilities (its first entry
+            # once an ability is learned), Circle twice enters Chain
+            # Abilities; the button pressed on an ability maps it.
+            self.map_job = (frame, ["triangle", "circle", "wait", "circle", "wait"] + presses
+                            + ["wait", "cross", "cross", "cross", "cross"])
+            self.map_tries += 1
+            self.log(frame, "mapping chain abilities %s" % chain_ids)
+        start, seq = self.map_job
+        k, r = divmod(frame - start, EQUIP_STEP)
+        if k < len(seq):
+            return buttons(seq[k]) if r < 3 and seq[k] != "wait" else 0
+        if s.get("ui") != UI_FREE:
+            return buttons("cross") if r == 0 else 0
+        self.map_job = None
+        if cmap and any(cmap[:3]):
+            self.log(frame, "chain abilities mapped: %s" % cmap)
+        else:
+            self.log(frame, "chain abilities not mapped (try %d)" % self.map_tries)
+        return 0
+
     def card_bytes(self):
         try:
             with open(self.save_card, "rb") as f:
@@ -391,12 +492,21 @@ class Bot:
         the room is not mapped yet (the normal play then goes on)."""
         if s.get("ui") != UI_FREE or "pos" not in s:
             return None
-        if any(e[1] > 0 and e[6] != ROLE_LEVER for e in s.get("enemies", [])):
+        if self.hostile(s, s["frame"]):
             return None
         room = self.nav.rooms.get(tuple(s["room"]))
         if room is None or not room.w:
             return None
+        if s.get("drawn"):
+            return buttons("cross") if s["frame"] % 20 < 3 else 0  # sheathe: walk freely
         here = self.nav.tile_of(s["pos"])
+        known = self.save_tiles.get(tuple(s["room"]))
+        if known is not None and known != here:
+            # Seen on an earlier visit: go straight there.
+            path = self.nav.find_path(room, here, [known])
+            if path and self.nav.camera() is not None:
+                return self.nav.move_toward(s, frame, path[0][0] * 128 + 64,
+                                            path[0][1] * 128 + 64)
         self.save_seek.add(here)
         todo = [(x, z) for z in range(room.h) for x in range(room.w)
                 if room.walkable(x, z) and (x, z) not in self.save_seek
@@ -417,6 +527,8 @@ class Bot:
         if self.save_card is None or self.save_done:
             return None
         if self.save_start is None:
+            if frame < self.save_after:
+                return None
             if self.save_room is not None and tuple(s.get("room", ())) != self.save_room:
                 return None
             if not (s.get("save_point") and s.get("ui") == UI_FREE and s.get("delay") == 0):
@@ -480,6 +592,9 @@ class Bot:
             if "pos" in s:
                 self.nav.observe(s, self.held)  # learns the camera from movement
         if s.get("in_game"):
+            chaining = self.chain(s, frame)
+            if chaining is not None:
+                return chaining
             saving = self.save(s, frame)
             if saving is not None:
                 return saving
@@ -489,6 +604,9 @@ class Bot:
             equipping = self.equip(s, frame)
             if equipping is not None:
                 return equipping
+            mapping = self.map_chains(s, frame)
+            if mapping is not None:
+                return mapping
         if self.load_card is not None:
             if not s.get("in_game"):
                 # --load: Continue is preselected on the title when the card
@@ -506,8 +624,7 @@ class Bot:
             # --realtime the timing differs from run to run).
             late = frame - NEW_GAME_FRAME
             return buttons("start") if late >= 0 and late % START_RETRY < 4 else 0
-        enemies = [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None
-                   and e[6] != ROLE_LEVER and self.ignored.get(e[0], -1) < frame]
+        enemies = self.hostile(s, frame)
         ui = s.get("ui")
         attacking = self.attack_step > 0  # the targeting sphere changes ui
         if ui == UI_CHEST and s.get("menu") == MENU_LOOT:
@@ -725,11 +842,12 @@ def open_fifo(path, mode, game):
 
 
 # Globals the emulator bridge reads (bot_state.c's), and the ELF holding each.
-EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_stateFlags", "VSync"],
+EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_stateFlags", "VSync",
+                                   "vs_main_actions", "vs_main_settings"],
                "BATTLE/BATTLE.PRG.elf": ["eventState", "D_800F196C", "D_800F55F8", "D_800F55F0",
                                          "vs_battle_actors", "D_800F4538", "vs_battle_spawnPoint",
                                          "vs_battle_menuState", "D_800F5230", "vs_battle_roomData",
-                                         "D_800F45E0"]}
+                                         "D_800F45E0", "D_800F19CC"]}
 EMU_DIR = os.path.join(ROOT, "build-pc", "qa", "emu")
 
 
@@ -819,6 +937,9 @@ def main():
     p.add_argument("--save-room", metavar="ZONE/ROOM",
                    help="with --save: save only on the save point of this room "
                         "(e.g. 9/17), found by walking the room")
+    p.add_argument("--save-after", type=int, default=0, metavar="FRAME",
+                   help="with --save: save only from this frame on (e.g. on the way back "
+                        "from a boss)")
     p.add_argument("--load", metavar="CARD",
                    help="continue from the save on this memory card image (inserted in "
                         "slot 1) instead of starting a New Game")
@@ -907,6 +1028,7 @@ def main():
         bot.save_card_before = bot.card_bytes()
     if args.save_room:
         bot.save_room = tuple(int(v) for v in args.save_room.split("/"))
+    bot.save_after = args.save_after
     bot.load_card = args.load
     if args.nav_memory and os.path.exists(args.nav_memory):
         with open(args.nav_memory) as f:
@@ -984,6 +1106,7 @@ def main():
              "- attacks that hit nobody: %d, final reach: %d units" % (
                  s["missed_attacks"], bot.reach),
              "- rooms entered: %d, floor tiles explored: %d" % (s["rooms"], s["tiles_explored"]),
+             "- chain inputs: %d, chain links: %d" % (s["chain_inputs"], s["chain_links"]),
              "", "## Events", ""] + ["- " + e for e in
                                      sorted(bot.events, key=lambda e: int(e.split(":")[0]))]
     if result["backtrace"]:

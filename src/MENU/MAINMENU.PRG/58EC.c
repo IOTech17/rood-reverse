@@ -900,6 +900,15 @@ int vs_mainMenu_getConfirmedRow(void) { return selectedRow + subMenuPage; }
 
 int vs_mainmenu_getSelectedRow(void) { return itemsText != NULL ? -1 : selectedRow; }
 
+#ifdef PLATFORM_PC
+/* For the test bot (port/game/bot_state.c): the row under the cursor of the
+ * open item list, or -1. */
+int pc_menu_cursor(void)
+{
+    return itemsText != NULL && selectedRow >= 0 ? selectedRow + subMenuPage : -1;
+}
+#endif
+
 /**
  * Sets the individual properties of a row based on its rowflags.
  */

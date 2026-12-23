@@ -14,6 +14,7 @@
 #include "src/BATTLE/BATTLE.PRG/5BF94.h"
 #include "src/SLUS_010.40/gameFlags.h"
 #include "src/SLUS_010.40/gameState.h"
+#include "src/SLUS_010.40/actions.h"
 #include "pc_platform.h"
 #include "pc_pad.h"
 
@@ -51,6 +52,8 @@ static int save_point_id(void)
 #define RAM_START 0x80000000u
 #define RAM_END   0x80400000u
 
+int pc_chain_state(int (*valid)(const void*, unsigned long), int* out); /* 146C.c */
+int pc_menu_cursor(void); /* MAINMENU 58EC.c */
 static int in_ram(const void* p, unsigned long size)
 {
     unsigned long a = (unsigned long)p;
@@ -180,6 +183,13 @@ static int room_state(char* buf, int len, int cap)
 
 /* One JSON object describing what the bot needs:
  *   in_game   1 when the battle program (field and combat) is running
+ *   learned   unlocked action ids (spells, chain/defense abilities 0x16-0x35,
+ *             break arts 0xB8+); chain_map / defense_map: the ability ids on
+ *             Circle, Triangle, Square (vs_main_settings)
+ *   chain     [hits so far, ability timer, target window, input attempted,
+ *             input successful, previous button] of the current attack
+ *             (146C.c func_80078AB4: a mapped button counts when the timer
+ *             is past the window by at most a margin of 2-10)
  *   keys      buttons held on the keyboard/gamepad (PC_BTN_* bits), so a
  *             recorder can log a person's play
  *   event     event script state (4 = a cutscene/script is running)
@@ -202,6 +212,8 @@ static int room_state(char* buf, int len, int cap)
  *             read with free control, when the room is loaded)
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
  *   items     [[id, count], ...] misc (consumable) items carried
+ *   misc_list [cursor row, [id, ...]] while an item list is open: the misc
+ *             items in list order (only meaningful for the MISC list)
  *   effect    id of the last action effect requested (D_800F5230.effectId:
  *             attacks, techniques and spells of anyone in the fight)
  *   actors    [[slot, id, subType, role, tile x, tile z, x, y, z, object], ...]
@@ -297,6 +309,50 @@ int pc_bot_state(char* buf, int cap, long frame)
                 st->limbs[5].armor.armor.id);
             len = put(buf, len, cap, item);
         }
+        {
+            /* Learned actions (vs_main_actions[i].unlocked: spells, chain
+             * and defense abilities 0x16-0x35, break arts 0xB8+) and the
+             * chain/defense abilities mapped to the buttons. */
+            int i, first = 1;
+            len = put(buf, len, cap, ",\"learned\":[");
+            for (i = 0; i < 256; ++i) {
+                if (vs_main_actions[i].unlocked) {
+                    snprintf(item, sizeof item, "%s%d", first ? "" : ",", i);
+                    len = put(buf, len, cap, item);
+                    first = 0;
+                }
+            }
+            snprintf(item, sizeof item, "],\"chain_map\":[%d,%d,%d,%d],\"defense_map\":[%d,%d,%d,%d]",
+                vs_main_settings.mappedChainAbilities[0], vs_main_settings.mappedChainAbilities[1],
+                vs_main_settings.mappedChainAbilities[2], vs_main_settings.mappedChainAbilities[3],
+                vs_main_settings.mappedDefenseAbilities[0],
+                vs_main_settings.mappedDefenseAbilities[1],
+                vs_main_settings.mappedDefenseAbilities[2],
+                vs_main_settings.mappedDefenseAbilities[3]);
+            len = put(buf, len, cap, item);
+        }
+        {
+            /* Break arts of the equipped weapon's category (MENU2 143C.c
+             * breakArtUnlocked): [category, arts learned, kills with the
+             * category, kills needed for the next art (0: all learned),
+             * total kills]. */
+            int cat = ashley->equippedWeaponCategory % 10;
+            int learned = vs_main_artsStatus.artsLearned[cat];
+            snprintf(item, sizeof item, ",\"arts\":[%d,%d,%d,%d,%d]",
+                ashley->equippedWeaponCategory, learned,
+                vs_main_artsStatus.kills.weaponCategories[cat],
+                learned < 4 ? vs_main_artsPointsRequirements[cat][learned] : 0,
+                vs_main_artsStatus.kills.total);
+            len = put(buf, len, cap, item);
+        }
+        {
+            int c[6];
+            if (pc_chain_state(in_ram, c)) {
+                snprintf(item, sizeof item, ",\"chain\":[%d,%d,%d,%d,%d,%d]", c[0], c[1], c[2],
+                    c[3], c[4], c[5]);
+                len = put(buf, len, cap, item);
+            }
+        }
     }
     model = D_800F4538[0];
     if (in_ram(model, sizeof *model)) {
@@ -367,6 +423,22 @@ int pc_bot_state(char* buf, int cap, long frame)
         first = 0;
     }
     len = put(buf, len, cap, "]");
+    {
+        /* While an item list is open: [cursor row, [misc ids in list order]]
+         * (the list follows vs_main_inventoryIndices, not the inventory
+         * slots, and remembers its cursor; MAINMENU C48.c). */
+        int row = pc_menu_cursor();
+        if (row >= 0) {
+            snprintf(item, sizeof item, ",\"misc_list\":[%d,[", row);
+            len = put(buf, len, cap, item);
+            for (i = 0; i < 64 && vs_main_inventoryIndices.misc[i] != 0; ++i) {
+                snprintf(item, sizeof item, "%s%d", i ? "," : "",
+                    vs_main_inventory.misc[vs_main_inventoryIndices.misc[i] - 1].id);
+                len = put(buf, len, cap, item);
+            }
+            len = put(buf, len, cap, "]]");
+        }
+    }
     len = flags_state(buf, len, cap);
     return put(buf, len, cap, "}");
 }

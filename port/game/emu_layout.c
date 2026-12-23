@@ -15,6 +15,9 @@
 #include "src/BATTLE/BATTLE.PRG/5BF94.h"
 #include "src/SLUS_010.40/gameFlags.h"
 #include "src/SLUS_010.40/gameState.h"
+#include "src/SLUS_010.40/actions.h"
+
+void pc_chain_layout(unsigned* off); /* 146C.c */
 
 #include <stdio.h>
 
@@ -94,6 +97,20 @@ int pc_emu_layout(char* buf, int cap)
         (unsigned)(actorRoleEngagedEnemy | actorRoleDisengagedEnemy));
     len += snprintf(buf + len, cap - len, ",\"actor.size\":%u,\"stats.size\":%u,\"model.size\":%u", (unsigned)sizeof(Actor),
         (unsigned)sizeof(vs_ActorStats), (unsigned)sizeof(D_800F4538_t));
+
+    /* Learned actions, mapped abilities, chain timing (bot_state.c) */
+    BITS("action.unlocked", vs_Action, unlocked);
+    SIZE("action.size", vs_Action);
+    FIELD("settings.chain", vs_Settings, mappedChainAbilities[0]);
+    FIELD("settings.defense", vs_Settings, mappedDefenseAbilities[0]);
+    {
+        unsigned off[7];
+        pc_chain_layout(off);
+        len += snprintf(buf + len, cap - len,
+            ",\"chain.hits\":%u,\"chain.timer\":%u,\"chain.window\":%u,\"chain.attempted\":%u,"
+            "\"chain.successful\":%u,\"chain.previous\":%u,\"chain.size\":%u",
+            off[0], off[1], off[2], off[3], off[4], off[5], off[6]);
+    }
 
     /* Room data (bot_state.c room_state) */
     FIELD("room.doorsLen", MpdRoomSection, header.doorSectionLen);

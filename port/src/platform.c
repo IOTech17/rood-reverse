@@ -611,7 +611,7 @@ int main(int argc, char** argv)
                 return 2;
             }
         } else if (strcmp(argv[i], "--emu-layout") == 0) {
-            char layout[2048];
+            char layout[8192]; /* the layout JSON is ~2.3 KiB and growing */
             pc_emu_layout(layout, (int)sizeof layout);
             printf("%s\n", layout);
             return 0;
