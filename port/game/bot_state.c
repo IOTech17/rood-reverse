@@ -272,6 +272,24 @@ static int flags_state(char* buf, int len, int cap)
     return put(buf, len, cap, "\"");
 }
 
+/* QA only (--qa-arts-ready): keep the kill count of the equipped weapon
+ * type one below its next break art, so the next kill that counts (146C.c
+ * func_80085390: a normal attack, chain ability or art as the killing
+ * blow, flag 0x82 >= 10) teaches that art. Lets a test reach every art
+ * level without hundreds of kills; the emulator bridge does the same. */
+int pc_qa_arts_ready;
+
+static void qa_arts_ready(int cat)
+{
+    int got = vs_main_artsStatus.artsLearned[cat];
+    if (got < 4) {
+        u_short want = vs_main_artsPointsRequirements[cat][got] - 1;
+        if (vs_main_artsStatus.kills.weaponCategories[cat] < want) {
+            vs_main_artsStatus.kills.weaponCategories[cat] = want;
+        }
+    }
+}
+
 int pc_bot_state(char* buf, int cap, long frame)
 {
     char item[160];
@@ -294,6 +312,9 @@ int pc_bot_state(char* buf, int cap, long frame)
     len = put(buf, len, cap, item);
 
     ashley = vs_battle_actors[0];
+    if (pc_qa_arts_ready && in_ram(ashley, sizeof *ashley)) {
+        qa_arts_ready(ashley->equippedWeaponCategory % 10);
+    }
     if (D_800F196C == 1 && in_ram(ashley, sizeof *ashley)) {
         snprintf(item, sizeof item, ",\"save_point\":%d", save_point_id());
         len = put(buf, len, cap, item);

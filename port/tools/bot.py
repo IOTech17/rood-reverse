@@ -100,6 +100,7 @@ CURE_ITEMS = (323, 324, 325, 326)
 # 214 HP in one go): out of fights, lower it with a Vera item.
 RISK_ITEMS = (331, 332, 333, 334)
 RISK_ABOVE = 60
+STUCK_FRAMES = 2400     # watch_stuck: a fight with no free control and no HP change
 HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 
 
@@ -175,13 +176,14 @@ class Bot:
         self.last_ashley_hp = None
         self.stats = {"kills": 0, "damage_dealt": 0, "damage_taken": 0, "attacks": 0,
                       "deaths": 0, "fights": 0, "frames_in_fight": 0,
-                      "heals": 0, "heals_failed": 0, "hp_healed": 0, "risk_lowered": 0,
+                      "heals": 0, "heals_failed": 0, "hp_healed": 0, "risk_lowered": 0, "stuck": 0,
                       "missed_attacks": 0, "rooms": 0, "tiles_explored": 0,
                       "chain_inputs": 0, "chain_links": 0, "defense_inputs": 0, "defenses": 0}
         self.defended = False      # the current window's defense already counted
         self.chain_hits = 0        # links of the current chain (state "chain"[0])
         self.events = []
         self.in_fight = False
+        self.stuck_sig, self.stuck_since = None, 0  # watch_stuck
         self.heal_start = None     # frame a heal attempt started
         self.heal_items = CURE_ITEMS
         self.heal_risk = None      # RISK when a Vera item use started (None: HP heal)
@@ -412,18 +414,22 @@ class Bot:
                 return None
             if s.get("carrying") or self.nav.wants_weapon():
                 return None
-            todo = [i for i, (_, _, want, _) in enumerate(EQUIP_SLOTS)
+            todo = [i for i, (_, _, want, *_) in enumerate(EQUIP_SLOTS)
                     if want(e) and i not in self.equip_given_up]
             if not todo:
                 self.equip_wanted = False
                 return None
             i = todo[0]
             # From Items in the COMMAND menu (command_row): Equip, the slot.
-            seq = ["circle", "circle"] + ["down"] * EQUIP_SLOTS[i][1] + ["circle", "down", "circle"]
+            # In the item list, Down EQUIP_SLOTS[i][4] times (default 1: the
+            # entry after the one worn).
+            pick = EQUIP_SLOTS[i][4] if len(EQUIP_SLOTS[i]) > 4 else 1
+            seq = (["circle", "circle"] + ["down"] * EQUIP_SLOTS[i][1] + ["circle"]
+                   + ["down"] * pick + ["circle"])
             self.equip_job = [i, 1, None, seq, e]
             self.log(frame, "equipping the %s (equip %s)" % (EQUIP_SLOTS[i][0], e))
         i, tries, start, seq, before = self.equip_job
-        name, _, want, done = EQUIP_SLOTS[i]
+        name, _, want, done = EQUIP_SLOTS[i][:4]
         if start is None:
             there = self.command_row(s, frame, "items")
             if there is not True:
@@ -685,6 +691,21 @@ class Bot:
         self.save_step = -6
         return buttons("cross")
 
+    def watch_stuck(self, s, frame):
+        """In a fight, no free control and no HP change on either side for
+        STUCK_FRAMES: a loop such as an art out of reach (the game goes back
+        to the art list after the target screen, with the fight paused).
+        Back out with Cross (the heal routine's backing_out)."""
+        sig = (tuple(s.get("hp") or ()), tuple(e[1] for e in s.get("enemies", [])))
+        if s.get("ui") == UI_FREE or sig != self.stuck_sig or not s.get("enemies"):
+            self.stuck_sig, self.stuck_since = sig, frame
+        elif frame - self.stuck_since > STUCK_FRAMES:
+            self.log(frame, "stuck for %d frames in ui %s menu %s: backing out"
+                     % (frame - self.stuck_since, s.get("ui"), s.get("menu")))
+            self.stats["stuck"] += 1
+            self.stuck_since = frame
+            self.backing_out = HEAL_BACK_OUT * 10
+
     def decide(self, s):
         frame = s["frame"]
         self.track(s, frame)
@@ -693,6 +714,7 @@ class Bot:
             if "pos" in s:
                 self.nav.observe(s, self.held)  # learns the camera from movement
         if s.get("in_game"):
+            self.watch_stuck(s, frame)
             chaining = self.chain(s, frame)
             if chaining is not None:
                 return chaining
@@ -987,6 +1009,8 @@ def emu_command(args, state_path, input_path):
             return "{" + ", ".join('["%s"] = %s' % (k, lua(x)) for k, x in v.items()) + "}"
         if isinstance(v, list):
             return "{" + ", ".join(lua(x) for x in v) + "}"
+        if isinstance(v, bool):  # before str(v): "True" would be an unset Lua global
+            return "true" if v else "false"
         if isinstance(v, str):
             return json.dumps(v)  # a JSON string is a valid Lua string here
         return "nil" if v is None else str(v)
@@ -994,7 +1018,7 @@ def emu_command(args, state_path, input_path):
     shots = os.path.abspath(os.path.join(args.out, "frames")) if args.shots > 0 else None
     cfg = {"state": state_path, "input": input_path, "max_frames": args.frames,
            "shots_dir": shots, "shots_every": max(args.shots, 1),
-           "shots_from": args.shots_from, "layout": layout, "addr": addr}
+           "shots_from": args.shots_from, "qa_arts_ready": args.qa_arts_ready, "layout": layout, "addr": addr}
     with open(os.path.join(EMU_DIR, "bridge_config.lua"), "w") as f:
         f.write("BRIDGE = %s\n" % lua(cfg))
     shutil.copy(os.path.join(ROOT, "port", "tools", "emu", "bridge.lua"), EMU_DIR)
@@ -1053,6 +1077,9 @@ def main():
     p.add_argument("--fast", action="store_true",
                    help="test mode: the game skips drawing except before screenshots "
                         "(about 10x faster; game, sound and timing unchanged)")
+    p.add_argument("--qa-arts-ready", action="store_true",
+                   help="QA only: the next kill that counts teaches the next break art of "
+                        "the equipped weapon type (port and emulator)")
     p.add_argument("--keep-distance", type=int, metavar="UNITS",
                    help="in fights, keep about this distance from the nearest enemy and "
                         "never attack (to see attacks enemies use only at range)")
@@ -1106,6 +1133,8 @@ def main():
         if args.window or args.realtime:
             sys.exit("--fast needs the deterministic headless mode (no --window/--realtime)")
         cmd.append("--fast")
+    if args.qa_arts_ready:
+        cmd.append("--qa-arts-ready")
     if args.save and args.load:
         if os.path.abspath(args.save) == os.path.abspath(args.load):
             sys.exit("--save and --load: give two different card files")

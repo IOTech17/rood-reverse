@@ -245,6 +245,8 @@ static void usage(const char* argv0)
         "  --fast             with --deterministic: test mode that skips drawing\n"
         "                     (game, sound and timing unchanged) except before\n"
         "                     dumped frames: about 10x faster bot and QA runs\n"
+        "  --qa-arts-ready    QA only: the next kill that counts teaches the next\n"
+        "                     break art of the equipped weapon type\n"
         "  --dump-audio FILE  also write the game's audio to a WAV file\n"
         "  --press LIST       scripted input for tests: FRAME:BUTTON[+BUTTON][,...]\n"
         "                     e.g. 1800:start,1900:cross (held for 4 frames);\n"
@@ -466,6 +468,7 @@ static long parse_count(const char* s)
  * state (port/game/bot_state.c) and waits for one line back: the buttons to
  * hold (PC_BTN_* bits, decimal). EOF or a malformed line ends the run. */
 int pc_bot_state(char* buf, int cap, long frame); /* port/game/bot_state.c */
+extern int pc_qa_arts_ready;                       /* port/game/bot_state.c */
 int pc_emu_layout(char* buf, int cap); /* port/game/emu_layout.c */
 void pc_overlay_data_init(void); /* overlay_data.c */
 static PC_HOST FILE* botState;
@@ -621,6 +624,8 @@ int main(int argc, char** argv)
             deterministic = 1;
         } else if (strcmp(argv[i], "--fast") == 0) {
             fastMode = 1;
+        } else if (strcmp(argv[i], "--qa-arts-ready") == 0) {
+            pc_qa_arts_ready = 1; /* port/game/bot_state.c */
         } else if (strcmp(argv[i], "--dump-frames") == 0 && i + 1 < argc) {
             dumpDir = argv[++i];
         } else if (strcmp(argv[i], "--memcard1") == 0 && i + 1 < argc) {

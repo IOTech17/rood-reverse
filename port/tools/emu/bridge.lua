@@ -231,6 +231,15 @@ local function state(frame)
             local cat = wc % 10
             local a = A.vs_main_artsStatus
             local got = rd(a + L["arts.learned"][1] + cat, 1, false)
+            if B.qa_arts_ready and got < 4 then
+                -- As bot_state.c qa_arts_ready (--qa-arts-ready): kills one
+                -- below the next art's requirement.
+                local want = rd(A.vs_main_artsPointsRequirements + (cat * 4 + got) * 2, 2, false) - 1
+                local o = a + L["arts.kills"][1] + cat * 2 - 0x80000000
+                if mem[o] + mem[o + 1] * 256 < want then
+                    mem[o], mem[o + 1] = want % 256, math.floor(want / 256)
+                end
+            end
             parts[#parts + 1] = string.format(',"arts":[%d,%d,%d,%d,%d]', wc, got,
                 rd(a + L["arts.kills"][1] + cat * 2, 2, false),
                 got < 4 and rd(A.vs_main_artsPointsRequirements + (cat * 4 + got) * 2, 2, false) or 0,
