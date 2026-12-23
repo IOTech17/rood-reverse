@@ -2705,6 +2705,15 @@ void func_8009DDF4(int arg0, SVECTOR* arg1)
     UNUSED int _[3];
     D_800F4538_t* temp_s0 = D_800F4538[arg0];
 
+#ifdef PLATFORM_PC
+    // Room 9/11: striking the crate stack lands here with an actor that has
+    // no model. The PS1 reads weaponDrawn from low RAM (all zero, checked in
+    // PCSX-Redux) and does nothing.
+    if (temp_s0 == NULL) {
+        return;
+    }
+#endif
+
     if (temp_s0->unk0.weaponDrawn
         && ((temp_s0->unk0.unkF == 0)
             || (!temp_s0->unk0.unkA_5 && !temp_s0->unk0.unkA_6
