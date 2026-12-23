@@ -34,6 +34,7 @@ SETTLE_FRAMES = 45     # frames to wait in a new room for its map
 CLIMB = 256            # highest step Ashley climbs by walking into it (measured)
 JUMP = 384             # highest step tried with a jump (from a crate: 320 works)
 CRATE_HEIGHT = 128     # a crate raises its tile by this much
+MAX_CRATE_MOVES = 6     # crate put-downs per room before giving up on crate plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
 PLATFORM_TIMEOUT = 900  # frames to wait for a cloudstone step before giving up on it
 SQUARE = 1 << 7        # jump (out of battle mode)
@@ -77,6 +78,7 @@ class Room:
         self.lockdoors = []          # door objects: [x, z, lock state, key item]
         self.crates = []             # crate actors as in the state (not the carried one)
         self.failed_plans = set()    # crate plans that did not work
+        self.crate_moves = 0         # crates put down in this room (cap: MAX_CRATE_MOVES)
         self.blocked_steps = set()   # ((x, z), (x, z)) learned to be impassable
         self.failed_doors = set()    # door indexes that could not be taken
         self.unreachable = set()     # door indexes with no path (until the room changes)
@@ -113,6 +115,7 @@ class Navigator:
         self.riding = None        # ("cs", platform, stop) while on a cloudstone
         self.plan = None          # crate plan being carried out (see plan_crate)
         self.items = set()        # ids of the misc items carried (keys, sigils)
+        self.flags = b""          # vs_main_stateFlags (the state sends them on change)
         self.no_plan = None       # situation in which plan_crate found nothing
         self.last_hp = None
         self.chests_done = set()  # (room, chest flag) given up on
@@ -170,6 +173,8 @@ class Navigator:
                            if a[3] == ROLE_LEVER and a[6] is not None]
         if "items" in s:
             self.items = {it[0] for it in s["items"]}
+        if s.get("flags"):
+            self.flags = bytes.fromhex(s["flags"])
         if s.get("ui") == 1 and room.w > 0:
             room.controlled = True
         if self.goal is not None and self.goal[0] == "lever" and s.get("ui") == UI_EVENT:
@@ -316,8 +321,9 @@ class Navigator:
             if not room.walkable(*nxt):
                 yield ("wall", nxt)
                 continue
-            if dx and dz and not (room.walkable(x + dx, z) and room.walkable(x, z + dz)):
-                continue
+            if dx and dz and not (room.walkable(x + dx, z) and room.walkable(x, z + dz)
+                                  and (x + dx, z) not in levers and (x, z + dz) not in levers):
+                continue  # no corner cutting (a lever's corner stops Ashley too)
             up = room.height(x, z) - room.height(*nxt)  # > 0: nxt is higher
             if carrying and up > CARRY_CLIMB:
                 continue  # with a crate in his arms Ashley neither climbs nor jumps
@@ -462,7 +468,14 @@ class Navigator:
         or as a door object whose key or sigil he does not carry), and not
         found impassable."""
         def object_locked(d):
-            return any((o[0], o[1]) == (d[0], d[1]) and o[2] in (1, 3) and o[3] not in self.items
+            # 146C.c func_80073AFC: a door object locked by a key or sigil
+            # opens when Ashley carries it or when flag item + 0x1B6 (the
+            # "used" flag of that key/sigil) is set; 9/17's door to The
+            # Gallows has flag 0x39D set from the start of the game.
+            def opens(o):
+                used = o[3] + 0x1B6
+                return o[3] in self.items or (used < len(self.flags) and self.flags[used])
+            return any((o[0], o[1]) == (d[0], d[1]) and o[2] in (1, 3) and not opens(o)
                        for o in room.lockdoors)
         return [(i, d) for i, d in enumerate(room.doors)
                 if i not in room.failed_doors and not locked(d) and not object_locked(d)]
@@ -578,8 +591,7 @@ class Navigator:
         door = [d for d in room.lockdoors if (d[0], d[1]) == nxt]
         jump = (nxt[0] != "cs" and room.walkable(*nxt)
                 and room.height(*here) - room.height(*nxt) > CLIMB)
-        timeout = (DOOR_OPEN_FRAMES if door and door[0][2] == 0
-                   else JUMP_TIMEOUT if jump else STEP_TIMEOUT)
+        timeout = (DOOR_OPEN_FRAMES if door else JUMP_TIMEOUT if jump else STEP_TIMEOUT)
         if self.step_start is None or self.step_start[0] != here:
             self.step_start = (here, frame)
         elif frame - self.step_start[1] > timeout:
@@ -588,8 +600,10 @@ class Navigator:
             self.goal, self.path, self.step_start = None, [], None
             return 0
         pad = self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
-        if door and door[0][2] == 0 and (frame - self.step_start[1]) % 20 == 10:
-            # A closed door: Cross opens it when Ashley faces it (146C.c).
+        if door and (frame - self.step_start[1]) % 20 == 10:
+            # A closed door: Cross opens it when Ashley faces it (146C.c
+            # func_80073AFC; a locked one only got here if open_doors found
+            # its key or its "used" flag).
             pad = CROSS
         if jump and self.camera() is not None and (frame - self.step_start[1]) % 30 == 10:
             pad |= SQUARE  # too high to climb: jump at it, the grab pulls Ashley up
@@ -647,6 +661,8 @@ class Navigator:
         wanted += [("lever at %s" % (v[0],), t) for t, v in self.lever_stands(room).items()]
         if not wanted or not room.crates:
             return None
+        if room.crate_moves >= MAX_CRATE_MOVES:
+            return None  # the planner's model does not match this room
         saved = dict(room.objects)
         best = None
         try:
@@ -812,6 +828,10 @@ class Navigator:
                     p["phase"] = "to_drop"
                 else:
                     self.log(frame, "crate put down on %s" % (p["dst"],))
+                    # The model said this would work: if it did not, the next
+                    # plan must not just carry the crate back (9/11 ping-pong).
+                    room.failed_plans.add((p["dst"], p["src"]))
+                    room.crate_moves += 1
                     self.plan, self.path, self.goal = None, [], None
                 return 0
             return CROSS if frame % 30 == 0 else 0

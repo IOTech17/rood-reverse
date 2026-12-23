@@ -25,6 +25,26 @@ extern int D_800F55F8;      /* 5BF94.c: effect particles in use */
 extern int D_800F55F0;      /* 5BF94.c: particle pool size */
 short getEventState(void);  /* 4DEA8.c: 4 while event scripts run */
 int func_8008A4FC(void);     /* 146C.c: save point id under Ashley, 0 = none */
+MpdTile* getRoomTile(u_int x, u_int z, int surface); /* 146C.c */
+
+/* func_8008A4FC dereferences the tile under Ashley without a check: the
+   game only calls it while that tile exists, but during a room change
+   Ashley's tile already belongs to the next room (seen entering zone 12
+   from 9/17: segfault). Look the tile up the same way first. */
+static int save_point_id(void)
+{
+    vs_ActorPosition p;
+    u_int flags = vs_battle_getActorFlags(0);
+    MpdTile* tile;
+
+    vs_battle_getActorPosition(0, &p);
+    if (flags & 0x70000) {
+        tile = getRoomTile(0, 0, (flags & 0x70000) >> 16);
+    } else {
+        tile = getRoomTile(p.unk0.unk0.x, p.unk0.unk0.z, p.unk0.unk0.surface);
+    }
+    return tile != NULL ? func_8008A4FC() : 0;
+}
 
 /* Emulated PS1 RAM (pc_platform.h): heap objects live here. */
 #define RAM_START 0x80000000u
@@ -86,8 +106,8 @@ static int room_state(char* buf, int len, int cap)
         n = r->header.sectionALen / sizeof *r->sectionA;
         for (i = 0; i < n; ++i) {
             MpdRoomSectionA* d = &r->sectionA[i];
-            snprintf(item, sizeof item, "%s[%d,%d,%d,%d]", i ? "," : "", d->unk0.unk0,
-                d->unk0.unk2, d->unk0.unk8.lock.state, d->keyOrSigil);
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d]", i ? "," : "", d->unk0.unk0,
+                d->unk0.unk2, d->unk0.unk8.lock.state, d->keyOrSigil, d->unkE, d->unk12);
             len = put(buf, len, cap, item);
         }
     }
@@ -192,8 +212,9 @@ static int room_state(char* buf, int len, int cap)
  *             ...] (section13; 146C.c func_80074950: Cross opens one when
  *             Ashley faces it from side `side` (a facing quadrant) and its
  *             flag (+0x3C0) is still 0; opened = that flag is set)
- *   lockdoors [[tile x, tile z, lock state, key or sigil item], ...]: door
- *             objects (lock state 1 or 3: locked; 146C.c func_8008BC04 area)
+ *   lockdoors [[tile x, tile z, lock state, key or sigil item, unkE, unk12],
+ *             ...]: door objects (lock state 1 or 3: locked; Cross handles a
+ *             door only while unkE and unk12 are 0: 146C.c func_80073AFC)
  *   cloudstones [[x, y, z, docked, toWaypoint, rider, needsRider, stopped,
  *             [[wx, wy, wz, wait], x4]], ...]: moving platforms (world units;
  *             waypoints raw)
@@ -251,7 +272,7 @@ int pc_bot_state(char* buf, int cap, long frame)
 
     ashley = vs_battle_actors[0];
     if (D_800F196C == 1 && in_ram(ashley, sizeof *ashley)) {
-        snprintf(item, sizeof item, ",\"save_point\":%d", func_8008A4FC());
+        snprintf(item, sizeof item, ",\"save_point\":%d", save_point_id());
         len = put(buf, len, cap, item);
     }
     if (in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)) {

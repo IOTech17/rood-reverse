@@ -93,8 +93,9 @@ local function room_state(parts)
     if in_ram(da, nda) then
         for i = 0, math.floor(nda / L["lockdoor.size"]) - 1 do
             local d = da + i * L["lockdoor.size"]
-            list[#list + 1] = string.format("[%d,%d,%d,%d]", field(d, "lockdoor.x"),
-                field(d, "lockdoor.z"), field(d, "lockdoor.state"), field(d, "lockdoor.key"))
+            list[#list + 1] = string.format("[%d,%d,%d,%d,%d,%d]", field(d, "lockdoor.x"),
+                field(d, "lockdoor.z"), field(d, "lockdoor.state"), field(d, "lockdoor.key"),
+                field(d, "lockdoor.unkE"), field(d, "lockdoor.unk12"))
         end
     end
     parts[#parts + 1] = ',"lockdoors":[' .. table.concat(list, ",") .. "]"
@@ -201,6 +202,15 @@ local function state(frame)
                 field(stats, "stats.currentHP"), field(stats, "stats.maxHP"),
                 field(stats, "stats.currentMP"), field(stats, "stats.maxMP"),
                 field(stats, "stats.actionDelay"))
+            -- As bot_state.c: [shield, accessory, [armour of the 6 limbs]].
+            local limbs = {}
+            for i = 0, 5 do
+                limbs[#limbs + 1] = tostring(field(stats + i * L["stats.limbSize"],
+                    "stats.limb0ArmorId"))
+            end
+            parts[#parts + 1] = string.format(',"equip":[%d,%d,[%s]]',
+                field(stats, "stats.shieldId"), field(stats, "stats.accessoryId"),
+                table.concat(limbs, ","))
         end
     end
     local model = rd(A.D_800F4538, 4, false)

@@ -70,6 +70,11 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("stats.currentMP", vs_ActorStats, currentMP);
     FIELD("stats.maxMP", vs_ActorStats, maxMP);
     FIELD("stats.actionDelay", vs_ActorStats, actionDelay);
+    FIELD("stats.shieldId", vs_ActorStats, shield.base.id);
+    FIELD("stats.accessoryId", vs_ActorStats, accessory.accessory.id);
+    FIELD("stats.limb0ArmorId", vs_ActorStats, limbs[0].armor.armor.id);
+    len += snprintf(buf + len, cap - len, ",\"stats.limbSize\":%u",
+        (unsigned)sizeof(((vs_ActorStats*)0)->limbs[0]));
     FIELD("model.x", D_800F4538_t, unk0.position.vx);
     FIELD("model.y", D_800F4538_t, unk0.position.vy);
     FIELD("model.z", D_800F4538_t, unk0.position.vz);
@@ -105,6 +110,8 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("lockdoor.z", MpdRoomSectionA, unk0.unk2);
     FIELD("lockdoor.state", MpdRoomSectionA, unk0.unk8.lock.state);
     FIELD("lockdoor.key", MpdRoomSectionA, keyOrSigil);
+    FIELD("lockdoor.unkE", MpdRoomSectionA, unkE);
+    FIELD("lockdoor.unk12", MpdRoomSectionA, unk12);
     SIZE("lockdoor.size", MpdRoomSectionA);
     FIELD("cmap.width", MpdRoomCollisionMapSection, width);
     FIELD("cmap.height", MpdRoomCollisionMapSection, height);

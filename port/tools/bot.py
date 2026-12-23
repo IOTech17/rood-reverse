@@ -52,6 +52,7 @@ START_RETRY = 600       # frames between Start presses while still on the title
 REACH = 330             # world units: starting guess for the attack reach
 MIN_REACH = 96          # never close in further than this
 MISSES_TO_SHRINK = 2    # attacks in a row that hurt nobody before closing in
+ENEMY_BELOW = 128       # enemy this far below Ashley: approach by path, not straight
 ATTACK_PERIOD = 45      # frames between attack attempts
 KEEP_BAND = 60          # --keep-distance: tolerance around the distance
 TRY_FRAMES = 12         # frames to hold a direction before judging it
@@ -60,6 +61,7 @@ EXPLORE_TURN = 240      # frames before picking a new exploration direction
 STUCK_FRAMES = 24       # frames without moving that count as blocked
 TILE = 128              # world units per floor tile (used to track visits)
 LOOT_WAIT = 30          # frames before taking a chest's items (the list must be up)
+LOOT_TRIES = 8          # Square presses (30 frames apart) before closing anyway
 CHASE_GIVE_UP = 300     # frames without getting closer to an enemy before ignoring it
 IGNORE_FRAMES = 1800    # how long such an enemy is ignored
 HEAL_BELOW = 0.5        # heal when HP drops under this share of max HP
@@ -97,7 +99,26 @@ HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 # = 7 once it is open). The entry is found by trial: K presses of Down then
 # Circle, backing out with Cross when the wrong submenu opened. Inside Data,
 # Circle walks Save -> slot 1 -> file 1 -> confirm; the save is done when the
-# card image holds the save file.
+# card image changed and holds the save file. With --save-room Z/R the bot
+# saves only on that room's save point, which it finds by walking the room's
+# tiles until the state reports one (--load + --save: the loaded card is
+# copied to the --save card first, so the input card is never written).
+# Equipping (after a chest): Triangle opens COMMAND (Items first), Circle
+# opens Items with the cursor on Options > Equip, Circle opens the slot list
+# (Weapon, Shield, R.Arm, L.Arm, Head, Body, Legs, Accessory; cursor on
+# Weapon). Down x slot, Circle opens that slot's list [current or NONE,
+# others...], Down, Circle equips the first other item. Cross backs out to
+# the field. Closed loop: the "equip" state ([shield, accessory, [armour of
+# the 6 limbs]]) must change, else one retry, then the slot is given up.
+EQUIP_SLOTS = (
+    # name, Downs from Weapon, still wanted (on the equip state)
+    ("shield", 1, lambda e: e[0] == 0),            # nothing on the shield slot
+    # R.Arm is limbs[1] in the state (the glove from 9/16 lands there).
+    ("right arm", 2, lambda e: e[2][0] == 191 and e[2][1] == 191),  # starting Bandages
+)
+EQUIP_STEP = 40         # frames between presses in the equip menus
+EQUIP_TRIES = 2
+
 SAVE_NAME = b"BASLUS-01040VAG1"
 MENU_DATA = 7
 SAVE_STEP = 40          # frames between presses in the save menus
@@ -151,6 +172,13 @@ class Bot:
         self.save_step = 0         # press counter inside the current phase
         self.save_done = False
         self.save_menu_seen = None
+        self.save_room = None      # --save-room: (zone, room) to save in
+        self.equip_wanted = False  # a chest was looted: try the equipment
+        self.equip_job = None      # [slot index, try, start frame, sequence]
+        self.equip_given_up = set()
+        self.data_presses = 0      # presses since the Data menu opened
+        self.save_card_before = None  # card bytes before saving
+        self.save_seek = set()     # tiles of the save room walked while seeking
         self.load_card = None      # --load: card image to continue from
         self.load_logged = False
         self.explore_dir = 0
@@ -171,6 +199,7 @@ class Bot:
         self.held = 0              # buttons sent for the previous frame
         self.chase = None          # [enemy slot, frame, best distance] while approaching
         self.loot_start = None     # frame a chest's item list appeared
+        self.loot_items = None     # the items when it appeared
         self.heal_downs = 0        # Down taps to the Cure item in the item menu
         self.out_of_cures = False
         self.ignored = {}          # enemy slot -> frame until which it is ignored
@@ -298,18 +327,92 @@ class Bot:
         self.backing_out = HEAL_BACK_OUT * 10
         return 0
 
+    def equip(self, s, frame):
+        """After a chest: put new gear on the slots of EQUIP_SLOTS that
+        still want it. Returns the buttons to hold, or None when idle."""
+        e = s.get("equip")
+        if self.equip_job is None:
+            if not self.equip_wanted or e is None or s.get("ui") != UI_FREE or "pos" not in s:
+                return None
+            if any(x[1] > 0 and x[6] != ROLE_LEVER for x in s.get("enemies", [])):
+                return None
+            if s.get("carrying") or self.nav.wants_weapon():
+                return None
+            todo = [i for i, (_, _, want) in enumerate(EQUIP_SLOTS)
+                    if want(e) and i not in self.equip_given_up]
+            if not todo:
+                self.equip_wanted = False
+                return None
+            i = todo[0]
+            seq = (["triangle", "circle", "circle"] + ["down"] * EQUIP_SLOTS[i][1]
+                   + ["circle", "down", "circle"])
+            self.equip_job = [i, 1, frame, seq, e]
+            self.log(frame, "equipping the %s (equip %s)" % (EQUIP_SLOTS[i][0], e))
+        i, tries, start, seq, before = self.equip_job
+        name, _, want = EQUIP_SLOTS[i]
+        k, r = divmod(frame - start, EQUIP_STEP)
+        if k < len(seq):
+            return buttons(seq[k]) if r == 0 else 0
+        if s.get("ui") != UI_FREE:
+            return buttons("cross") if r == 0 else 0  # back out to the field
+        if e is not None and not want(e):
+            self.log(frame, "equipped the %s: equip %s -> %s" % (name, before, e))
+            self.equip_job = None
+        elif tries < EQUIP_TRIES:
+            self.equip_job = [i, tries + 1, frame, seq, before]
+        else:
+            self.log(frame, "equip failed for the %s (equip %s)" % (name, e))
+            self.equip_given_up.add(i)
+            self.equip_job = None
+        return 0
+
+    def card_bytes(self):
+        try:
+            with open(self.save_card, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def seek_save_point(self, s, frame):
+        """In the --save-room room: walk to the nearest tile not walked yet
+        until Ashley stands on the save point. None while fighting or when
+        the room is not mapped yet (the normal play then goes on)."""
+        if s.get("ui") != UI_FREE or "pos" not in s:
+            return None
+        if any(e[1] > 0 and e[6] != ROLE_LEVER for e in s.get("enemies", [])):
+            return None
+        room = self.nav.rooms.get(tuple(s["room"]))
+        if room is None or not room.w:
+            return None
+        here = self.nav.tile_of(s["pos"])
+        self.save_seek.add(here)
+        todo = [(x, z) for z in range(room.h) for x in range(room.w)
+                if room.walkable(x, z) and (x, z) not in self.save_seek
+                and not any((d[0], d[1]) == (x, z) for d in room.doors)]
+        for t in sorted(todo, key=lambda t: abs(t[0] - here[0]) + abs(t[1] - here[1])):
+            path = self.nav.find_path(room, here, [t])
+            if path:
+                if self.nav.camera() is None:
+                    return navigator.PROBE_ORDER[(frame // 20) % 4]
+                return self.nav.move_toward(s, frame, path[0][0] * 128 + 64,
+                                            path[0][1] * 128 + 64)
+            self.save_seek.add(t)  # unreachable: do not try it again
+        return None
+
     def save(self, s, frame):
         """--save: on the first save point, saves to file 1 of slot 1.
         Returns the buttons to hold, or None when not saving."""
         if self.save_card is None or self.save_done:
             return None
         if self.save_start is None:
-            if not (s.get("save_point") and s.get("ui") == UI_FREE and s.get("delay") == 0):
+            if self.save_room is not None and tuple(s.get("room", ())) != self.save_room:
                 return None
+            if not (s.get("save_point") and s.get("ui") == UI_FREE and s.get("delay") == 0):
+                return self.seek_save_point(s, frame) if self.save_room is not None else None
             self.save_start, self.save_step = frame, 0
             self.log(frame, "saving: opening the menu on save point %d" % s["save_point"])
         t = frame - self.save_start
-        if card_has_save(self.save_card):
+        if card_has_save(self.save_card) and self.card_bytes() != self.save_card_before:
             self.save_done = True
             self.log(frame, "saved: %s is on the card" % SAVE_NAME.decode())
             self.backing_out = HEAL_BACK_OUT * 10
@@ -329,7 +432,15 @@ class Bot:
         # Bit 6 marks a submenu opened from the main menu (battleUi.h
         # menuStateOpenedFromMainMenu): compare the menu id only.
         if menu is not None and (menu & 0x3F) == MENU_DATA:
-            return buttons("circle")       # Save, slot, file, confirm...
+            # Circle: Save, slot 1, file 1. A card that already holds a save
+            # then asks "Overwrite the file?" with the cursor on NO, so Up and
+            # Circle alternate from then on (Up on the file list is harmless:
+            # file 1 is the top row).
+            self.data_presses += 1
+            if self.data_presses > 3 and self.data_presses % 2 == 0:
+                return buttons("up")
+            return buttons("circle")
+        self.data_presses = 0
         if s.get("ui") == UI_FREE:
             self.save_step = 0
             return buttons("triangle")     # open the main menu
@@ -363,6 +474,9 @@ class Bot:
             healing = self.heal(s, frame)
             if healing is not None:
                 return healing
+            equipping = self.equip(s, frame)
+            if equipping is not None:
+                return equipping
         if self.load_card is not None:
             if not s.get("in_game"):
                 # --load: Continue is preselected on the title when the card
@@ -386,13 +500,18 @@ class Bot:
         attacking = self.attack_step > 0  # the targeting sphere changes ui
         if ui == UI_CHEST and s.get("menu") == MENU_LOOT:
             # A chest's item list: take everything, then close it.
+            # Closed loop: the PS1 list takes input later than the port's (in
+            # PCSX-Redux a Square 30 frames in was ignored), so Square is
+            # repeated until the items change, and only then Cross closes.
             if self.loot_start is None:
                 self.loot_start = frame
+                self.loot_items = s.get("items")
                 self.log(frame, "chest opened in zone %d room %d" % tuple(s["room"]))
             t = frame - self.loot_start
-            if t == LOOT_WAIT:
-                return buttons("square")
-            return buttons("cross") if t > LOOT_WAIT + 40 and t % 40 == 0 else 0
+            taken = s.get("items") != self.loot_items or t > LOOT_WAIT + LOOT_TRIES * 30
+            if not taken:
+                return buttons("square") if t >= LOOT_WAIT and (t - LOOT_WAIT) % 30 == 0 else 0
+            return buttons("cross") if t % 40 == 0 else 0
         if ui == UI_CHEST and s.get("menu") in MENU_CONTAINER:
             if self.loot_start is None:
                 self.loot_start = frame
@@ -402,6 +521,7 @@ class Bot:
             return 0  # the lid is opening
         if self.loot_start is not None and ui != UI_CHEST:
             self.loot_start = None
+            self.equip_wanted = True
             self.log(frame, "chest closed; items now %s" % s.get("items"))
         breaking = self.nav.wants_weapon() and ui in UI_BATTLE  # striking a crate
         if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking
@@ -467,6 +587,13 @@ class Bot:
         if self.attack_hp is not None:
             self.judge_attack(enemy_hp, frame)
         if self.nav.camera() is not None:
+            if target[4] - ay > ENEMY_BELOW:
+                # The enemy is below Ashley's ledge (the Minotaur in 12/0):
+                # walking straight at him can slide along the edge, so follow
+                # a path down to his tile (paths may drop from ledges).
+                pad = self.path_toward(s, frame, target)
+                if pad is not None:
+                    return pad
             return self.nav.pad_toward(target[3] - ax, target[5] - az)
         if self.dir_start_dist is None:
             self.dir_start_dist, self.dir_since = dist, frame
@@ -475,6 +602,21 @@ class Bot:
                 self.dir_index = (self.dir_index + 1) % len(DIRECTIONS)
             self.dir_start_dist, self.dir_since = dist, frame
         return buttons(*DIRECTIONS[self.dir_index])
+
+    def path_toward(self, s, frame, target):
+        """Next move of a navigator path from Ashley's tile to the target's
+        tile or a tile next to it; None when the room is not mapped or no
+        path exists."""
+        room = self.nav.rooms.get(tuple(s.get("room", ())))
+        if room is None or not room.w:
+            return None
+        here = self.nav.tile_of(s["pos"])
+        tx, tz = int(target[3]) // 128, int(target[5]) // 128
+        goals = [(tx + dx, tz + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
+        path = self.nav.find_path(room, here, [g for g in goals if room.walkable(*g)])
+        if not path:
+            return None
+        return self.nav.move_toward(s, frame, path[0][0] * 128 + 64, path[0][1] * 128 + 64)
 
     def hold_distance(self, dist, frame):
         """--keep-distance: stays about self.keep units from the nearest
@@ -647,6 +789,9 @@ def main():
     p.add_argument("--save", metavar="CARD",
                    help="save at the first save point to file 1 of this memory card "
                         "image (also inserted in slot 1)")
+    p.add_argument("--save-room", metavar="ZONE/ROOM",
+                   help="with --save: save only on the save point of this room "
+                        "(e.g. 9/17), found by walking the room")
     p.add_argument("--load", metavar="CARD",
                    help="continue from the save on this memory card image (inserted in "
                         "slot 1) instead of starting a New Game")
@@ -700,7 +845,9 @@ def main():
             sys.exit("--fast needs the deterministic headless mode (no --window/--realtime)")
         cmd.append("--fast")
     if args.save and args.load:
-        sys.exit("--save and --load: use one memory card option at a time")
+        if os.path.abspath(args.save) == os.path.abspath(args.load):
+            sys.exit("--save and --load: give two different card files")
+        shutil.copyfile(args.load, args.save)  # never write the input card
     if args.save or args.load:
         cmd += ["--memcard1", args.save or args.load]
     cmd += args.game_args
@@ -718,6 +865,10 @@ def main():
     bot, start, last, game = BOT_CLASS(), time.time(), None, None
     bot.keep = args.keep_distance
     bot.save_card = args.save
+    if args.save:
+        bot.save_card_before = bot.card_bytes()
+    if args.save_room:
+        bot.save_room = tuple(int(v) for v in args.save_room.split("/"))
     bot.load_card = args.load
     if args.nav_memory and os.path.exists(args.nav_memory):
         with open(args.nav_memory) as f:
