@@ -437,6 +437,17 @@ static int getBonePosition(int actorId, int bone, SVECTOR* position, enum BonePo
     return 0;
 }
 
+#ifdef PLATFORM_PC
+/* The callers dereference a NULL result without checking (e.g. a weapon
+ * bone of an enemy without a weapon model: the crossbow art Sanctus Flare
+ * on an enemy). The PS1 then reads RAM 0x00-0x1F, all zeros in game (seen
+ * in PCSX-Redux); the PC has no memory there, so return zeros instead. */
+static MATRIX boneMatrixNone;
+#define BONE_MATRIX_NONE (&boneMatrixNone)
+#else
+#define BONE_MATRIX_NONE NULL
+#endif
+
 static MATRIX* getBoneWorldMatrix(int actorId, int bone, MATRIX* unused)
 {
     MATRIX zeroTranslation;
@@ -448,7 +459,7 @@ static MATRIX* getBoneWorldMatrix(int actorId, int bone, MATRIX* unused)
         D_800F45E0_t* object = D_800F45E0[actorId];
 
         if (object == NULL) {
-            return NULL;
+            return BONE_MATRIX_NONE;
         }
 
         scratch->matrix = object->bones[bone];
@@ -456,7 +467,7 @@ static MATRIX* getBoneWorldMatrix(int actorId, int bone, MATRIX* unused)
         vs_WepModels* weapon = vs_battle_wepModels[actorId * 2];
 
         if (weapon == NULL) {
-            return NULL;
+            return BONE_MATRIX_NONE;
         }
 
         scratch->matrix = *(weapon->unk20 + bone - 0x3F);
