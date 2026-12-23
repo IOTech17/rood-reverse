@@ -1192,6 +1192,19 @@ void func_800AEF94(MATRIX* camera)
         }
 
         if (actor->unk0.unk9_5) {
+#ifdef PLATFORM_PC
+            /* Game bug: the zone 19 scene after the Minotaur keeps an object
+             * attached to a bone of actor slot 2 after that slot was freed.
+             * The PS1 then uses low RAM (BIOS jump code; 0xAC for bone 2) as
+             * the parent matrix, whose huge translation puts the object far
+             * off-screen. Use the same values (read in PCSX-Redux). */
+            if (D_800F4538[actor->unk0.unk12] == NULL) {
+                static MATRIX lowRam = { { { 0, 0, 0x292C }, { 0x2408, 0x0008, 0x0100 },
+                                             { 0, 0, 0 } },
+                    { 0x2408294C, 0x01000008, 0 } };
+                func_800B28A8(actor, &lowRam, 0);
+            } else
+#endif
             func_800B28A8(
                 actor, &D_800F4538[actor->unk0.unk12]->bones[actor->unk0.unk13], 0);
         } else {
