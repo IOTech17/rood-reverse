@@ -100,7 +100,7 @@ static int room_state(char* buf, int len, int cap)
             vs_Warp* w = &r->doorSection[i];
             int locked = ((u_char*)&vs_main_stateFlags)[w->unlockFlag] < w->unlockValue;
             snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "",
-                w->targetTile.x, w->targetTile.z, w->targetTile.surface, w->zndId, w->mpdId,
+                w->triggerTile.x, w->triggerTile.z, w->triggerTile.surface, w->zndId, w->mpdId,
                 locked, w->unlockFlag, w->unlockValue);
             len = put(buf, len, cap, item);
         }
@@ -214,8 +214,8 @@ static int room_state(char* buf, int len, int cap)
  *   items     [[id, count], ...] misc (consumable) items carried
  *   misc_list [cursor row, [id, ...]] while an item list is open: the misc
  *             items in list order (only meaningful for the MISC list)
- *   rows      [[id, y, selected], ...] menu rows on screen (the COMMAND
- *             menu is rows 2-9; selected marks its cursor)
+ *   rows      [[id, y, highlighted], ...] menu rows on screen (the COMMAND
+ *             menu is rows 2-9; highlighted marks its cursor)
  *   effect    id of the last action effect requested (D_800F5230.effectId:
  *             attacks, techniques and spells of anyone in the fight)
  *   actors    [[slot, id, subType, role, tile x, tile z, x, y, z, object], ...]
@@ -442,7 +442,7 @@ int pc_bot_state(char* buf, int cap, long frame)
         }
     }
     if (vs_battle_menuItems != NULL) {
-        /* Menu rows on screen: [[id, y, selected], ...] (vs_battle_menuItems;
+        /* Menu rows on screen: [[id, y, highlighted], ...] (vs_battle_menuItems;
          * the COMMAND menu remembers its cursor: find it here). */
         len = put(buf, len, cap, ",\"rows\":[");
         first = 1;
@@ -451,7 +451,7 @@ int pc_bot_state(char* buf, int cap, long frame)
             if (m->state == 0) {
                 continue;
             }
-            snprintf(item, sizeof item, "%s[%d,%d,%d]", first ? "" : ",", i, m->y, m->selected);
+            snprintf(item, sizeof item, "%s[%d,%d,%d]", first ? "" : ",", i, m->y, m->highlighted);
             len = put(buf, len, cap, item);
             first = 0;
         }

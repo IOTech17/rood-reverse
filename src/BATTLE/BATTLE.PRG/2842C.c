@@ -12,6 +12,7 @@
 #include "gpu.h"
 #include "scratch.h"
 #include <abs.h>
+#include "src/include/uiTexture.h"
 #include <memory.h>
 #include <rand.h>
 #include <stdio.h>
@@ -213,7 +214,7 @@ int func_80094E18(int, int, D_800F1BAC_t*);
 void func_8009506C(int, int, D_800F1BAC_t*);
 void func_80095258(int, int, D_800F1BAC_t*);
 void func_800957D0(int, int, int);
-void func_800958A4(int, int, D_800F1BAC_t*);
+static void renderBattleAbilityTimingLabel(int, int, D_800F1BAC_t*);
 static void renderChainCountLabel(int, int, D_800F1BAC_t*);
 void func_80095C18(int, int);
 int func_80096254(int, int);
@@ -1871,7 +1872,7 @@ void func_800941FC(void)
             }
             break;
         case 4:
-            func_800958A4(44, 48, label);
+            renderBattleAbilityTimingLabel(44, 48, label);
             label->unkB += vs_gametime_vblanksPerFrame / 2;
 
             if (label->unkB >= 46) {
@@ -2073,11 +2074,13 @@ void func_80094B0C(int x, int y, D_800F1BAC_t* p)
         setXY4(prim, x, digitY - 6, x + 8, digitY - 6, x, digitY + 6, x + 8, digitY + 6);
         setShadeTex(prim, 0);
         setRGB0(prim, colors[color].r, colors[color].g, colors[color].b);
-        setUV4(prim, (p->displayText[i] - '0') * 8 + 64, 0,
-            (p->displayText[i] - '0') * 8 + 72, 0, (p->displayText[i] - '0') * 8 + 64, 12,
-            (p->displayText[i] - '0') * 8 + 72, 12);
-        setTPage(prim, 0, 0, 768, 0);
-        setClut(prim, 832, 223);
+        setUV4(prim, (p->displayText[i] - '0') * 8 + vs_uiU(digitLarge),
+            vs_uiV(digitLarge), (p->displayText[i] - '0') * 8 + vs_uiU(digitLarge) + 8,
+            vs_uiV(digitLarge), (p->displayText[i] - '0') * 8 + vs_uiU(digitLarge),
+            vs_uiV2(digitLarge), (p->displayText[i] - '0') * 8 + vs_uiU(digitLarge) + 8,
+            vs_uiV2(digitLarge));
+        vs_uiSetTPage(prim, 0, tex0);
+        vs_uiSetClut(prim, digitLarge);
         AddPrim(VS_SCRATCH->depthOt - 20, prim++);
     }
 
@@ -2097,16 +2100,20 @@ int func_80094E18(int x, int y, D_800F1BAC_t* p)
     setShadeTex(prim, 1);
     setUV4(prim, rect->x, rect->y, rect->x + rect->w, rect->y, rect->x, rect->y + 12,
         rect->x + rect->w, rect->y + 12);
-    setTPage(prim, 0, 0, 448, 256);
-    setClut(prim, 976, 220);
+    vs_uiSetTPage(prim, 0, tex1);
+    vs_uiSetClutAt(prim, VS_UI_CLUT_11);
     sign = (sign & 0x8000) ? 0 : 8;
     AddPrim(VS_SCRATCH->depthOt - 20, prim++);
     x += rect->w + 4;
     setPolyFT4(prim);
-    setXY4(prim, x, y - 5, x + 8, y - 5, x, y + 5, x + 8, y + 5);
-    setUV4(prim, sign + 154, 76, sign + 162, 76, sign + 154, 86, sign + 162, 86);
-    setTPage(prim, 0, 0, 768, 0);
-    setClut(prim, 864, 223);
+    setXY4(prim, x, y - vs_uiH(fontMinus) / 2, x + vs_uiW(fontMinus),
+        y - vs_uiH(fontMinus) / 2, x, y + vs_uiH(fontMinus) / 2, x + vs_uiW(fontMinus),
+        y + vs_uiH(fontMinus) / 2);
+    setUV4(prim, sign + vs_uiU(fontMinus), vs_uiV(fontMinus), sign + vs_uiU2(fontMinus),
+        vs_uiV(fontMinus), sign + vs_uiU(fontMinus), vs_uiV2(fontMinus),
+        sign + vs_uiU2(fontMinus), vs_uiV2(fontMinus));
+    vs_uiSetTPage(prim, 0, tex0);
+    vs_uiSetClut(prim, fontMinus);
     setShadeTex(prim, 1);
     AddPrim(VS_SCRATCH->depthOt - 20, prim++);
     VS_SCRATCH->nextPrim = prim;
@@ -2145,8 +2152,8 @@ void func_8009506C(int arg0, int arg1, D_800F1BAC_t* arg2)
                 D_800E8640[i].y + 10, D_800E8640[i].x + D_800E8640[i].w,
                 D_800E8640[i].y + 10);
             setSemiTrans(prim, 1);
-            setTPage(prim, 0, 0, 768, 0);
-            setClut(prim, 864, 223);
+            vs_uiSetTPage(prim, 0, tex0);
+            vs_uiSetClutAt(prim, VS_UI_CLUT_2);
             AddPrim(VS_SCRATCH->depthOt - 20, prim++);
         }
 
@@ -2242,11 +2249,11 @@ void func_80095258(int x, int y, D_800F1BAC_t* p)
             setSemiTrans(prim, 1);
 
             if (step != 4) {
-                setTPage(prim, 0, 1, 448, 256);
-                setClut(prim, 960, 220);
+                vs_uiSetTPage(prim, 1, tex1);
+                vs_uiSetClutAt(prim, VS_UI_CLUT_8);
             } else {
-                setTPage(prim, 0, 0, 448, 256);
-                setClut(prim, 976, 220);
+                vs_uiSetTPage(prim, 0, tex1);
+                vs_uiSetClutAt(prim, VS_UI_CLUT_11);
             }
 
             AddPrim(VS_SCRATCH->depthOt - 20, prim++);
@@ -2269,8 +2276,10 @@ void func_800957D0(int arg0, int arg1, int arg2)
     arg2 <<= 4;
     setXY4(
         prim, arg0, arg1 - 5, arg0 + 16, arg1 - 5, arg0, arg1 + 5, arg0 + 16, arg1 + 5);
-    setUV4(
-        prim, arg2 + 0x40, 0x30, arg2 + 0x50, 0x30, arg2 + 0x40, 0x3A, arg2 + 0x50, 0x3A);
+    setUV4(prim, arg2 + vs_uiU(statusTextStrike), vs_uiV(statusTextStrike),
+        arg2 + vs_uiU2(statusTextStrike), vs_uiV(statusTextStrike),
+        arg2 + vs_uiU(statusTextStrike), vs_uiV2(statusTextStrike),
+        arg2 + vs_uiU2(statusTextStrike), vs_uiV2(statusTextStrike));
     prim->tpage = 0x17;
     prim->clut = 0x373E;
     setShadeTex(prim, 1);
@@ -2278,7 +2287,7 @@ void func_800957D0(int arg0, int arg1, int arg2)
     p->nextPrim = prim;
 }
 
-void func_800958A4(int x, int y, D_800F1BAC_t* p)
+static void renderBattleAbilityTimingLabel(int x, int y, D_800F1BAC_t* label)
 {
     char* timing[] = { "$TOO   FAST!", "$FAST!", "", "$SLOW!", "$TOO   SLOW!" };
     char* success[] = { "$COOL!", "$GOOD!", "$EXCELLENT!", "$RIGHT   ON!", "$PERFECT!",
@@ -2288,19 +2297,19 @@ void func_800958A4(int x, int y, D_800F1BAC_t* p)
         vs_getRGB888(64, 128, 64), vs_getRGB888(96, 128, 32), vs_getRGB888(128, 128, 0) };
     int step;
 
-    if (p->unkB < 4) {
-        step = p->unkB;
+    if (label->unkB < 4) {
+        step = label->unkB;
         x -= offsets[step];
-    } else if (p->unkB >= 42) {
-        step = 45 - p->unkB;
+    } else if (label->unkB >= 42) {
+        step = 45 - label->unkB;
         x -= offsets[step];
     }
 
-    if (p->unkC != 2) {
-        vs_battle_renderTextRawColor(
-            timing[p->unkC], vs_getXY_2(x, y), colors[p->unkC], VS_SCRATCH->depthOt - 16);
+    if (label->unkC != 2) {
+        vs_battle_renderTextRawColor(timing[label->unkC], vs_getXY_2(x, y),
+            colors[label->unkC], VS_SCRATCH->depthOt - 16);
     } else {
-        vs_battle_renderTextRawColor(success[p->displayTextLen], vs_getXY_2(x, y),
+        vs_battle_renderTextRawColor(success[label->displayTextLen], vs_getXY_2(x, y),
             vs_getRGB888(64, 128, 64), VS_SCRATCH->depthOt - 16);
     }
 }
@@ -2402,8 +2411,8 @@ void func_80095C18(int actor, int kind)
         case 3:
             while (kind) {
                 --kind;
-                vs_battle_setSprite(128, xy + kind * 6 + D_80068F94[side], vs_getWH(5, 5),
-                    ot)[4] = vs_getUV0Clut(90, 18, 992, 220);
+                vs_battle_setSprite(128, xy + kind * 6 + D_80068F94[side],
+                    vs_uiWH(emotePip), ot)[4] = vs_uiUV0Clut(emotePip);
             }
             break;
         case 4:
@@ -2436,20 +2445,21 @@ void func_80095C18(int actor, int kind)
             }
 
             side += 2;
-            vs_battle_setSprite(128, xy + D_80068F94[side], vs_getWH(7, 12), ot)[4] =
-                vs_getUV0Clut(152, 17, 992, 220);
+            vs_battle_setSprite(128, xy + D_80068F94[side], vs_uiWH(emoteAlert), ot)[4] =
+                vs_uiUV0Clut(emoteAlert);
             break;
         case 5:
             vs_battle_setSprite(128, xy + D_80068F94[side] + vs_getXY(2, -3),
-                vs_getWH(16, 16), ot)[4] = vs_getUV0Clut(152, 32, 992, 220);
+                vs_uiWH(emoteHeart), ot)[4] = vs_uiUV0Clut(emoteHeart);
             break;
         case 6:
             side += 4;
             break;
         case 7:
-            prim = vs_battle_setSprite(128, xy + vs_getXY(0, -22), vs_getWH(7, 12), ot);
-            prim[1] = _get_mode(0, 0, getTPage(0, 0, 448, 256));
-            prim[4] = vs_getUV0Clut(183, 17, 992, 220);
+            prim = vs_battle_setSprite(
+                128, xy + vs_getXY(0, -22), vs_uiWH(emoteQuestionMark), ot);
+            prim[1] = _get_mode(0, 0, vs_uiGetTPage(0, 0, tex1));
+            prim[4] = vs_uiUV0Clut(emoteQuestionMark);
             return;
         }
 
@@ -2459,14 +2469,14 @@ void func_80095C18(int actor, int kind)
         prim[0] = vs_getTag(VS_POLY_FT4, *ot);
         prim[1] = vs_getRGB0(primPolyFT4, 128, 128, 128);
         prim[2] = func_80096254(xy, corners[0]);
-        prim[3] = uv[0] | (getClut(992, 220) << 16);
+        prim[3] = uv[0] | (vs_uiGetClutAt(VS_UI_CLUT_14) << 16);
         prim[4] = func_80096254(xy, corners[1]);
-        prim[5] = uv[1] | (getTPage(0, 0, 448, 256) << 16);
+        prim[5] = uv[1] | (vs_uiGetTPage(0, 0, tex1) << 16);
         prim[6] = func_80096254(xy, corners[2]);
         prim[7] = uv[2];
         prim[8] = func_80096254(xy, corners[3]);
         prim[9] = uv[3];
-        *ot = ((u_long)prim << 8) >> 8;
+        *ot = vs_getTagAddr(prim);
         VS_SCRATCH->nextPrim = prim + 10;
     } else {
         long depth;
@@ -2513,8 +2523,9 @@ void func_80095C18(int actor, int kind)
                 }
 
                 prim = vs_battle_setSprite(128, xy, vs_getWH(16, 16), ot);
-                prim[1] = _get_mode(0, 0, getTPage(0, 0, 768, 0));
-                prim[4] = ((depth << 4) + 96) | vs_getUV0Clut(0, 32, 976, 223);
+                prim[1] = _get_mode(0, 0, vs_uiGetTPage(0, 0, tex0));
+                prim[4] = ((depth << 4) + vs_uiU(cubeUseCount))
+                        | vs_uiGetUV0Clut(0, vs_uiV(cubeUseCount), cubeUseCount);
                 return;
             }
         }
@@ -2634,9 +2645,12 @@ void func_8009651C(SVECTOR* position, int direction)
     index &= 7;
     prim->x2 = dx[index] + x;
     prim->y2 = dy[index] + y;
-    setUV4(prim, 48, 48, 63, 48, 48, 63, 63, 63);
-    setTPage(prim, 0, 0, 768, 0);
-    setClut(prim, 976, 223);
+    setUV4(prim, vs_uiU(offscreenPointer), vs_uiV(offscreenPointer),
+        vs_uiU2(offscreenPointer) - 1, vs_uiV(offscreenPointer), vs_uiU(offscreenPointer),
+        vs_uiV2(offscreenPointer) - 1, vs_uiU2(offscreenPointer) - 1,
+        vs_uiV2(offscreenPointer) - 1);
+    vs_uiSetTPage(prim, 0, tex0);
+    vs_uiSetClutAt(prim, VS_UI_CLUT_13);
     AddPrim(VS_SCRATCH->depthOt - 16, prim++);
     VS_SCRATCH->nextPrim = prim;
 }
@@ -2733,8 +2747,8 @@ void func_8009695C(int x, int y, D_800F1BAC_t* p)
         D_80069144[p->unkE].x, D_80069144[p->unkE].y + D_80069144[p->unkE].h,
         D_80069144[p->unkE].x + D_80069144[p->unkE].w,
         D_80069144[p->unkE].y + D_80069144[p->unkE].h);
-    setTPage(prim, 0, 0, 768, 0);
-    setClut(prim, 848, 223);
+    vs_uiSetTPage(prim, 0, tex0);
+    vs_uiSetClutAt(prim, VS_UI_CLUT_1);
     AddPrim(VS_SCRATCH->depthOt + 8, prim++);
 
     x += D_80069144[p->unkE].w + 2;
@@ -2747,18 +2761,20 @@ void func_8009695C(int x, int y, D_800F1BAC_t* p)
         D_8006917C[p->unkA].x, D_8006917C[p->unkA].y + D_8006917C[p->unkA].h,
         D_8006917C[p->unkA].x + D_8006917C[p->unkA].w,
         D_8006917C[p->unkA].y + D_8006917C[p->unkA].h);
-    setTPage(prim, 0, 0, 768, 0);
-    setClut(prim, 848, 223);
+    vs_uiSetTPage(prim, 0, tex0);
+    vs_uiSetClutAt(prim, VS_UI_CLUT_1);
     AddPrim(VS_SCRATCH->depthOt + 8, prim++);
 
     x += D_8006917C[p->unkA].w + 2;
     setPolyFT4(prim);
     setRGB0(prim, colors[positive].r, colors[positive].g, colors[positive].b);
     setXY4(prim, x, y - 1, x + 8, y - 1, x, y + 7, x + 8, y + 7);
-    setUV4(prim, positive * 8 + 120, 208, positive * 8 + 128, 208, positive * 8 + 120,
-        216, positive * 8 + 128, 216);
-    setTPage(prim, 0, 0, 768, 0);
-    setClut(prim, 848, 223);
+    setUV4(prim, positive * 8 + vs_uiU(signMinus), vs_uiV(signMinus),
+        positive * 8 + vs_uiU2(signMinus), vs_uiV(signMinus),
+        positive * 8 + vs_uiU(signMinus), vs_uiV2(signMinus),
+        positive * 8 + vs_uiU2(signMinus), vs_uiV2(signMinus));
+    vs_uiSetTPage(prim, 0, tex0);
+    vs_uiSetClutAt(prim, VS_UI_CLUT_1);
     AddPrim(VS_SCRATCH->depthOt + 8, prim++);
 
     x += 2;
@@ -2775,10 +2791,13 @@ void func_8009695C(int x, int y, D_800F1BAC_t* p)
         prim->y2 = y + 9;
         prim->x3 = x + 6;
         prim->y3 = y + 9;
-        setUV4(prim, (p->displayText[i] - '0') * 6, 0, (p->displayText[i] - '0') * 6 + 6,
-            0, (p->displayText[i] - '0') * 6, 10, (p->displayText[i] - '0') * 6 + 6, 10);
-        setTPage(prim, 0, 0, 768, 0);
-        setClut(prim, 832, 223);
+        setUV4(prim, (p->displayText[i] - '0') * 6 + vs_uiU(digitSmall),
+            vs_uiV(digitSmall), (p->displayText[i] - '0') * 6 + vs_uiU2(digitSmall),
+            vs_uiV(digitSmall), (p->displayText[i] - '0') * 6 + vs_uiU(digitSmall),
+            vs_uiV2(digitSmall), (p->displayText[i] - '0') * 6 + vs_uiU2(digitSmall),
+            vs_uiV2(digitSmall));
+        vs_uiSetTPage(prim, 0, tex0);
+        vs_uiSetClut(prim, digitSmall);
         AddPrim(VS_SCRATCH->depthOt + 8, prim++);
     }
 
@@ -2820,10 +2839,12 @@ void func_800970BC(void)
     setXY4(prim, D_800F2280.vx - 11, D_800F2280.vy - 32, D_800F2280.vx + 11,
         D_800F2280.vy - 32, D_800F2280.vx - 11, D_800F2280.vy, D_800F2280.vx + 11,
         D_800F2280.vy);
-    setUV4(prim, 0xC0, 0, 0xD6, 0, 0xC0, 0x20, 0xD6, 0x20);
+    setUV4(prim, vs_uiU(abilityTimingCue), vs_uiV(abilityTimingCue),
+        vs_uiU2(abilityTimingCue), vs_uiV(abilityTimingCue), vs_uiU(abilityTimingCue),
+        vs_uiV2(abilityTimingCue), vs_uiU2(abilityTimingCue), vs_uiV2(abilityTimingCue));
     setRGB0(prim, 0xF0, 0x40, 0x20);
-    setTPage(prim, 0, 0, 448, 256);
-    setClut(prim, 960, 221);
+    vs_uiSetTPage(prim, 0, tex1);
+    vs_uiSetClutAt(prim, VS_UI_CLUT_9);
     AddPrim((u_long*)p->depthOt - 5, prim++);
     p->nextPrim = prim;
 }

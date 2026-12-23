@@ -15,6 +15,7 @@
 #include "gpu.h"
 #include "scratch.h"
 #include "vs_string.h"
+#include "src/include/uiTexture.h"
 #include <libetc.h>
 #undef VS_58EC_INCLUDE
 
@@ -238,7 +239,7 @@ void vs_mainMenu_renderItemActionMenu(void)
 
             if (vs_main_buttonsPressed.all & PADRright) {
                 if (menuItem->unselectable == 0) {
-                    menuItem->selected = 1;
+                    menuItem->highlighted = 1;
                     vs_main_freeHeapR(sortItemsTextBuf);
                     sortItemsTextBuf = NULL;
                     menuCursorRow(actionsSubMenuId) = selectedItemAction;
@@ -249,7 +250,7 @@ void vs_mainMenu_renderItemActionMenu(void)
                 vs_battle_playInvalidSfx();
             }
 
-            menuItem->selected = 0;
+            menuItem->highlighted = 0;
 
             if (vs_main_buttonsPressed.all & PADRdown) {
                 vs_main_freeHeapR(sortItemsTextBuf);
@@ -350,7 +351,7 @@ void vs_mainMenu_renderItemActionMenu(void)
             }
 
             menuItem = vs_battle_getMenuItem(selectedItemAction + 32);
-            menuItem->selected = 1;
+            menuItem->highlighted = 1;
             cursorAnimStep =
                 vs_mainMenu_renderCursor(cursorAnimStep, vs_getXY(0, menuItem->y - 8));
 
@@ -408,11 +409,12 @@ void vs_mainMenu_setMenuCommand(enum vs_mainMenu_menuCommands action)
 static void renderMenuCommand(void)
 {
     static int actionYPos = 0;
-    static u_short menuActionUvs[] = { vs_getUV(0, 0), vs_getUV(0, 64), vs_getUV(64, 64),
-        vs_getUV(100, 64), vs_getUV(132, 64), vs_getUV(188, 64), vs_getUV(0, 74) };
-    static int menuActionRenderPostitions[] = { vs_getXY(0, 0), vs_getXY(62, 10),
-        vs_getXY(36, 10), vs_getXY(30, 10), vs_getXY(56, 10), vs_getXY(30, 10),
-        vs_getXY(32, 10), vs_getXY(0, 0) };
+    static u_short menuActionUvs[] = { vs_getUV(0, 0), vs_uiUV(menuCommandCommand),
+        vs_uiUV(menuCommandMenu), vs_uiUV(menuCommandNum), vs_uiUV(menuCommandWarning),
+        vs_uiUV(menuCommandHelp), vs_uiUV(menuCommandInfo) };
+    static int menuActionSizes[] = { vs_getXY(0, 0), vs_uiWH(menuCommandCommand),
+        vs_uiWH(menuCommandMenu), vs_uiWH(menuCommandNum), vs_uiWH(menuCommandWarning),
+        vs_uiWH(menuCommandHelp), vs_uiWH(menuCommandInfo), vs_getXY(0, 0) };
 
     u_long* prim;
     int action = menuActionCurrent;
@@ -432,11 +434,10 @@ static void renderMenuCommand(void)
 
     if (action != 0) {
         prim = vs_battle_setSprite((1 << 8) | 128,
-            (312 - (menuActionRenderPostitions[action] & 0xFF))
-                | ((actionYPos - 4) << 16),
-            menuActionRenderPostitions[action], vs_scratch.frontOt);
-        prim[1] = vs_getTpage(768, 0, clut4Bit, semiTransparencyFull, ditheringOff);
-        prim[4] = menuActionUvs[action] | vs_getUV0Clut(0, 0, 848, 223);
+            (312 - (menuActionSizes[action] & 0xFF)) | ((actionYPos - 4) << 16),
+            menuActionSizes[action], vs_scratch.frontOt);
+        prim[1] = vs_uiTpageCmd(tex0, clut4Bit, semiTransparencyFull, ditheringOff);
+        prim[4] = menuActionUvs[action] | vs_uiGetUV0ClutAt(0, 0, VS_UI_CLUT_1);
     }
 }
 
@@ -486,9 +487,9 @@ void vs_mainmenu_renderButton(
         before = vs_scratch.frontOt;
     }
 
-    vs_battle_setSpriteDefaultTexPage(
-        128, vs_getXY_2(x, y), vs_getWH(16, 16), before)[4] =
-        vs_getUV0Clut((buttonId & 3) * 16, ((buttonId & 4) * 4) + 128, 944, 223);
+    vs_battle_setSpriteDefaultTexPage(128, vs_getXY_2(x, y), vs_getWH(16, 16),
+        before)[4] = vs_uiGetUV0Clut((buttonId & 3) * 16 + vs_uiU(buttonTriangle),
+        ((buttonId & 4) * 4) + vs_uiV(buttonTriangle), buttonTriangle);
 }
 
 int vs_mainMenu_renderCursor(u_int animStep, int xy)
@@ -497,13 +498,13 @@ int vs_mainMenu_renderCursor(u_int animStep, int xy)
     int cursorAnimStep = animStep >> (vs_mainMenu_cursorColor * 8);
 
     u_long* prim = vs_battle_setSpriteDefaultTexPage(
-        vs_battle_cursorBrightnessAnimation[cursorAnimStep], xy, vs_getWH(16, 16),
+        vs_battle_cursorBrightnessAnimation[cursorAnimStep], xy, vs_uiWH(menuCursor),
         vs_scratch.frontOt);
 
     if (vs_mainMenu_cursorColor == 0) {
-        clut = vs_getUV0Clut(32, 48, 896, 223);
+        clut = vs_uiUV0Clut(menuCursor);
     } else {
-        clut = vs_getUV0Clut(32, 48, 928, 223);
+        clut = vs_uiUV0Clut(menuCursorColor1);
     }
 
     prim[4] = clut;
@@ -588,13 +589,14 @@ static void renderFeatheredIcon(int direction, int xy, int uvClut, u_long* befor
  */
 static void renderItemMaterial(int materialId, int xy)
 {
-    u_long* prim = vs_battle_setSpriteDefault(vs_getWH(7, 7), xy);
-    int uv = (((materialId / 3) * 8) + 216) | ((((materialId % 3) * 8) + 200) << 8);
+    u_long* prim = vs_battle_setSpriteDefault(vs_uiWH(materialWood), xy);
+    int uv = (((materialId / 3) * 8) + vs_uiU(materialWood))
+           | ((((materialId % 3) * 8) + vs_uiV(materialWood)) << 8);
 
     if (materialId == 2) {
-        prim[4] = uv | (getClut(928, 223) << 16);
+        prim[4] = uv | (vs_uiGetClutAt(VS_UI_CLUT_6) << 16);
     } else {
-        prim[4] = uv | (getClut(912, 223) << 16);
+        prim[4] = uv | (vs_uiGetClutAt(VS_UI_CLUT_5) << 16);
     }
 }
 
@@ -604,20 +606,24 @@ static void renderItemMaterial(int materialId, int xy)
 static void renderOutsetIcon(int icon, int xy)
 {
     vs_battle_setSpriteDefault(vs_getWH(16, 16), xy)[4] =
-        vs_getUV0Clut(96 - (icon * 16), 128, 976, 223);
+        vs_uiGetUV0Clut(vs_uiU(labelEQP) - (icon * 16), vs_uiV(labelEQP), labelEQP);
 }
 
 void vs_mainMenu_renderMenuRowIcon(int icon, int x, int y)
 {
-    static u_short iconUvs[] = { vs_getUV(80, 96), vs_getUV(144, 96), vs_getUV(160, 96),
-        vs_getUV(112, 96), vs_getUV(128, 96), vs_getUV(176, 96), vs_getUV(208, 96),
-        vs_getUV(96, 96), vs_getUV(48, 112), vs_getUV(128, 112), vs_getUV(0, 112),
-        vs_getUV(16, 112), vs_getUV(32, 112), vs_getUV(224, 96), vs_getUV(64, 112),
-        vs_getUV(80, 112), vs_getUV(96, 112), vs_getUV(112, 112), vs_getUV(128, 112),
-        vs_getUV(144, 112), vs_getUV(160, 112), vs_getUV(32, 96), vs_getUV(176, 112),
-        vs_getUV(120, 128), vs_getUV(136, 128), vs_getUV(152, 128), vs_getUV(168, 128),
-        vs_getUV(184, 128), vs_getUV(200, 128), vs_getUV(216, 128), vs_getUV(232, 128),
-        vs_getUV(96, 128), vs_getUV(80, 128) };
+    static u_short iconUvs[] = { vs_uiUV(iconBladeDagger), vs_uiUV(iconBladeSword),
+        vs_uiUV(iconBladeGreatSword), vs_uiUV(iconBladeAxeAndMace),
+        vs_uiUV(iconBladeGreatAxe), vs_uiUV(iconBladeStaff), vs_uiUV(iconBladeHeavyMace),
+        vs_uiUV(iconBladePolearm), vs_uiUV(iconBladeCrossbow), vs_uiUV(iconArmorGlove),
+        vs_uiUV(iconGripHilt), vs_uiUV(iconGripHaft), vs_uiUV(iconGripPolearm),
+        vs_uiUV(iconGripBolt), vs_uiUV(iconArmorShield), vs_uiUV(iconArmorHelm),
+        vs_uiUV(iconArmorBreastArmor), vs_uiUV(iconArmorLeggings),
+        vs_uiUV(iconArmorGlove), vs_uiUV(iconArmorUnused), vs_uiUV(iconArmorAccessory),
+        vs_uiUV(iconGem), vs_uiUV(padStartButton), vs_uiUV(iconCategoryWeapons),
+        vs_uiUV(iconCategoryBlades), vs_uiUV(iconCategoryGrips),
+        vs_uiUV(iconCategoryShields), vs_uiUV(iconCategoryArmor),
+        vs_uiUV(iconCategoryGems), vs_uiUV(iconCategoryMisc),
+        vs_uiUV(iconCategoryOptions), vs_uiUV(labelEQP), vs_uiUV(labelSET) };
 
     int fade = icon >> 16;
     int brightness = (icon >> 8) & 1;
@@ -627,11 +633,11 @@ void vs_mainMenu_renderMenuRowIcon(int icon, int x, int y)
         u_long* prim = vs_battle_setSpriteDefaultTexPage(
             64 << brightness, vs_getXY_2(x, y), vs_getWH(16, 16), vs_scratch.frontOt + 4);
 
-        prim[4] = vs_getUV0Clut(iconUvs[icon], 0, 992, 223);
+        prim[4] = vs_uiGetUV0ClutAt(iconUvs[icon], 0, VS_UI_CLUT_16);
 
         if (icon >= 23) {
             prim[3] -= 12;
-            prim[4] = vs_getUV0Clut(iconUvs[icon], 0, 976, 223);
+            prim[4] = vs_uiGetUV0ClutAt(iconUvs[icon], 0, VS_UI_CLUT_13);
         }
 
     } else {
@@ -640,7 +646,7 @@ void vs_mainMenu_renderMenuRowIcon(int icon, int x, int y)
         }
 
         renderFeatheredIcon(fade, vs_getXY_2(x, y),
-            vs_getUV0Clut(iconUvs[icon], 0, 992, 223), vs_scratch.frontOt + 4);
+            vs_uiGetUV0ClutAt(iconUvs[icon], 0, VS_UI_CLUT_16), vs_scratch.frontOt + 4);
     }
 }
 
@@ -702,7 +708,7 @@ static void renderAbilityCost(void)
         poly[9] = (x1 + 80) | (171 << 16);
         poly[10] = vs_getTpage(0, 0, clut4Bit, semiTransparencyHalf, ditheringOff);
 
-        *scratch = ((u_long)poly << 8) >> 8;
+        *scratch = vs_getTagAddr(poly);
         vs_scratch.nextPrim = poly + 11;
 
         vs_battle_addTile(
@@ -724,7 +730,7 @@ void vs_mainmenu_renderButtonBackground(int x, int y, int w, int h)
         var_t2[4] = vs_getRGB888(16, 16, 8);
         var_t2[5] = vs_getXY_2((x + w) - i, y + i);
         var_t2[6] = vs_getTpage(0, 0, clut4Bit, semiTransparencyHalf, ditheringOff);
-        temp_v1[0] = (((u_long)var_t2 << 8) >> 8);
+        temp_v1[0] = vs_getTagAddr(var_t2);
         var_t2 += 7;
     }
 
@@ -922,11 +928,11 @@ static vs_MenuItem* initItemRow(int row, int x)
     int flags = ((ItemsText*)itemsText)[subMenuPage + row].menuRowFlags;
 
     menuItem->unselectable = flags & 1;
-    menuItem->backgroundWidth += (flags & 2) * 12;
+    menuItem->backgroundColor += (flags & 2) * 12;
 
     temp_v1 = (flags >> 3) & 1;
 
-    menuItem->invertGradient = temp_v1;
+    menuItem->selected = temp_v1;
     menuItem->fontColor = temp_v1 | ((flags >> 2) & 1);
     menuItem->rowIcon = (flags >> 26);
 
@@ -1024,7 +1030,7 @@ void vs_mainMenu_renderItemsList(void)
             if (vs_main_buttonsPressed.all & PADRright) {
                 if (menuItem->unselectable == 0) {
 
-                    menuItem->selected = 1;
+                    menuItem->highlighted = 1;
 
                     vs_battle_playMenuSelectSfx();
                     vs_main_freeHeapR(itemsText);
@@ -1040,7 +1046,7 @@ void vs_mainMenu_renderItemsList(void)
                 vs_battle_playInvalidSfx();
             }
 
-            menuItem->selected = 0;
+            menuItem->highlighted = 0;
 
             if (vs_main_buttonsPressed.all & PADRdown) {
 
@@ -1156,7 +1162,7 @@ void vs_mainMenu_renderItemsList(void)
                 }
             }
 
-            vs_battle_getMenuItem(selectedRow + (subMenuLevel * 10))->selected = 1;
+            vs_battle_getMenuItem(selectedRow + (subMenuLevel * 10))->highlighted = 1;
 
             cursorAnimStep = vs_mainMenu_renderCursor(cursorAnimStep,
                 (180 - menuRowExtraWidth)
@@ -1271,12 +1277,12 @@ void vs_mainMenu_renderTabNavigation(int mode)
     int clut;
     u_int xy;
 
-    clut = vs_getUV0Clut(0, 0, 912, 223);
+    clut = vs_uiGetUV0Clut(0, 0, pagePrevious);
     color = vs_getRGB888(64, 64, 64);
 
     if ((vs_mainMenu_freezeTabArrows != 0) || (arrowAnimState != 11)) {
 
-        clut = vs_getUV0Clut(0, 0, 896, 223);
+        clut = vs_uiGetUV0Clut(0, 0, pagePreviousActive);
         ++arrowAnimState;
         color = vs_getRGB888(128, 128, 128);
 
@@ -1296,7 +1302,8 @@ void vs_mainMenu_renderTabNavigation(int mode)
         i = vs_getXY(16, 16);
     }
 
-    vs_battle_setSpriteDefault(vs_getWH(16, 16), i - xy)[4] = clut | vs_getUV(0, 48);
+    vs_battle_setSpriteDefault(vs_uiWH(pagePrevious), i - xy)[4] =
+        clut | vs_uiUV(pagePrevious);
 
     i = vs_getXY(162, 17);
 
@@ -1304,7 +1311,7 @@ void vs_mainMenu_renderTabNavigation(int mode)
         i = vs_getXY(292, 6);
     }
 
-    vs_battle_setSpriteDefault(vs_getWH(16, 16), i + xy)[4] = clut | vs_getUV(16, 48);
+    vs_battle_setSpriteDefault(vs_uiWH(pageNext), i + xy)[4] = clut | vs_uiUV(pageNext);
 }
 
 /**
@@ -1318,7 +1325,7 @@ static void renderScrollableRow(vs_MenuItem* menuItem)
     int wh;
     u_int sp14;
     int gradientState;
-    int backgroundWidth;
+    int backgroundColor;
     int scroll;
     int temp_v1_2;
     int i;
@@ -1340,7 +1347,7 @@ static void renderScrollableRow(vs_MenuItem* menuItem)
     wh = menuItem->w;
     gradientState = menuItem->gradientState;
     scroll = menuItem->isScrollable - 1;
-    backgroundWidth = menuItem->backgroundWidth;
+    backgroundColor = menuItem->backgroundColor;
 
     if (vs_main_frameBuf != previousFrameBuf) {
 
@@ -1365,8 +1372,10 @@ static void renderScrollableRow(vs_MenuItem* menuItem)
 
         if (i == 40) {
             prim = before - 2;
-            vs_battle_setSpriteDefaultTexPage(128, vs_getXY_2(126, menuItem->y + var_s3),
-                vs_getWH(16, 16), prim)[4] = vs_getUV0Clut(scroll * 16, 48, 912, 223);
+            vs_battle_setSpriteDefaultTexPage(
+                128, vs_getXY_2(126, menuItem->y + var_s3), vs_getWH(16, 16), prim)[4] =
+                vs_uiGetUV0Clut(scroll * 16 + vs_uiU(pagePrevious), vs_uiV(pagePrevious),
+                    pagePrevious);
         }
 
     } else {
@@ -1380,7 +1389,8 @@ static void renderScrollableRow(vs_MenuItem* menuItem)
         if (i == 32) {
             vs_battle_setSpriteDefaultTexPage(128,
                 vs_getXY_2(menuItem->x - 14, menuItem->y + var_s3), vs_getWH(16, 16),
-                before - 2)[4] = vs_getUV0Clut(scroll * 16, 48, 912, 223);
+                before - 2)[4] = vs_uiGetUV0Clut(scroll * 16 + vs_uiU(pagePrevious),
+                vs_uiV(pagePrevious), pagePrevious);
         }
     }
 
@@ -1412,14 +1422,14 @@ static void renderScrollableRow(vs_MenuItem* menuItem)
 
             prim[0] = vs_getTag(u_long[6], *before);
             prim[1] = vs_getTpage(0, 0, clut4Bit, semiTransparencyFull, ditheringOn);
-            prim[2] = vs_battle_uiGradientStop(8 - gradientState, backgroundWidth, var_s3)
+            prim[2] = vs_battle_uiGradientStop(8 - gradientState, backgroundColor, var_s3)
                     | 0x52000000;
             prim[3] = xy;
-            prim[4] = vs_battle_uiGradientStop(gradientState, backgroundWidth, var_s3);
+            prim[4] = vs_battle_uiGradientStop(gradientState, backgroundColor, var_s3);
             prim[5] = ((xy + wh - 1) & 0xFFFF) | ((xy >> 0x10) << 0x10);
             prim[6] = vs_getTpage(0, 0, clut4Bit, semiTransparencyFull, ditheringOff);
 
-            *before = ((u_long)prim << 8) >> 8;
+            *before = vs_getTagAddr(prim);
             prim += 7;
             xy += vs_getXY(0, 1);
         }
@@ -1697,7 +1707,7 @@ static void renderMenuItems(void)
 
         if (j != 0) {
             vs_mainMenu_renderMenuRowIcon(
-                (menuItem->isScrollable << 0x10) | (menuItem->selected << 8) | j,
+                (menuItem->isScrollable << 0x10) | (menuItem->highlighted << 8) | j,
                 menuItem->x, menuItem->y - 2);
         }
 

@@ -14,6 +14,7 @@
 #include "gpu.h"
 #include "scratch.h"
 #include "vs_inline_c.h"
+#include "src/include/uiTexture.h"
 #include <memory.h>
 #include <stddef.h>
 #include <inline_c.h>
@@ -818,7 +819,7 @@ void func_800C1DC4(D_800EB9B8_unk990* arg0)
     prim->box.poly.r3g3b3 = color1;
     prim->box.poly.x3y3 = vs_getXY_2(x + 0x48, y + 8);
     prim->box.tpage = _get_mode(0, 0, 0);
-    *nextPrim = ((u_long)prim << 8) >> 8;
+    *nextPrim = vs_getTagAddr(prim);
     ++prim;
     vs_scratch.nextPrim = prim;
 
@@ -1088,17 +1089,17 @@ char* vs_battle_limbNames[] = { "", "#HEAD", "#R.ARM", "#L.ARM", "#LEGS", "#TAIL
     "#BODY", "#CHEST", "#ABDOMEN", "#R.LEG", "#L.LEG", "#MOUTH", "#NECK", "#WINGS",
     "#R.ARM", "#L.ARM", "#TARGET", "#WEAPON", "#SHIELD", "#ACCESSORY" };
 
-static int D_800EA670[] = { vs_getXY(4, -8), vs_getXY(4, 2), vs_getXY(-3, -4),
+static int aoeCursorOffsets[] = { vs_getXY(4, -8), vs_getXY(4, 2), vs_getXY(-3, -4),
     vs_getXY(-4, -16), vs_getXY(-4, 4) };
 
-static int D_800EA684[] = { vs_getWH(10, 7), vs_getWH(10, 7), vs_getWH(7, 7),
-    vs_getWH(9, 11), vs_getWH(9, 11) };
+static int aoeCursorSizes[] = { vs_uiWH(aoeCursorUpper), vs_uiWH(aoeCursorLower),
+    vs_uiWH(aoeCenter), vs_uiWH(aoePlaneArrowUp), vs_uiWH(aoePlaneArrowDown) };
 
-static int D_800EA698[] = { vs_getUV0Clut(232, 56, 976, 223),
-    vs_getUV0Clut(232, 64, 976, 223), vs_getUV0Clut(232, 48, 976, 223),
-    vs_getUV0Clut(220, 48, 976, 223), vs_getUV0Clut(220, 60, 976, 223) };
+static int aoeCursorUvs[] = { vs_uiUV0Clut(aoeCursorUpper), vs_uiUV0Clut(aoeCursorLower),
+    vs_uiUV0Clut(aoeCenter), vs_uiUV0Clut(aoePlaneArrowUp),
+    vs_uiUV0Clut(aoePlaneArrowDown) };
 
-static u_char D_800EA6AC = 0;
+static u_char aoeCursorAnimStep = 0;
 
 void func_800C28AC(SVECTOR* position, int arg1)
 {
@@ -1111,32 +1112,36 @@ void func_800C28AC(SVECTOR* position, int arg1)
     gte_rtps2();
     gte_stsxy(&xy);
 
-    D_800EA6AC = (D_800EA6AC + 1) & 0xF;
+    aoeCursorAnimStep = (aoeCursorAnimStep + 1) & 0xF;
 
     if (arg1 == 0) {
         prim = vs_scratch.nextPrim;
         prim[0] = vs_getTag(VS_POLY_FT4, *ot);
         prim[1] = vs_getRGB0(primPolyFT4, 0x80, 0x80, 0x80);
         prim[2] = xy + vs_getXY(-13, -9);
-        prim[3] = vs_getUV0Clut(241, 56, 976, 223);
+        prim[3] = vs_uiGetUV0ClutAt(
+            vs_uiU2(aoeCursorUpper) - 1, vs_uiV(aoeCursorUpper), VS_UI_CLUT_13);
         prim[4] = xy + vs_getXY(-3, -9);
-        prim[5] = vs_getUV1Tpage(231, 56, 768, 0, clut4Bit, semiTransparencyHalf);
+        prim[5] = vs_getUV1Tpage(vs_uiU(aoeCursorUpper) - 1, vs_uiV(aoeCursorUpper), 768,
+            0, clut4Bit, semiTransparencyHalf);
         prim[6] = xy + vs_getXY(-13, -2);
-        prim[7] = vs_getUV(241, 63);
+        prim[7] = vs_getUV(vs_uiU2(aoeCursorUpper) - 1, vs_uiV2(aoeCursorUpper));
         prim[8] = xy + vs_getXY(-3, -2);
-        prim[9] = vs_getUV(231, 63);
+        prim[9] = vs_getUV(vs_uiU(aoeCursorUpper) - 1, vs_uiV2(aoeCursorUpper));
         *ot = (u_long)prim;
         prim += 10;
         prim[0] = vs_getTag(VS_POLY_FT4, *ot);
         prim[1] = vs_getRGB0(primPolyFT4, 0x80, 0x80, 0x80);
         prim[2] = xy + vs_getXY(-13, 1);
-        prim[3] = vs_getUV0Clut(241, 64, 976, 223);
+        prim[3] = vs_uiGetUV0ClutAt(
+            vs_uiU2(aoeCursorLower) - 1, vs_uiV(aoeCursorLower), VS_UI_CLUT_13);
         prim[4] = xy + vs_getXY(-3, 1);
-        prim[5] = vs_getUV1Tpage(231, 64, 768, 0, clut4Bit, semiTransparencyHalf);
+        prim[5] = vs_getUV1Tpage(vs_uiU(aoeCursorLower) - 1, vs_uiV(aoeCursorLower), 768,
+            0, clut4Bit, semiTransparencyHalf);
         prim[6] = xy + vs_getXY(-13, 8);
-        prim[7] = vs_getUV(241, 71);
+        prim[7] = vs_getUV(vs_uiU2(aoeCursorLower) - 1, vs_uiV2(aoeCursorLower));
         prim[8] = xy + vs_getXY(-3, 8);
-        prim[9] = vs_getUV(231, 71);
+        prim[9] = vs_getUV(vs_uiU(aoeCursorLower) - 1, vs_uiV2(aoeCursorLower));
         *ot = (u_long)prim;
         prim += 10;
         vs_scratch.nextPrim = prim;
@@ -1146,9 +1151,9 @@ void func_800C28AC(SVECTOR* position, int arg1)
         int index = i + arg1 * 2;
 
         prim = vs_battle_setSpriteDefaultTexPage(
-            index == 2 ? vs_battle_cursorBrightnessAnimation[D_800EA6AC] : 0x80,
-            xy + D_800EA670[index], D_800EA684[index], ot);
-        prim[4] = D_800EA698[index];
+            index == 2 ? vs_battle_cursorBrightnessAnimation[aoeCursorAnimStep] : 0x80,
+            xy + aoeCursorOffsets[index], aoeCursorSizes[index], ot);
+        prim[4] = aoeCursorUvs[index];
     }
 }
 
@@ -2090,7 +2095,7 @@ void func_800C2E24(SVECTOR* position, MATRIX* m, int scale)
                         prim->line.r0g0b0code = posY;
                         prim->line.x0y0 = vs_getXY_2(z, y0);
                         prim->line.x1y1 = ((u_int)k >> 16) | (y0 << 16);
-                        *ot = ((u_long)prim << 8) >> 8;
+                        *ot = vs_getTagAddr(prim);
                         ++prim;
                         break;
                     }
@@ -2101,7 +2106,7 @@ void func_800C2E24(SVECTOR* position, MATRIX* m, int scale)
                     prim->line.r0g0b0code = posY;
                     prim->line.x0y0 = vs_getXY_2(k, y0);
                     prim->line.x1y1 = ((u_int)k >> 16) | (y0 << 16);
-                    *ot = ((u_long)prim << 8) >> 8;
+                    *ot = vs_getTagAddr(prim);
                     ++prim;
                 }
             }

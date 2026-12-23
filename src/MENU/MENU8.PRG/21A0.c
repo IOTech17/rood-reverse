@@ -13,6 +13,7 @@
 #include "gpu.h"
 #include "scratch.h"
 #include "vs_string.h"
+#include "src/include/uiTexture.h"
 #include <libetc.h>
 
 static u_char weaponId;
@@ -161,8 +162,8 @@ static void renderRenameMenu(int xOffset)
     vs_mainmenu_renderButton(buttonIdSquare, (-xOffset + 16), 66, 0);
     vs_mainmenu_renderButton(buttonIdTriangle, (-xOffset + 16), 82, 0);
     prim = vs_battle_setSpriteDefault(
-        vs_getWH(16, 16), ((-xOffset + 16) & 0xFFFF) | (34 << 16));
-    prim[4] = vs_getUV0Clut(176, 112, 944, 223);
+        vs_uiWH(padStartButton), ((-xOffset + 16) & 0xFFFF) | (34 << 16));
+    prim[4] = vs_uiUV0Clut(padStartButton);
 
     prim += 6;
 
@@ -194,7 +195,7 @@ static void renderRenameMenu(int xOffset)
             prim[5] = ((-xOffset - v1) & 0xFFFF) | (j + 20 + i * 16) << 16;
             prim[6] = vs_getTpage(0, 0, 0, 0, 0);
 
-            *sp18 = ((u_long)prim << 8) >> 8;
+            *sp18 = vs_getTagAddr(prim);
 
             prim += 7;
         }
@@ -219,7 +220,8 @@ static void renderRenameMenu(int xOffset)
         }
     }
 
-    vs_battle_setMenuItem(29, xOffset + 156, 48, 164, 0, namePlaceHolder)->selected = 1;
+    vs_battle_setMenuItem(29, xOffset + 156, 48, 164, 0, namePlaceHolder)->highlighted =
+        1;
 
     for (j = 0; j < 20; ++j) {
         counter = nameInputBuf[j];
@@ -256,11 +258,11 @@ static void renderRenameMenu(int xOffset)
         vs_battle_renderTextRawColor("1", vs_getXY(152, 51), color, 0);
         vs_battle_renderTextRawColor("L", vs_getXY(146, 51), color, 0);
         vs_battle_setSpriteDefault(vs_getWH(16, 16), (136 - j) | (48 << 16))[4] =
-            (x << 0x10) | vs_getUV(0, 48);
+            (x << 0x10) | vs_uiUV(pagePrevious);
         vs_battle_renderTextRawColor("1", vs_getXY(292, 51), color, 0);
         vs_battle_renderTextRawColor("R", vs_getXY(286, 51), color, 0);
         vs_battle_setSpriteDefault(vs_getWH(16, 16), (j + 296) | (48 << 16))[4] =
-            (x << 0x10) | vs_getUV(16, 48);
+            (x << 0x10) | vs_uiUV(pageNext);
 
         a1 = vs_scratch.frontOt;
         prim = vs_scratch.nextPrim;
@@ -276,7 +278,7 @@ static void renderRenameMenu(int xOffset)
         prim[8] = 0;
         prim[9] = vs_getRGB888(0, 1, 30);
 
-        ((u_long*)vs_scratch.frontOt)[0] = ((u_long)prim << 8) >> 8;
+        ((u_long*)vs_scratch.frontOt)[0] = vs_getTagAddr(prim);
         vs_scratch.nextPrim = prim + 10;
 
         if (++D_80105EF4 >= 12) {
@@ -310,7 +312,7 @@ static void renderRenameMenu(int xOffset)
         prim[8] = vs_getRGB888(0, 5, 51);
         prim[9] = xOffset + backgroundHexCoords[j + 3];
 
-        *sp18 = ((u_long)prim << 8) >> 8;
+        *sp18 = vs_getTagAddr(prim);
         vs_scratch.nextPrim = (u_long*)(prim + 10);
     }
 }
@@ -337,7 +339,7 @@ static void highlightSelection(int x, int y, int w, int h)
     temp_t0[8] = vs_getRGB888(128, 160, 192);
     temp_t0[9] = (x + w) | ((y + h) << 16);
 
-    *temp_t4 = ((u_long)temp_t0 << 8) >> 8;
+    *temp_t4 = vs_getTagAddr(temp_t0);
     vs_scratch.nextPrim = temp_t0 + 10;
 }
 
@@ -399,7 +401,7 @@ static int confirmationScreen(int init)
 
     case 4:
         for (i = 0; i < 3; ++i) {
-            vs_battle_getMenuItem(i + 20)->selected = (selectedRow ^ i) == 0;
+            vs_battle_getMenuItem(i + 20)->highlighted = (selectedRow ^ i) == 0;
         }
 
         if (vs_main_buttonsPressed.all & (PADRright | PADRdown)) {
@@ -453,7 +455,7 @@ static void updateMenuSelection(int row)
     }
 
     for (i = 4; i < 9; ++i) {
-        vs_battle_getMenuItem(i + 29)->selected = i == row;
+        vs_battle_getMenuItem(i + 29)->highlighted = i == row;
     }
 }
 

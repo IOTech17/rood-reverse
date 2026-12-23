@@ -18,6 +18,7 @@
 #include "insertTPage.h"
 #include "lbaMacros.h"
 #include "scratch.h"
+#include "src/include/uiTexture.h"
 #include "vs_string.h"
 #include <libetc.h>
 #include <stdio.h>
@@ -91,7 +92,7 @@ static void setMenuRows(int rowCount, int highlightedRow, char** strings)
         rowTypes[i] = 0;
     }
 
-    rowTypes[rowCount - 1] |= 4;
+    rowTypes[rowCount - 1] |= rowTypeEmphasized;
 
     if ((rowCount < 9) || (highlightedRow < 8)) {
         menuCursorRow(vsSubmenuManual) = highlightedRow;
@@ -133,7 +134,7 @@ void func_80102E48(char* text)
     menuItem = vs_battle_setMenuItem(10, 320, 34, 0x8C, 9, text);
     menuItem->state = 2;
     menuItem->targetPosition0 = 180;
-    menuItem->selected = 1;
+    menuItem->highlighted = 1;
     menuItem->fontColor = 1;
 }
 
@@ -880,14 +881,16 @@ static void drawPaginationArrow(enum arrowType_e arrowType)
     setPolyFT4(poly);
     setShadeTex(poly, 1);
     setXY4(poly, 152, y, 168, y, 152, y + 16, 168, y + 16);
-    setUV4(poly, arrowType * 16, 48, arrowType * 16 + 16, 48, arrowType * 16, 64,
-        arrowType * 16 + 16, 64);
-    setTPage(poly, clut4Bit, semiTransparencyHalf, 768, 0);
+    setUV4(poly, arrowType * 16 + vs_uiU(pagePrevious), vs_uiV(pagePrevious),
+        arrowType * 16 + vs_uiU2(pagePrevious), vs_uiV(pagePrevious),
+        arrowType * 16 + vs_uiU(pagePrevious), vs_uiV2(pagePrevious),
+        arrowType * 16 + vs_uiU2(pagePrevious), vs_uiV2(pagePrevious));
+    vs_uiSetTPage(poly, semiTransparencyHalf, tex0);
 
     if (vs_main_buttonsPreviousState & PADRleft) {
-        setClut(poly, 896, 223);
+        vs_uiSetClut(poly, pagePreviousActive);
     } else {
-        setClut(poly, 912, 223);
+        vs_uiSetClut(poly, pagePrevious);
     }
     p = VS_SCRATCH;
     AddPrim(((u_long*)p->depthOt) - 7, poly++);

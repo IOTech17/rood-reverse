@@ -189,7 +189,7 @@ typedef struct {
 } MpdObjectSpawn;
 
 int loadMpdRoomSection(int, void* data);
-void func_80074B14(int arg0, vs_TilePosition* arg1);
+static void updateCulledGeometry(int, vs_TilePosition*);
 int func_80077F70(void);
 int func_80078828(int);
 int func_800792E4(int arg0, int arg1, int arg2);
@@ -225,7 +225,7 @@ void func_8008B1FC(void*);
 void func_8008B590(MATRIX*, int);
 void func_8008B8F8(char (*arg0)[12]);
 void func_8008B960(int, int, int);
-D_800F1D08_t* func_8008BAC8(int, int, int);
+static D_800F1D08_t* findDoorsAtTile(int, int, int);
 MpdRoomSectionA* func_8008BC04(int, int, int);
 int func_8008BEBC(MpdRoomSectionA* arg0);
 int func_8008BF48(MpdRoomSectionA*);
@@ -293,7 +293,7 @@ void* D_800F1870;
 int D_800F1874;
 UNUSED int D_800F1878[2];
 ZoneContext zoneContext;
-D_800F18EC_t* D_800F18EC;
+vs_MenuResult* D_800F18EC;
 u_int cameraMode;
 int D_800F18F4;
 char overlayBufferOwner;
@@ -2556,7 +2556,7 @@ void func_8006E640(int arg0)
     targetPos.vx = sp10.unk0.unk4.vx;
     targetPos.vz = sp10.unk0.unk4.vz;
     targetPos.vy = sp10.unk0.unk4.vy - 0x5A;
-    func_80074B14(arg0, &sp10.unk0.unk0);
+    updateCulledGeometry(arg0, &sp10.unk0.unk0);
     switch (cameraMode) {
     case 1:
     case 3:
@@ -2599,7 +2599,7 @@ int func_8006E7F0(void)
     vs_ActorStats* stats;
 
     vs_battle_getActorPosition(0, &position);
-    func_80074B14(0, &position.unk0.unk0);
+    updateCulledGeometry(0, &position.unk0.unk0);
     stats = vs_battle_characterState->stats;
     temp_s1 = vs_battle_getActorFlags(0);
 
@@ -3585,12 +3585,12 @@ void func_80070F28(int arg0)
             goto pc_no_menu;
         }
 #endif
-        if (D_800F18EC->unk2 != 7) {
-            if (D_800F18EC->unk2 == 8) {
-                removeMiscItem(D_800F18EC->executeAbility.u16[1]);
+        if (D_800F18EC->result != menuResultMagic) {
+            if (D_800F18EC->result == menuResultItem) {
+                removeMiscItem(D_800F18EC->params.item.itemId);
             }
         }
-        D_800F18EC->unk2 = 0;
+        D_800F18EC->result = menuResultNone;
     } else {
         func_800D82A8(D_800F19CC->unk8.unk4.unk0.hit.targetActor);
     }
@@ -4469,39 +4469,36 @@ void func_8007357C(UNUSED int arg0, UNUSED int arg1)
     func_8006C39C();
 }
 
-void func_800735CC(D_800F18EC_t* arg0)
+void func_800735CC(vs_MenuResult* arg0)
 {
     freeMenuItems();
-    arg0->unk0 = 0;
+    arg0->state = menuResultStateIdle;
     func_8006C40C();
 }
 
-void func_800735F8(D_800F18EC_t* arg0)
+void func_800735F8(vs_MenuResult* arg0)
 {
     vs_ActorPosition sp18;
 
     func_8008B4C8(1);
     func_800CB660(vs_battle_characterState->weaponDrawn & 1);
 
-    switch (arg0->unk2) {
+    switch (arg0->result) {
     case 5:
         break;
-    case 6:
-    case 7:
-    case 8:
-        func_80072EC4(0, (u_short)arg0->executeAbility.s32);
+    case menuResultArt:
+    case menuResultMagic:
+    case menuResultItem:
+        func_80072EC4(0, (u_short)arg0->params.value);
         return;
-    case 10:
+    case menuResultTeleport:
         vs_battle_getActorPosition(0, &sp18);
         func_8006F4B0(&sp18.unk0);
         vs_battle_setStateFlag(0xB7, 1);
-        func_8007C694(arg0->executeAbility.fields.unk0_0,
-            arg0->executeAbility.fields.unk0_9, arg0->executeAbility.fields.unk0_14, 0,
-            8);
-        if (vs_battle_characterState->stats->currentMP
-            >= arg0->executeAbility.fields.unk0_19) {
-            vs_battle_characterState->stats->currentMP -=
-                arg0->executeAbility.fields.unk0_19;
+        func_8007C694(arg0->params.teleport.locationId, arg0->params.teleport.tileX,
+            arg0->params.teleport.tileZ, 0, 8);
+        if (vs_battle_characterState->stats->currentMP >= arg0->params.teleport.mpCost) {
+            vs_battle_characterState->stats->currentMP -= arg0->params.teleport.mpCost;
         }
         func_8009E070(0, NULL, 7);
         break;
@@ -4934,7 +4931,7 @@ void func_800743E0()
 
 int func_800744B8(void)
 {
-    D_800F18EC_t* temp_v0;
+    vs_MenuResult* temp_v0;
 
     if (D_800F1910.unk0->keyOrSigil != 0) {
         if (func_800CB45C() != 0) {
@@ -4945,10 +4942,10 @@ int func_800744B8(void)
     }
     updateMenu();
     temp_v0 = func_800CB66C();
-    if (temp_v0->unk0 == 1) {
+    if (temp_v0->state == menuResultStateOpen) {
         return 1;
     }
-    if (temp_v0->unk2 != 0) {
+    if (temp_v0->result != 0) {
         vs_battle_setStateFlag((D_800F1910.unk0->unk10 + 0x3C0), 1);
     } else {
         func_8008D5FC(D_800F1910.unk0);
@@ -4985,7 +4982,7 @@ void checkFirstPersonViewExit(void)
     firstPersonRendering = 0;
 
     vs_battle_getActorPosition(0, &sp10);
-    func_80074B14(0, &sp10.unk0.unk0);
+    updateCulledGeometry(0, &sp10.unk0.unk0);
     syncCameraAnglesFromPosition(&vs_battle_cameraTransition->toSpherical);
 
     if ((vs_battle_cameraTransition->toSpherical.values.yaw
@@ -5131,7 +5128,7 @@ int func_80074A20(int arg0)
     return ret;
 }
 
-void func_80074B14(int arg0, vs_TilePosition* arg1)
+static void updateCulledGeometry(int arg0, vs_TilePosition* arg1)
 {
     u_int temp_v0;
     int var_a2;
@@ -5240,10 +5237,10 @@ int func_80074BAC(int actorIndex, ActorLocation* position)
                     if (flags & 0x20000000) {
                         doors = NULL;
                     } else {
-                        doors = func_8008BAC8(0, 0, cellIndex >> 16);
+                        doors = findDoorsAtTile(0, 0, cellIndex >> 16);
                     }
                 } else {
-                    doors = func_8008BAC8(coordinates->unk0.x, coordinates->unk0.z,
+                    doors = findDoorsAtTile(coordinates->unk0.x, coordinates->unk0.z,
                         coordinates->unk0.surface);
                 }
 
@@ -5284,10 +5281,10 @@ int func_80074BAC(int actorIndex, ActorLocation* position)
         if ((u_int)(flags + 1) >= 2) {
             destination.zndId = flags / 65536;
             destination.mpdId = flags % 65536;
-            destination.x = destination.targetTile.x = coordinates->unk0.x;
-            destination.z = destination.targetTile.z = coordinates->unk0.z;
-            destination.targetTile.surface = coordinates->unk0.surface;
-            destination.targetTile.arrivalSurface = 7;
+            destination.x = destination.triggerTile.x = coordinates->unk0.x;
+            destination.z = destination.triggerTile.z = coordinates->unk0.z;
+            destination.triggerTile.surface = coordinates->unk0.surface;
+            destination.triggerTile.arrivalSurface = 7;
             destination.facing = coordinates->unk0.extra >> 6;
             destination.walkForward = 0;
             destination.faceCamera = 0;
@@ -7439,7 +7436,7 @@ void func_800793C0(void)
 void func_800797BC(void)
 {
     updateMenu();
-    if (func_800CB66C()->unk0 != 1) {
+    if (func_800CB66C()->state != menuResultStateOpen) {
         func_8006C40C();
         freeMenuItems();
         func_8006F89C();
@@ -7456,7 +7453,7 @@ void func_8007980C(void)
 void func_8007983C(void)
 {
     updateMenu();
-    if ((func_800CB66C()->unk0 != 1) && (func_800CB45C() == 0)) {
+    if ((func_800CB66C()->state != menuResultStateOpen) && (func_800CB45C() == 0)) {
         func_8006C40C();
         freeMenuItems();
         func_800CB50C();
@@ -7484,7 +7481,7 @@ void vs_battle_exec(void)
     u_int status;
     int ready;
     int i;
-    D_800F18EC_t* menu;
+    vs_MenuResult* menu;
     void* section;
     int shortcut;
 
@@ -7727,7 +7724,7 @@ void vs_battle_exec(void)
                                 menu = func_800CB66C();
                                 D_800F18EC = menu;
 
-                                if (menu->unk0 == 2) {
+                                if (menu->state == menuResultStateReady) {
                                     func_800735F8(menu);
                                 }
                             }
@@ -8395,7 +8392,7 @@ void func_8007B7DC()
 void func_8007B834(void)
 {
     updateMenu();
-    if (func_800CB66C()->unk0 != 1) {
+    if (func_800CB66C()->state != menuResultStateOpen) {
         func_8007B470();
         freeMenuItems();
         func_8007B764();
@@ -8405,7 +8402,7 @@ void func_8007B834(void)
 void func_8007B884(void)
 {
     updateMenu();
-    if (func_800CB66C()->unk0 != 1) {
+    if (func_800CB66C()->state != menuResultStateOpen) {
         if (D_800F1864 != 0) {
             func_8007B470();
         }
@@ -8428,7 +8425,7 @@ void func_8007B908(void)
 void func_8007B938(void)
 {
     updateMenu();
-    if ((func_800CB66C()->unk0 != 1) && (func_800CB45C() == 0)) {
+    if ((func_800CB66C()->state != menuResultStateOpen) && (func_800CB45C() == 0)) {
         func_8007B470();
         freeMenuItems();
         func_800CB50C();
@@ -8914,7 +8911,7 @@ int func_8007C694(int arg0, int arg1, int arg2, int effect, int speed)
 
     vs_battle_spawnPoint.x = arg1;
     vs_battle_spawnPoint.z = arg2;
-    vs_battle_spawnPoint.targetTile.arrivalSurface = 0;
+    vs_battle_spawnPoint.triggerTile.arrivalSurface = 0;
 
     vs_battle_getActorPosition(0, &sp10);
 
@@ -15184,7 +15181,7 @@ void func_80089888(void)
     func_8009D458();
     sp28.unk0_0 = vs_battle_spawnPoint.x;
     sp28.unk0_16 = vs_battle_spawnPoint.z;
-    sp28.unk0_8 = vs_battle_spawnPoint.targetTile.arrivalSurface;
+    sp28.unk0_8 = vs_battle_spawnPoint.triggerTile.arrivalSurface;
     sp28.unk0_24 = vs_battle_spawnPoint.facing * 64;
     func_800A30A0(0, &sp28, -0x800, 2);
 
@@ -15486,7 +15483,7 @@ void func_80089DC0(int arg0)
 
     setCameraPositionFromAngles(&vs_battle_cameraCurrentSpherical.values);
     vs_battle_getActorPosition(0, &sp40);
-    func_80074B14(0, &sp40.unk0.unk0);
+    updateCulledGeometry(0, &sp40.unk0.unk0);
     func_8007D360();
     vs_main_commitClut();
     func_800760CC(0x140, 0xF0, vs_main_projectionDistance, 0, 0, 0);
@@ -16187,14 +16184,15 @@ void func_8008B960(int arg0, int arg1, int arg2)
         temp_t4 = vs_battle_roomData.header.doorSectionLen / 12;
         var_s0 = vs_battle_roomData.doorSection;
         for (i = 0; i < temp_t4; ++i, ++var_s0) {
-            if ((arg2 >= 2) && (var_s0->targetTile.surface == arg2)) {
+            if ((arg2 >= 2) && (var_s0->triggerTile.surface == arg2)) {
                 break;
             }
-            if (var_s0->targetTile.surface == arg2) {
+            if (var_s0->triggerTile.surface == arg2) {
                 for (j = 0; j < 9; ++j) {
                     int new_var = 1;
-                    if ((var_s0->targetTile.x == ((arg0 - new_var) + (j - ((j / 3) * 3))))
-                        && (var_s0->targetTile.z == ((arg1 - new_var) + (j / 3)))) {
+                    if ((var_s0->triggerTile.x
+                            == ((arg0 - new_var) + (j - ((j / 3) * 3))))
+                        && (var_s0->triggerTile.z == ((arg1 - new_var) + (j / 3)))) {
                         break;
                     }
                 }
@@ -16220,7 +16218,7 @@ void func_8008B960(int arg0, int arg1, int arg2)
     }
 }
 
-D_800F1D08_t* func_8008BAC8(int arg0, int arg1, int arg2)
+static D_800F1D08_t* findDoorsAtTile(int x, int z, int surface)
 {
     vs_Warp* var_s0;
     int temp_s1;
@@ -16236,9 +16234,9 @@ D_800F1D08_t* func_8008BAC8(int arg0, int arg1, int arg2)
 
         for (i = 0; i < temp_s1; ++i, ++var_s0) {
             new_var = var_s0;
-            if (((arg2 >= 2) && (new_var->targetTile.surface == arg2))
-                || ((((var_s0->targetTile.x) == arg0)) && ((var_s0->targetTile.z) == arg1)
-                    && ((var_s0->targetTile.surface) == arg2))) {
+            if (((surface >= 2) && (new_var->triggerTile.surface == surface))
+                || ((var_s0->triggerTile.x == x) && (var_s0->triggerTile.z == z)
+                    && (var_s0->triggerTile.surface == surface))) {
                 do {
                     D_800F1D08.values[D_800F1D08.count++] = var_s0;
                 } while (0);
@@ -16569,7 +16567,7 @@ void func_8008C538(void)
         }
     }
 
-    temp_a0 = D_800F1CC8.targetTile.arrivalSurface;
+    temp_a0 = D_800F1CC8.triggerTile.arrivalSurface;
     if (temp_a0 >= 2) {
         func_8008C6B4(temp_a0 - 2, -1);
     }

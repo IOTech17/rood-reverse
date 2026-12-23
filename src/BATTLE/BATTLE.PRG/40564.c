@@ -22,10 +22,21 @@ typedef struct {
     u_short unk8[0];
 } func_800AD494_t;
 
+enum FadeClutMode {
+    fadeClutDeathAnimation,
+    fadeClutToBlack,
+    fadeClutImmediateWhite,
+    fadeClutTeleportOut,
+    fadeClutTeleportIn,
+    fadeClutCubeDespawn,
+    fadeClutImmediateBlack,
+};
+
 void func_800AA984(int, short, int);
 void func_800AAA88(int arg0, SVECTOR* arg1, int arg2);
 void func_800AA290(int, vs_TilePosition*, int, int);
 void func_800AA490(int, vs_TilePosition*, int, int);
+static int fadeClutColors(u_short*, int, int, enum FadeClutMode, u_short*);
 void func_800E6764(int);
 void func_800E6EB0(int);
 
@@ -88,7 +99,7 @@ static inline SVECTOR* func_800A4A24(int id)
 #endif
 }
 
-MpdTile* func_800A8D64(SVECTOR* arg0, int arg1)
+MpdTile* getWalkableTileAtPosition(SVECTOR* arg0, int arg1)
 {
     int temp_s1 = arg0->vx / 128;
     int temp_s0 = arg0->vz / 128;
@@ -1748,7 +1759,7 @@ void func_800AB9A4(void* entity)
     u_short* reference;
     int doubleClut;
     int step;
-    int mode;
+    enum FadeClutMode mode;
     int changed;
     int i;
     int value;
@@ -1813,10 +1824,10 @@ void func_800AB9A4(void* entity)
 
     switch (actor->unk0.unk9_0) {
     case 2:
-        mode = 0;
+        mode = fadeClutDeathAnimation;
         changed = 0;
     fade:
-        changed |= func_800AC168(colors, count - doubleClut, step, mode, reference);
+        changed |= fadeClutColors(colors, count - doubleClut, step, mode, reference);
 
         if (actor->unk0.unk8_7) {
             for (i = 0; i < 2; ++i) {
@@ -1826,7 +1837,7 @@ void func_800AB9A4(void* entity)
                 if (wep != NULL) {
                     n = wep->nClutColors;
                     ref = wep->unk440;
-                    changed |= func_800AC168(wep->unk500, n, step, mode, ref);
+                    changed |= fadeClutColors(wep->unk500, n, step, mode, ref);
                 }
             }
         }
@@ -1835,7 +1846,8 @@ void func_800AB9A4(void* entity)
 
             *(int*)&actor->unk0.unk54 = 0x404040;
 
-            func_800AC168(colors, count - doubleClut, step, 2, reference);
+            fadeClutColors(
+                colors, count - doubleClut, step, fadeClutImmediateWhite, reference);
 
             if (actor->unk0.unk8_7) {
                 for (i = 0; i < 2; ++i) {
@@ -1845,7 +1857,7 @@ void func_800AB9A4(void* entity)
                     if (wep != NULL) {
                         n = wep->nClutColors;
                         ref = wep->unk440;
-                        func_800AC168(wep->unk500, n, step, 2, ref);
+                        fadeClutColors(wep->unk500, n, step, fadeClutImmediateWhite, ref);
                     }
                 }
             }
@@ -1889,7 +1901,7 @@ void func_800AB9A4(void* entity)
 
     case 3:
         changed = 0;
-        mode = 1;
+        mode = fadeClutToBlack;
 
         goto fade;
 
@@ -1942,7 +1954,7 @@ void func_800AB9A4(void* entity)
         goto load;
 
     case 6:
-        mode = 3;
+        mode = fadeClutTeleportOut;
         changed = ++actor->unk0.unk54.cd < 15;
         i = actor->unk6F2;
         i += step * 2;
@@ -1957,7 +1969,7 @@ void func_800AB9A4(void* entity)
 
     case 7:
         changed = 0;
-        mode = 1;
+        mode = fadeClutToBlack;
         i = actor->unk6F2;
         i += step * 2;
 
@@ -1971,7 +1983,7 @@ void func_800AB9A4(void* entity)
 
     case 9:
         changed = 0;
-        mode = 2;
+        mode = fadeClutImmediateWhite;
         actor->unk0.unk54.r = 0xFF;
         actor->unk0.unk54.g = 0xFF;
         actor->unk0.unk54.b = 0xFF;
@@ -1983,7 +1995,7 @@ void func_800AB9A4(void* entity)
         i = actor->unk6F2;
         i -= step * 2;
         value = actor->unk6F1;
-        mode = 4;
+        mode = fadeClutTeleportIn;
 
         if (i < value) {
             i = value;
@@ -2004,12 +2016,12 @@ void func_800AB9A4(void* entity)
 
     case 12:
         changed = 0;
-        mode = 5;
+        mode = fadeClutCubeDespawn;
         goto fade;
 
     case 14:
         actor->unk6F2 = 64;
-        mode = 6;
+        mode = fadeClutImmediateBlack;
         changed = 0;
         goto fade;
 
@@ -2052,7 +2064,8 @@ int func_800AC0D4(u_char* arg0, u_char* arg1, int arg2)
     return var_t0;
 }
 
-int func_800AC168(u_short* colors, int count, int amount, int mode, u_short* reference)
+static int fadeClutColors(
+    u_short* colors, int count, int amount, enum FadeClutMode mode, u_short* reference)
 {
     int i;
     int changed = 0;
@@ -2069,7 +2082,7 @@ int func_800AC168(u_short* colors, int count, int amount, int mode, u_short* ref
         b = (b >> 10) & 31;
 
         switch (mode) {
-        case 0:
+        case fadeClutDeathAnimation:
             delta = amount * 2;
             r -= delta;
 
@@ -2093,7 +2106,7 @@ int func_800AC168(u_short* colors, int count, int amount, int mode, u_short* ref
             *colors = r | ~0x7FFF;
             break;
 
-        case 1:
+        case fadeClutToBlack:
             delta = amount * 4;
         fade:
             b -= delta;
@@ -2124,11 +2137,11 @@ int func_800AC168(u_short* colors, int count, int amount, int mode, u_short* ref
             *colors = r | ~0x7FFF;
             break;
 
-        case 2:
+        case fadeClutImmediateWhite:
             *colors = 0xFFFF;
             break;
 
-        case 3:
+        case fadeClutTeleportOut:
             r += amount;
 
             if (r >= 32) {
@@ -2152,7 +2165,7 @@ int func_800AC168(u_short* colors, int count, int amount, int mode, u_short* ref
             *colors = r | ~0x7FFF;
             break;
 
-        case 4:
+        case fadeClutTeleportIn:
             baseB = *reference;
             r -= amount * 2;
             baseR = baseB & 31;
@@ -2185,11 +2198,11 @@ int func_800AC168(u_short* colors, int count, int amount, int mode, u_short* ref
             *colors = (*reference & 0x8000) | r;
             break;
 
-        case 5:
+        case fadeClutCubeDespawn:
             delta = amount;
             goto fade;
 
-        case 6:
+        case fadeClutImmediateBlack:
             *colors = 0x8000;
             break;
         }
@@ -2887,7 +2900,7 @@ void func_800AD62C(int arg0, int* arg1, int* arg2, UNUSED int arg3)
     }
 }
 
-VS_HIDDEN(func_800A8D64);
+VS_HIDDEN(getWalkableTileAtPosition);
 VS_HIDDEN(func_800A8E84);
 VS_HIDDEN(func_800A8FD4);
 VS_HIDDEN(func_800A91DC);
@@ -2920,7 +2933,6 @@ VS_HIDDEN(func_800AB358);
 VS_HIDDEN(func_800AB788);
 VS_HIDDEN(func_800AB9A4);
 VS_HIDDEN(func_800AC0D4);
-VS_HIDDEN(func_800AC168);
 VS_HIDDEN(fadeActor);
 VS_HIDDEN(func_800AC440);
 VS_HIDDEN(func_800AC500);

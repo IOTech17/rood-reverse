@@ -35,7 +35,7 @@ typedef struct {
 void func_800AE46C(u_char*);
 void func_800AE474(u_char*);
 void func_800AF844(SVECTOR*, SVECTOR*, int);
-void func_800AFDE8(int, SVECTOR*, int);
+static void advanceAnimationTrack(int, SVECTOR*, int);
 int func_800B101C(D_800F45E0_t*);
 
 extern MATRIX D_800F4910;
@@ -1091,7 +1091,7 @@ void func_800AECA0(MATRIX* source)
     D_800F49B8.t[2] = source->t[2];
 }
 
-inline void func_800AEEC4(D_800F4538_t* actor)
+inline void updateActorSfxOverride(D_800F4538_t* actor)
 {
     UNUSED int _[2];
     int step;
@@ -1158,7 +1158,7 @@ void func_800AEF94(MATRIX* camera)
         actor->unk0.unkB_7 = 0;
 
         if (actor->unk0.freeze) {
-            func_800AEEC4(actor);
+            updateActorSfxOverride(actor);
 
             for (j = 0; j < i; ++j) {
 #ifdef PLATFORM_PC
@@ -1225,7 +1225,7 @@ void func_800AEF94(MATRIX* camera)
                     }
 
                     if (actor->unk0.freeze) {
-                        func_800AEEC4(attached);
+                        updateActorSfxOverride(attached);
 
                         for (j = 0; j < i; ++j) {
 #ifdef PLATFORM_PC
@@ -1499,23 +1499,24 @@ void func_800AFA28(D_800F4538_t* actor, D_800F4538_unkC54* state, int mode)
     track = header[4];
 
     if (track != 0) {
-        func_800AFDE8(track, &state->unk298, 0);
+        advanceAnimationTrack(track, &state->unk298, 0);
         applyVector(&actor->unk0.position, state->unk298.vx / 4, state->unk298.vy / 4,
             state->unk298.vz / 4, +=);
     }
 
-    func_800AFDE8(header[3], &state->unk148, 0);
+    advanceAnimationTrack(header[3], &state->unk148, 0);
 
     for (i = 0; i < actor->unk0.nBones; ++i) {
-        func_800AFDE8(header[i + 5], &state->unk0[i], 1);
+        advanceAnimationTrack(header[i + 5], &state->unk0[i], 1);
 
         if (((u_char*)header)[3] & 2) {
-            func_800AFDE8(header[i + actor->unk0.nBones + 5], &state->unk150[i], 0);
+            advanceAnimationTrack(
+                header[i + actor->unk0.nBones + 5], &state->unk150[i], 0);
         }
     }
 }
 
-void func_800AFDE8(int offset, SVECTOR* value, int rotation)
+static void advanceAnimationTrack(int offset, SVECTOR* value, int rotation)
 {
     D_1F8003EC_t* scratch = VS_SCRATCH_AT(void*, 0x3EC);
     SVECTOR* delta = &value[84];
@@ -2265,6 +2266,7 @@ VS_HIDDEN(func_800AE7D8);
 VS_HIDDEN(func_800B07DC);
 VS_HIDDEN(func_800B0908);
 VS_HIDDEN(func_800B13CC);
+VS_HIDDEN(updateActorSfxOverride);
 VS_HIDDEN(func_800AEF94);
 VS_HIDDEN(D_800E930C);
 VS_HIDDEN(D_800E9740);

@@ -139,9 +139,9 @@ int pc_emu_layout(char* buf, int cap)
     BITS("tile.shape", MpdTile, shape);
     BITS("tile.unk0_0", MpdTile, unk0_0);
     SIZE("tile.size", MpdTile);
-    BITS("warp.x", vs_Warp, targetTile.x);
-    BITS("warp.z", vs_Warp, targetTile.z);
-    BITS("warp.surface", vs_Warp, targetTile.surface);
+    BITS("warp.x", vs_Warp, triggerTile.x);
+    BITS("warp.z", vs_Warp, triggerTile.z);
+    BITS("warp.surface", vs_Warp, triggerTile.surface);
     BITS("warp.unlockFlag", vs_Warp, unlockFlag);
     BITS("warp.unlockValue", vs_Warp, unlockValue);
     FIELD("warp.zndId", vs_Warp, zndId);
