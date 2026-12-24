@@ -861,8 +861,14 @@ class Bot:
         self.attack_step = 0
         if self.attack_hp is not None:
             self.judge_attack(enemy_hp, frame)
+        here_room = self.nav.rooms.get(tuple(s.get("room", ())))
+        if self.nav.camera() is None and here_room is not None and here_room.traps:
+            # No walking blind at it in a room with traps or pits (13/17):
+            # leave it to the navigator, which learns the camera first.
+            self.ignored[target[0]] = frame + IGNORE_FRAMES
+            self.chase = None
+            return 0
         if self.nav.camera() is not None:
-            here_room = self.nav.rooms.get(tuple(s.get("room", ())))
             if (target[4] - ay > ENEMY_BELOW or frame - self.chase[1] > CHASE_PATH_AFTER
                     or (here_room is not None and here_room.traps)):
                 # The enemy is below Ashley's ledge (the Minotaur in 12/0):
@@ -874,6 +880,14 @@ class Bot:
                 pad = self.path_toward(s, frame, target)
                 if pad is not None:
                     return pad
+                if here_room is not None and here_room.traps:
+                    # Only across a trap or pit (13/17: a Ghost over the
+                    # hole; walking at it fell in until Ashley died).
+                    self.ignored[target[0]] = frame + IGNORE_FRAMES
+                    self.log(frame, "enemy in slot %d only reachable across a trap: ignored "
+                             "for now" % target[0])
+                    self.chase = None
+                    return 0
             return self.nav.pad_toward(target[3] - ax, target[5] - az)
         if self.dir_start_dist is None:
             self.dir_start_dist, self.dir_since = dist, frame
@@ -893,7 +907,9 @@ class Bot:
         here = self.nav.tile_of(s["pos"])
         tx, tz = int(target[3]) // 128, int(target[5]) // 128
         goals = [(tx + dx, tz + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
-        path = self.nav.find_path(room, here, [g for g in goals if room.walkable(*g)])
+        goals = [g for g in goals if room.walkable(*g)]
+        path = (self.nav.safe_path(room, here, goals) if room.traps
+                else self.nav.find_path(room, here, goals))
         if not path:
             return None
         return self.nav.move_toward(s, frame, path[0][0] * 128 + 64, path[0][1] * 128 + 64)
