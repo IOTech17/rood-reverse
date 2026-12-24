@@ -343,6 +343,8 @@ class Bot:
         self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
         self.fight_target = None   # slot of the enemy the fight aims at
+        self.qa_hp = None          # --qa-hp N, and --qa-hp-room (zone, room) or None
+        self.qa_hp_room = None
         self.fight_swap_at = -TARGET_SWAP_GAP
         self.data_presses = 0      # presses since the Data menu opened
         self.save_card_before = None  # card bytes before saving
@@ -470,6 +472,10 @@ class Bot:
                 return 0
             return buttons("cross") if self.backing_out % 10 < 3 else 0
         room = tuple(s.get("room") or ())
+        if self.qa_hp and (self.qa_hp_room is None or room == self.qa_hp_room):
+            # --qa-hp refills HP itself (bot_state.c): heals would only take
+            # Ashley's turns (50/22: heal, Ogre hit, heal ... no attack).
+            return None
         if room != self.big_hit_room:
             self.big_hit_room, self.big_hit = room, 0
         if hp and self.big_hit_hp is not None and hp[0] < self.big_hit_hp:
@@ -2147,6 +2153,9 @@ def main():
     if args.goal_room:
         goals = [tuple(int(v) for v in g.split("/")) for g in args.goal_room.split(",")]
         bot.nav.goal_room, bot.nav.goal_rooms = goals[0], goals[1:]
+    bot.qa_hp = args.qa_hp
+    if args.qa_hp_room:
+        bot.qa_hp_room = tuple(int(v) for v in args.qa_hp_room.split("/"))
     for spec in args.run_past:
         a, b = (tuple(int(v) for v in x.split("/")) for x in spec.split(":"))
         TIME_CHALLENGES[a] = (None, b)
