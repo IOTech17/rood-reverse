@@ -113,7 +113,15 @@ HEAL_CALM_CURES = 4     # ...while carrying at least this many cure items
 # statuses): HP drains every second until it wears off; cure it with a
 # Faerie Chortle.
 POISON = 1 << 14
-POISON_ITEMS = (340,)
+# Strongest first: Faerie Chortle; Grimoire Antidote (reading it cures and
+# teaches Antidote); Panacea (cures every status, keep it for last). 50/17:
+# out of Faerie Chortles with both in the bag, the poison killed Ashley.
+POISON_ITEMS = (340, 427, 343)
+# The Shaman list (battleUi.c vs_battle_shamanSpellIds) in its fixed order;
+# a learned spell's row = learned spells before it. Antidote costs 3 MP
+# (vs_main_actions[88].cost).
+SHAMAN_SPELLS = (96, 87, 88, 90, 91, 77)
+ANTIDOTE_SPELL, ANTIDOTE_MP = 88, 3
 HEAL_GRIMOIRE = 425     # Grimoire Guerir: reading it teaches Heal
 HEAL_SPELL = 96         # Heal (Shaman list, first spell)
 HEAL_SPELL_MP = 6       # its MP cost (exp/spells.py)
@@ -169,7 +177,8 @@ EQUIP_TRIES = 2
 # Time challenges: entering the first room starts a clock to the second
 # (50/11 The Passion of Lovers: 15 s to The Dark Tunnel through The Hall
 # of Hope; late, the Hall of Hope's door says "The door is locked!").
-TIME_CHALLENGES = {(50, 11): (50, 13)}
+# Only when coming in from the start side (from 50/12 it is the way back).
+TIME_CHALLENGES = {(50, 11): ((50, 9), (50, 13))}
 RUSH_FRAMES = 1500      # give a rush up after this long
 ROOM_FREE_SLOTS = 2     # keep this many weapon slots free (Tircolas Flow drops 2 new kinds in a row)
 ROOM_STEP = 60          # frames between presses while disassembling
@@ -407,6 +416,11 @@ class Bot:
                 # Items first, strongest first; Heal (+12-28) only without.
                 have = any(i in CURE_ITEMS for i in ids)
                 self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS_BEST, None, spell and not have
+            elif (poisoned and ANTIDOTE_SPELL in learned and frame >= self.heal_spell_off
+                    and (s.get("mp") or [0])[0] >= ANTIDOTE_MP):
+                # Antidote (MP comes back by itself) before the items.
+                self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, True
+                self.heal_spell = ANTIDOTE_SPELL
             elif poisoned and any(i in POISON_ITEMS for i in ids):
                 # Before the top-up: poisoned, a top-up drains again (50/7:
                 # 12 HP per 60 frames, healed to full 30 times in a row).
@@ -434,9 +448,11 @@ class Bot:
             else:
                 return None
             cures = [i for i, item in enumerate(ids) if item in self.heal_items]
-            if self.heal_items is CURE_ITEMS_BEST:
-                best = next((c for c in CURE_ITEMS_BEST if c in ids), None)
-                self.heal_items = (best,) if best is not None else CURE_ITEMS
+            if self.heal_items is CURE_ITEMS_BEST or self.heal_items is POISON_ITEMS:
+                order = self.heal_items
+                best = next((c for c in order if c in ids), None)
+                self.heal_items = (best,) if best is not None else (
+                    CURE_ITEMS if order is CURE_ITEMS_BEST else POISON_ITEMS)
                 cures = [i for i, item in enumerate(ids) if item in self.heal_items]
             if self.heal_spell:
                 cures = [0]  # cast, no item needed
@@ -451,7 +467,9 @@ class Bot:
             self.heal_start, self.heal_hp = frame, hp[0]
             self.heal_mp = (s.get("mp") or [0])[0]
             self.heal_presses, self.heal_menu_frame, self.heal_on_cure = 0, None, False
-            if self.heal_spell:
+            if self.heal_spell == ANTIDOTE_SPELL:
+                self.log(frame, "casting Antidote, MP %d" % s["mp"][0])
+            elif self.heal_spell:
                 self.log(frame, "casting Heal at %d/%d HP, MP %d" % (hp[0], hp[1], s["mp"][0]))
             elif self.heal_poison:
                 self.log(frame, "curing poison")
@@ -486,9 +504,15 @@ class Bot:
         if self.heal_spell:
             # Shaman list (L2+Triangle), Circle on its first spell (Heal),
             # Circle on the target (Ashley), as exp/spells.py.
+            spell = HEAL_SPELL if self.heal_spell is True else self.heal_spell
+            downs = sum(1 for x in SHAMAN_SPELLS[:SHAMAN_SPELLS.index(spell)]
+                        if x in (s.get("learned") or []))
+            base = 60 + 20 * downs
             if t < 12:
                 return buttons("l2", "triangle") if 4 <= t < 8 else buttons("l2")
-            if any(k <= t < k + 3 for k in (60, 100, 140)):
+            if any(40 + 20 * k <= t < 43 + 20 * k for k in range(downs)):
+                return buttons("down")  # (the list opens on its first row)
+            if any(k <= t < k + 3 for k in (base, base + 40, base + 80)):
                 return buttons("circle")
             if t < HEAL_SPELL_WAIT:
                 return 0
@@ -673,10 +697,12 @@ class Bot:
         its target room (no fights, rests or menus) until there or
         RUSH_FRAMES."""
         room = tuple(s.get("room") or ())
-        entered = room != self.rush_room and self.rush_room is not None
+        came_from = self.rush_room
+        entered = room != came_from and came_from is not None
         self.rush_room = room
-        if self.rush is None and entered and room in TIME_CHALLENGES:
-            target = TIME_CHALLENGES[room]
+        if (self.rush is None and entered and room in TIME_CHALLENGES
+                and came_from == TIME_CHALLENGES[room][0]):
+            target = TIME_CHALLENGES[room][1]
             self.rush = (target, frame, self.nav.goal_room)
             self.nav.goal_room = target
             self.nav.goal, self.nav.path = None, []
@@ -1515,7 +1541,9 @@ def main():
                         "from a boss)")
     p.add_argument("--goal-room", metavar="ZONE/ROOM",
                    help="only walk to this known room (e.g. 43/0, the Magic Hammer "
-                        "workshop) the shortest way, and stay there")
+                        "workshop) the shortest way, and stay there; several, comma "
+                        "separated: one after the other (50/17,50/13: the boss, then "
+                        "back to the save point)")
     p.add_argument("--load", metavar="CARD",
                    help="continue from the save on this memory card image (inserted in "
                         "slot 1) instead of starting a New Game")
@@ -1629,7 +1657,8 @@ def main():
     if args.save:
         bot.save_card_before = bot.card_bytes()
     if args.goal_room:
-        bot.nav.goal_room = tuple(int(v) for v in args.goal_room.split("/"))
+        goals = [tuple(int(v) for v in g.split("/")) for g in args.goal_room.split(",")]
+        bot.nav.goal_room, bot.nav.goal_rooms = goals[0], goals[1:]
     if args.save_room:
         bot.save_room = tuple(int(v) for v in args.save_room.split("/"))
     bot.save_after = args.save_after

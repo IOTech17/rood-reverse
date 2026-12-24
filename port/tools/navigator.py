@@ -208,6 +208,7 @@ class Navigator:
         self.idle_until = 0       # nothing to do: frame of the next look
         self.falling = False      # Ashley below every floor (a fall) last frame
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
+        self.goal_rooms = []      # the next ones, in order
 
     # -- memory across runs ------------------------------------------------
     ROOM_FIELDS = ("w", "h", "tiles", "heights", "doors", "lockdoors", "chests", "cloudstones",
@@ -691,6 +692,10 @@ class Navigator:
         room = self.rooms[self.last_room]
         room.blocked_steps.clear()
         room.unreachable.clear()
+        # A boss room keeps its doors shut until the boss falls (50/17 The
+        # Smeltry: the way back, tried before the Fire Elemental appeared,
+        # was given up for good).
+        room.failed_doors.clear()
         self.goal, self.path, self.step_start = None, [], None
         self.idle_until = 0
 
@@ -805,6 +810,9 @@ class Navigator:
         if self.goal_room is not None:
             # --goal-room: only walk there (a workshop, a save point), the
             # shortest way through rooms already known; stay once there.
+            while key == self.goal_room and self.goal_rooms:
+                self.goal_room = self.goal_rooms.pop(0)  # (no fight on: done here)
+                self.log(self.frame, "goal room reached; next zone %d room %d" % self.goal_room)
             if key == self.goal_room:
                 return None, None
             target = self.route_to_room(key, self.goal_room)
