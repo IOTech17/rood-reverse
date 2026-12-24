@@ -210,6 +210,12 @@ WORN_SWAP_SKIP = (6, 9)  # Staff, Crossbow
 TWO_HANDED = (3, 5, 7, 8, 9)  # 2D10.c vs_mainMenu_weaponHands
 REPAIR_BELOW = 0.9
 WORN_CHECK = 600         # frames between durability checks
+# Mid-fight weapon choice (target_weapon_swap): the blade whose damage
+# type the target's limbs resist least (50/19: Goblin Leader limbs Blunt
+# -7, Edged +35, Piercing +20; the great axe (Edged) did 1-5 a hit).
+TARGET_SWAP_GAIN = 8     # estimated damage a hit to gain before swapping
+TARGET_SWAP_GAP = 900    # frames between mid-fight swaps
+TARGET_SWAP_SKIP = (9,)  # crossbow: its reach is not the bot's
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
 # Each chain link raises RISK, and RISK scales Ashley's agility in the hit
@@ -334,6 +340,8 @@ class Bot:
         self.room_job = None       # make_room: disassembling a weapon
         self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
+        self.fight_target = None   # slot of the enemy the fight aims at
+        self.fight_swap_at = -TARGET_SWAP_GAP
         self.data_presses = 0      # presses since the Data menu opened
         self.save_card_before = None  # card bytes before saving
         self.save_seek = set()     # tiles of the save room walked while seeking
@@ -699,13 +707,21 @@ class Bot:
             if (not self.equip_wanted and frame % WORN_CHECK == 0 and EQUIP_SLOTS is DEFAULT_EQUIP_SLOTS
                     and self.worn_weapon_swap(s) is not None):
                 self.equip_wanted = True  # the worn blade lost its edge
-            if not self.equip_wanted or e is None or s.get("ui") != UI_FREE or "pos" not in s:
+            fight = self.hostile(s, frame)
+            swap = self.target_weapon_swap(s, frame) if fight else None
+            if fight and swap is None:
                 return None
-            if self.hostile(s, frame):
+            if (not self.equip_wanted and swap is None) or e is None or s.get("ui") != UI_FREE \
+                    or "pos" not in s:
                 return None
             if s.get("carrying") or self.nav.wants_weapon():
                 return None
-            slots = self.gear_slots(s) if EQUIP_SLOTS is DEFAULT_EQUIP_SLOTS else None
+            if swap is not None:
+                self.fight_swap_at = frame
+                self.log(frame, "weapon for slot %d: %s" % (self.fight_target, swap[6]))
+            slots = [swap] if swap is not None else None
+            if slots is None and EQUIP_SLOTS is DEFAULT_EQUIP_SLOTS:
+                slots = self.gear_slots(s)
             if slots is None:
                 slots = EQUIP_SLOTS
             todo = [slot for slot in slots if slot[2](e) and slot[0] not in self.equip_given_up]
@@ -814,6 +830,49 @@ class Bot:
                 lambda e, bid=bid: any(w[0] == bid and w[3] for w in self.cur.get("weapons") or []),
                 1 + free.index(best) + sum(1 for w in weapons if not w[3] and w[1] in WORN_SWAP_SKIP
                                            and weapons.index(w) < weapons.index(best)), bid)
+
+    def blade_damage(self, b, foe):
+        """Estimated damage a hit of blade b (state blades) on foe (state
+        evasion entry): 146C.c attack - defense without the armour and
+        affinity terms. attack = (STR + blade STR) * weaponDamage / 100,
+        weaponDamage = 100 + (base - DP loss %) / 4; defense = (target STR
+        - 20) * (100 + its limbs' mean defense vs the blade's damage type)."""
+        loss = (b[8] - b[11]) * 100 // b[8] if b[8] > 0 else 100
+        attack = (ASHLEY_STR + b[5]) * (100 + (WEAPON_BASE - loss) // 4) / 100
+        limbs = [l for l in foe[3] if l[0] > 0] or foe[3]
+        resist = sum(l[2 + b[10]] for l in limbs) / len(limbs)  # l[3..5]: Blunt, Edged, Piercing
+        strength = foe[5] if len(foe) > 5 else 100
+        return attack - (strength - 20) * (100 + resist) / 100
+
+    def target_weapon_swap(self, s, frame):
+        """In a fight: the weapon with the best blade_damage on the enemy the
+        fight aims at (fight_target), when it beats the one in hand by
+        TARGET_SWAP_GAIN a hit; at most once per TARGET_SWAP_GAP frames.
+        An equip slot like worn_weapon_swap's (+ a description), or None."""
+        if (frame - self.fight_swap_at < TARGET_SWAP_GAP or self.fight_target is None
+                or self.attack_step or self.art_job is not None or s.get("delay", 1) != 0):
+            return None
+        weapons, blades = s.get("weapons"), s.get("blades")
+        foe = next((x for x in s.get("evasion") or [] if x[0] == self.fight_target), None)
+        if not weapons or not blades or len(blades[0]) < 13 or foe is None or len(foe) < 6:
+            return None
+        def damage(w):
+            b = next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
+            return -999 if b is None else self.blade_damage(b, foe)
+        worn = [w for w in weapons if w[3]]
+        free = [w for w in weapons if not w[3]]
+        pick = [w for w in free if w[1] not in TARGET_SWAP_SKIP]
+        if not worn or not pick:
+            return None
+        best = max(pick, key=damage)
+        if damage(best) < damage(worn[0]) + TARGET_SWAP_GAIN:
+            return None
+        bid = best[0]
+        return ("weapon %d" % bid, 0, lambda e: True,
+                lambda e, bid=bid: any(w[0] == bid and w[3] for w in self.cur.get("weapons") or []),
+                1 + free.index(best), bid,
+                "%d (about %d a hit) instead of %d (about %d)" % (
+                    bid, damage(best), worn[0][0], damage(worn[0])))
 
     def repair(self, s, frame):
         """In a workshop, when any blade, shield or armour is below
@@ -1482,6 +1541,7 @@ class Bot:
         # and heals keep the fight going while his goblins are hit).
         casters = [e for e in enemies if e[0] in self.casters]
         target = min(casters or enemies, key=dist3)
+        self.fight_target = target[0]
         dist = dist3(target)
         # An enemy the bot cannot get closer to (out of reach, not yet in
         # play: some wait inside walls) is ignored for a while.

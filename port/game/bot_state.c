@@ -428,7 +428,7 @@ int pc_bot_state(char* buf, int cap, long frame)
     /* Hit roll inputs (146C.c doesAttackHit and its hit functions):
      * [slot, agility, risk, [[limb hp, agilityDefenseBonus, chainEvasion,
      * defense vs Blunt, Edged, Piercing (limb types[1..3], indexed by damage type)] x6],
-     * statuses (actor.h bits)],
+     * statuses (actor.h bits), STR (the defending stat, 146C.c mediatingStat)],
      * slot 0 = Ashley. */
     len = put(buf, len, cap, "],\"evasion\":[");
     first = 1;
@@ -449,7 +449,7 @@ int pc_bot_state(char* buf, int cap, long frame)
                 a->stats->limbs[k].types[2], a->stats->limbs[k].types[3]);
             len = put(buf, len, cap, item);
         }
-        snprintf(item, sizeof item, "],%d]", a->stats->statuses);
+        snprintf(item, sizeof item, "],%d,%d]", a->stats->statuses, a->stats->strength);
         len = put(buf, len, cap, item);
         first = 0;
     }
