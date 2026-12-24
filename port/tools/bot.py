@@ -64,6 +64,9 @@ TILE = 128              # world units per floor tile (used to track visits)
 LOOT_WAIT = 30          # frames before taking a chest's items (the list must be up)
 LOOT_TRIES = 8          # Square presses (30 frames apart) before closing anyway
 STORY_HP = 999          # max HP of story actors (not to be fought unless they hurt)
+SPHERE_WAIT = 40        # attack steps for the sphere to list a target
+SPHERE_OPEN = 16        # attack steps before the sphere takes the D-pad
+PART_HP_CAP = 30        # aim: a body part's HP above this does not count more
 STALL_ATTACK = 90       # frames not getting closer before attacking from where Ashley is
 NEVER_IGNORE = 300      # an enemy this near is never ignored
 HURT_NEAR = 400         # nor one this near while Ashley lost HP in the last
@@ -87,6 +90,7 @@ ROLE_LEVER = 8  # a lever is an actor with HP too (9/11): not an enemy
 HIDDEN_ROLE = 0x8000  # role bit: the game does not target it yet (146C.c);
                       # 14/0's Lizardmen until Ashley explores the room
 UI_BATTLE = (2, 10, 12)  # target sphere open, drawing the weapon, a hit landing
+UI_TARGET = 2             # the target sphere (also an enemy spell banner)
 # Cross on a chest-like object gives ui 9: menu 12 is a chest's item list
 # (Circle get, Square all, Cross end); menus 7 then 14 are the storage
 # container ("Check the container?", then Remove/Store), nothing to loot.
@@ -185,6 +189,10 @@ DEFENSE_RISK_MAX = 30   # no defense abilities from this RISK (they raise it too
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
 DEFENSE_IDS = tuple(range(0x28, 0x36))
 DEFENSE_PREFER = (46, 43, 40)  # Impact Guard, Reflect Damage, Ward: first mapped one is used
+# Against a spell (chain state's action type): Ward first (blocks magic and
+# its status effects: the Goblin Leader's Stun Cloud), then Reflect Damage.
+DEFENSE_PREFER_SPELL = (40, 43, 46)
+ACTION_SPELL = 1  # actions.h actionTypeSpell
 MAP_TRIES = 2
 MAP_STEP_TIMEOUT = 300  # frames for one mapping step before backing out
 MENU_SETTLE = 25        # frames between a menu move and the next press
@@ -259,6 +267,10 @@ class Bot:
         self.reach = REACH         # adapts: shrinks while attacks hurt nobody
         self.misses = 0
         self.miss_run = 0          # attacks in a row that hurt nobody
+        self.attack_aimed = self.attack_targeted = False
+        self.aim_press = 0
+        self.aim_down = 0
+        self.casters = set()       # enemy slots seen casting spells (until the fight ends)
         self.confirm_frame = 0     # frame of the last attack's confirming Circle
         self.attack_hp = None      # enemy HP total when an attack started
         self.visited = set()       # (room, tile x, tile z) seen while exploring
@@ -389,6 +401,7 @@ class Bot:
                 self.stats["fights"] += 1
                 self.log(self.fight_start, "fight started: %d enemies" % self.fight_enemies)
                 self.log(frame, "fight over after %d frames" % (frame - self.fight_start))
+                self.casters.clear()
                 self.nav.fight_over()
         self.in_fight = fight
         self.stats["frames_in_fight"] += fight
@@ -645,12 +658,21 @@ class Bot:
             rows = {x[0]: (x[1], x[2]) for x in s.get("rows") or []}
             # The item list's first row is item 20 too: wait for it at the
             # top (y 18), not the Items submenu's EQUIP (y 50).
-            if item not in rows or (step == "item" and rows.get(20, (0,))[0] != 18):
+            if (min(item, 24) if step == "item" else item) not in rows or (step == "item" and rows.get(20, (0,))[0] != 18):
                 if frame - press > EQUIP_STEP * 8:
                     self.equip_job[3] = k = len(plan)  # lost: back out, try again
                 return 0  # sliding in
             self.equip_job[5] = frame
-            if rows[item][1]:
+            # The item list shows five rows (20-24) and scrolls: past the
+            # fifth item the cursor stays on row 24, so count the Downs.
+            if step == "item" and item > 24 and rows.get(24, (0, 0))[1]:
+                scrolled = self.equip_job[6] if len(self.equip_job) > 6 else 0
+                if scrolled < item - 24:
+                    self.equip_job[6:] = [scrolled + 1]
+                    return buttons("down")
+                self.equip_job[3] = k + 1
+                return buttons("circle")
+            if not (step == "item" and item > 24) and rows[item][1]:
                 self.equip_job[3] = k + 1
                 return buttons("circle")
             lo, hi = (20, 39) if step != "slot" else (10, 17)
@@ -861,6 +883,10 @@ class Bot:
         twice in a row: alternate the mapped ones. While the window is open,
         no other presses (an attack press would count as a failed input)."""
         c = s.get("chain")
+        if c and len(c) > 7 and c[7] == ACTION_SPELL and 0 < c[6] < 16 \
+                and c[6] not in self.casters:
+            self.casters.add(c[6])
+            self.log(frame, "enemy in slot %d casts spells: target it first" % c[6])
         if c and c[4] == 2 and not self.defended:
             self.stats["defenses"] += 1
         self.defended = bool(c and c[4] == 2)
@@ -876,7 +902,8 @@ class Bot:
             # A defense window (an enemy hit on Ashley): one press of the
             # button of the preferred mapped defense ability.
             dmap = s.get("defense_map") or [0, 0, 0]
-            mapped = [dmap.index(a) for a in DEFENSE_PREFER if a in dmap[:3]][:1]
+            prefer = DEFENSE_PREFER_SPELL if len(c) > 7 and c[7] == ACTION_SPELL else DEFENSE_PREFER
+            mapped = [dmap.index(a) for a in prefer if a in dmap[:3]][:1]
         elif (s.get("risk") or 0) >= CHAIN_RISK_MAX:
             return None
         else:
@@ -1260,7 +1287,10 @@ class Bot:
             above = ay - e[4]  # > 0: enemy higher (y grows downward)
             dy = max(0, above - BODY_HEIGHT) if above > 0 else -above
             return math.sqrt((e[3] - ax) ** 2 + dy ** 2 + (e[5] - az) ** 2)
-        target = min(enemies, key=dist3)
+        # Casters first (the guide for 50/19: the Goblin Leader's Stun Cloud
+        # and heals keep the fight going while his goblins are hit).
+        casters = [e for e in enemies if e[0] in self.casters]
+        target = min(casters or enemies, key=dist3)
         dist = dist3(target)
         # An enemy the bot cannot get closer to (out of reach, not yet in
         # play: some wait inside walls) is ignored for a while.
@@ -1306,26 +1336,25 @@ class Bot:
             # was outside that sphere: close in further next time.
             if frame >= self.next_attack:
                 self.attack_step += 1
-                # After 3 misses in a row, another body part (Down in the
-                # target sphere's part list; the cursor remembers the last
-                # part): a limb's chain evasion (146C.c
-                # getChainEvasionModifier) can make every strike at it miss
-                # (50/19: a Goblin's R.ARM, dozens of MISS in a row).
-                # (The sphere takes ~14 frames to open: a press before that
-                # is dropped.)
-                shift = (self.miss_run // 3) % 5
-                confirm = 12 if not shift else 22 + 6 * shift
                 if self.attack_step == 1:
                     self.stats["attacks"] += 1
                     self.attack_hp = enemy_hp
+                    self.attack_aimed = False
+                    self.aim_down = 0
                     return buttons("circle")
-                if any(self.attack_step == 18 + 6 * k for k in range(shift)):
-                    return buttons("down")
-                if self.attack_step < confirm:
-                    return 0
-                if self.attack_step == confirm:
-                    self.confirm_frame = frame
-                    return buttons("circle")
+                sphere = s.get("sphere")
+                if sphere is None:
+                    # No sphere in the state (the emulator bridge): confirm
+                    # after a fixed delay, whatever the cursor is on.
+                    if self.attack_step < 12:
+                        return 0
+                    if self.attack_step == 12:
+                        self.confirm_frame = frame
+                        return buttons("circle")
+                else:
+                    pad = self.aim(s, sphere, target, frame)
+                    if pad is not None:
+                        return pad
                 self.attack_step = 0
                 self.next_attack = frame + ATTACK_PERIOD
             elif self.attack_hp is not None and frame >= self.next_attack - 5:
@@ -1416,9 +1445,55 @@ class Bot:
             self.keep_start_dist, self.keep_since = dist, frame
         return buttons(*DIRECTIONS[self.keep_dir[want]])
 
+    def aim(self, s, sphere, target, frame):
+        """Attack steps after the sphere opened: wait for its target list
+        (state "sphere": [chosen, [[actor, limb, hit %] ...], cursor],
+        146C.c unk29C0; limb -1 = a spell or item target), move the cursor
+        (255 while the list opens) with Down to the target's body part with
+        the best hit chance and HP left, then confirm.
+        Nothing in the sphere after SPHERE_WAIT steps: back out
+        (the attack counts as out of reach). Returns buttons while busy,
+        None when done."""
+        if self.attack_aimed:
+            return None
+        entries = sphere[1]
+        sel = sphere[2] if len(sphere) > 2 else sphere[0]  # the live cursor (unk298D)
+        parts = [(i, e) for i, e in enumerate(entries) if e[1] >= 0 and 0 < e[0] < 16]
+        if s.get("ui") != UI_TARGET or not parts or self.attack_step < SPHERE_OPEN:
+            if self.attack_step < SPHERE_WAIT:
+                return 0
+            self.attack_aimed = True
+            return buttons("cross") if s.get("ui") == UI_TARGET else 0
+        if frame - self.aim_press < 6:
+            return 0
+        if sel == 255 and self.attack_step < SPHERE_WAIT:
+            return 0  # the list menu still opening (5BF94.c func_800C58F8)
+        self.aim_press = frame
+        mine = [p for p in parts if p[0] == target[0]] or parts
+        # Hit chance times the part's HP left, up to PART_HP_CAP: a part
+        # near 0 HP takes little damage (50/19: 2-3 a hit on a Goblin's
+        # 9 HP part, 8-12 on its 110 HP head at the same 80%).
+        limbs = {e[0]: e[3] for e in s.get("evasion") or []}
+        def score(p):
+            hp = limbs.get(p[1][0], [[PART_HP_CAP]] * 6)[p[1][1]][0] if p[1][1] < 6 else 0
+            return p[1][2] * min(hp, PART_HP_CAP)
+        best = max(mine, key=score)[0]
+        # Down walks every entry once round (two display columns, in
+        # their own order: D_800F4C70); Up wraps differently, not used.
+        if sel != best and sel != 255 and self.aim_down < len(entries) + 1:
+            self.aim_down += 1
+            return buttons("down")
+        self.attack_aimed = self.attack_targeted = True
+        self.confirm_frame = frame
+        return buttons("circle")
+
     def judge_attack(self, enemy_hp, frame):
-        """After an attack: if no enemy lost HP, it missed (out of range)."""
-        if enemy_hp < self.attack_hp:
+        """After an attack: if no enemy lost HP, it missed (out of range).
+        Not when it was confirmed on a target in the sphere: then it reached
+        the game's hit roll (146C.c doesAttackHit), and HP can also stay
+        level when the Goblin Leader heals."""
+        if enemy_hp < self.attack_hp or self.attack_targeted:
+            self.attack_targeted = False
             self.misses = self.miss_run = 0
         else:
             self.misses += 1

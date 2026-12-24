@@ -257,11 +257,13 @@ local function state(frame)
             if p ~= 0 and in_ram(p, L["chain.size"]) then
                 local hits = rd(p + L["chain.hits"], 4, false)
                 local action = p + L["chain.actions"] + (hits % 4) * L["chain.actionSize"]
-                parts[#parts + 1] = string.format(',"chain":[%d,%d,%d,%d,%d,%d,%d]',
+                local index = bit.band(rd(action + L["chain.actionIndex"], 2, false), 0xFF)
+                parts[#parts + 1] = string.format(',"chain":[%d,%d,%d,%d,%d,%d,%d,%d]',
                     hits, rd(p + L["chain.timer"], 2, false),
                     rd(p + L["chain.window"], 2, false), rd(p + L["chain.attempted"], 1, true),
                     rd(p + L["chain.successful"], 1, true), rd(p + L["chain.previous"], 1, true),
-                    rd(action + L["chain.source"], 1, false))
+                    rd(action + L["chain.source"], 1, false),
+                    bf(A.vs_main_actions + index * L["action.size"], "action.type"))
             end
         end
     end
@@ -294,6 +296,21 @@ local function state(frame)
         end
     end
     parts[#parts + 1] = ',"enemies":[' .. table.concat(enemies, ",") .. "]"
+
+    -- The target sphere's list, as bot_state.c (146C.c D_800F19CC_t field
+    -- offsets: unk298C chosen, unk298D the live cursor, unk29C0 entries of 24 bytes, unk2C00 count).
+    local t = rd(A.D_800F19CC, 4, false)
+    if in_ram(t, 0x2C02) then
+        local n = math.min(rd(t + 0x2C00, 2, false), 23)
+        local list = {}
+        for k = 0, n - 1 do
+            local e = t + 0x29C0 + 24 * k
+            list[#list + 1] = string.format("[%d,%d,%d]", rd(e + 9, 1, false), rd(e + 10, 1, true),
+                rd(e + 14, 2, false))
+        end
+        parts[#parts + 1] = string.format(',"sphere":[%d,[%s],%d]', rd(t + 0x298C, 1, false),
+            table.concat(list, ","), rd(t + 0x298D, 1, false))
+    end
 
     actors_state(parts)
     room_state(parts)

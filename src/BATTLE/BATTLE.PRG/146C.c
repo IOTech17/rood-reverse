@@ -318,7 +318,8 @@ D_800F19CC_t* D_800F19CC;
  * of the current attack. valid() checks the pointer is in game RAM. Fills
  * out[] with unk0 (hits in the chain so far), battleAbilityTimer,
  * battleAbilityTargetWindow, battleAbilityInputAttempted,
- * battleAbilityInputSuccessful, previousChainInput. */
+ * battleAbilityInputSuccessful, previousChainInput, the acting actor and
+ * its action's type. */
 int pc_chain_state(int (*valid)(const void*, unsigned long), int* out)
 {
     D_800F19CC_t* p = D_800F19CC;
@@ -334,6 +335,8 @@ int pc_chain_state(int (*valid)(const void*, unsigned long), int* out)
     /* Who acts: 0 = Ashley (chain window), else the attacking actor (defense
      * window), as checkBattleAbilityInput tests it. */
     out[6] = p->unk854[p->unk0 & 3].unk4.unk0.hit.targetActor;
+    /* Its action's type (actionTypeSpell: Ward is the defense for it). */
+    out[7] = vs_main_actions[p->unk854[p->unk0 & 3].actionIndex & 0xFF].type;
     return 1;
 }
 
@@ -350,6 +353,7 @@ void pc_chain_layout(unsigned* off)
     off[7] = __builtin_offsetof(D_800F19CC_t, unk854);
     off[8] = sizeof(D_800F19CC_t2);
     off[9] = __builtin_offsetof(D_800F19CC_t2, unk4.unk0.hit.targetActor);
+    off[10] = __builtin_offsetof(D_800F19CC_t2, actionIndex);
 }
 #endif
 SphericalCamera vs_battle_cameraCurrentSpherical;

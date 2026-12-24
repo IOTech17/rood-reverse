@@ -148,17 +148,19 @@ int pc_emu_layout(char* buf, int cap)
 
     /* Learned actions, mapped abilities, chain timing (bot_state.c) */
     BITS("action.unlocked", vs_Action, unlocked);
+    BITS("action.type", vs_Action, type);
     SIZE("action.size", vs_Action);
     FIELD("settings.chain", vs_Settings, mappedChainAbilities[0]);
     FIELD("settings.defense", vs_Settings, mappedDefenseAbilities[0]);
     {
-        unsigned off[10];
+        unsigned off[11];
         pc_chain_layout(off);
         len += snprintf(buf + len, cap - len,
             ",\"chain.hits\":%u,\"chain.timer\":%u,\"chain.window\":%u,\"chain.attempted\":%u,"
             "\"chain.successful\":%u,\"chain.previous\":%u,\"chain.size\":%u,"
-            "\"chain.actions\":%u,\"chain.actionSize\":%u,\"chain.source\":%u",
-            off[0], off[1], off[2], off[3], off[4], off[5], off[6], off[7], off[8], off[9]);
+            "\"chain.actions\":%u,\"chain.actionSize\":%u,\"chain.source\":%u,"
+            "\"chain.actionIndex\":%u",
+            off[0], off[1], off[2], off[3], off[4], off[5], off[6], off[7], off[8], off[9], off[10]);
     }
 
     /* Room data (bot_state.c room_state) */

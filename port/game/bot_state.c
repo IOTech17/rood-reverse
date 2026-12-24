@@ -12,6 +12,7 @@
 #include "src/BATTLE/BATTLE.PRG/146C.h"
 #include "src/BATTLE/BATTLE.PRG/30DB0.h"
 #include "src/BATTLE/BATTLE.PRG/5BF94.h"
+#include "src/BATTLE/BATTLE.PRG/57B1C.h"
 #include "src/SLUS_010.40/gameFlags.h"
 #include "src/SLUS_010.40/gameState.h"
 #include "src/SLUS_010.40/actions.h"
@@ -187,7 +188,8 @@ static int room_state(char* buf, int len, int cap)
  *             break arts 0xB8+); chain_map / defense_map: the ability ids on
  *             Circle, Triangle, Square (vs_main_settings)
  *   chain     [hits so far, ability timer, target window, input attempted,
- *             input successful, previous button, acting actor] of the
+ *             input successful, previous button, acting actor, its action
+ *             type (actions.h: 1 spell, 2 ability)] of the
  *             current attack; acting actor 0 = Ashley's chain window, else
  *             the enemy whose hit Ashley may defend against (146C.c
  *             func_80078AB4: a mapped button counts when the timer is past
@@ -387,10 +389,10 @@ int pc_bot_state(char* buf, int cap, long frame)
             len = put(buf, len, cap, item);
         }
         {
-            int c[7];
+            int c[8];
             if (pc_chain_state(in_ram, c)) {
-                snprintf(item, sizeof item, ",\"chain\":[%d,%d,%d,%d,%d,%d,%d]", c[0], c[1],
-                    c[2], c[3], c[4], c[5], c[6]);
+                snprintf(item, sizeof item, ",\"chain\":[%d,%d,%d,%d,%d,%d,%d,%d]", c[0], c[1],
+                    c[2], c[3], c[4], c[5], c[6], c[7]);
                 len = put(buf, len, cap, item);
             }
         }
@@ -422,6 +424,52 @@ int pc_bot_state(char* buf, int cap, long frame)
         }
         len = put(buf, len, cap, item);
         first = 0;
+    }
+    /* Hit roll inputs (146C.c doesAttackHit and its hit functions):
+     * [slot, agility, risk, [[limb hp, agilityDefenseBonus, chainEvasion] x6]],
+     * slot 0 = Ashley. */
+    len = put(buf, len, cap, "],\"evasion\":[");
+    first = 1;
+    for (i = 0; i < 16; ++i) {
+        Actor* a = vs_battle_actors[i];
+        int k;
+        if (!in_ram(a, sizeof *a) || !in_ram(a->stats, sizeof *a->stats)
+            || (i != 0 && !(a->role & (actorRoleEngagedEnemy | actorRoleDisengagedEnemy)))) {
+            continue;
+        }
+        snprintf(item, sizeof item, "%s[%d,%d,%d,[", first ? "" : ",", i, a->stats->agility,
+            a->stats->risk);
+        len = put(buf, len, cap, item);
+        for (k = 0; k < 6; ++k) {
+            snprintf(item, sizeof item, "%s[%d,%d,%d]", k ? "," : "", a->stats->limbs[k].hp,
+                a->stats->limbs[k].agilityDefenseBonus, a->stats->limbs[k].chainEvasion);
+            len = put(buf, len, cap, item);
+        }
+        len = put(buf, len, cap, "]]");
+        first = 0;
+    }
+    /* The target sphere's list (146C.c D_800F19CC_t, defined in that file:
+     * read by its field offsets): [chosen, [[actor, limb, hit %] ...], cursor].
+     * actor | 0x20 = an object (crate). cursor (unk298D, moved by
+     * func_800C58F8) is the live pick, copied to chosen (unk298C) on
+     * confirm; 0xFF = none. */
+    {
+        extern char* D_800F19CC;
+        char* t = D_800F19CC;
+        if (in_ram(t, 0x2C02)) {
+            int n = *(u_short*)(t + 0x2C00);
+            int k;
+            snprintf(item, sizeof item, "],\"sphere\":[%d,[", *(u_char*)(t + 0x298C));
+            len = put(buf, len, cap, item);
+            for (k = 0; k < n && k < 23; ++k) {
+                D_800F19CC_t5* e = (D_800F19CC_t5*)(t + 0x29C0) + k;
+                snprintf(item, sizeof item, "%s[%d,%d,%d]", k ? "," : "", e->unk9, e->unkA,
+                    e->unkE);
+                len = put(buf, len, cap, item);
+            }
+            snprintf(item, sizeof item, "],%d", *(u_char*)(t + 0x298D));
+            len = put(buf, len, cap, item);
+        }
     }
     len = put(buf, len, cap, "],\"actors\":[");
     first = 1;
