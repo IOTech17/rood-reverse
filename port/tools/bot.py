@@ -68,7 +68,11 @@ STORY_HP = 999          # max HP of story actors (not to be fought unless they h
 # category (row = category % 10), HP cost per level (vs_main_actions).
 ART_IDS = [[220, 221, 222, 223]] + [[184 + 4 * r + k for k in range(4)] for r in range(9)]
 ART_COST = (25, 40, 55, 75)
-ART_HP_KEEP = 0.6       # no art that leaves Ashley below this share of his HP
+ART_HP_KEEP = 0.6
+SORCERER_SPELLS = (0x3C, 0x36, 0x3D, 0x37, 0x3E, 0x38, 0x3F, 0x39, 0x4B, 0x4C, 0x52, 0x53,
+                   0x55, 0x4F, 0x50, 0x5C, 0x5D, 0x3A)  # battleUi.c, list order
+DEGENERATE, DEGENERATE_MP = 0x36, 7
+STR_DOWN, SILENT = 0x20, 0x1000  # actor.h statuses       # no art that leaves Ashley below this share of his HP
 ART_WAIT = 300          # frames for an art to play out after it is picked
 SPHERE_WAIT = 40        # attack steps for the sphere to list a target
 SPHERE_OPEN = 16        # attack steps before the sphere takes the D-pad
@@ -189,6 +193,11 @@ GEAR_ROWS = ((2, 1, 5, "right arm"), (3, 2, 5, "left arm"), (4, 3, 2, "head"),
 # Chain abilities (vs_battle_chainAbilityOffsets) and their buttons.
 CHAIN_IDS = (0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x22, 0x23, 0x25)
 CHAIN_BUTTONS = ("circle", "triangle", "square")
+# Raging Ache first: its damage is Ashley's lost HP / 10 + the chain length
+# (146C.c hpLostFactor), whatever the target's defense; Heavy Shot is 70% of
+# the hit before it (previousHitFactor0): 1-3 on the 50/19 Goblin Leaders,
+# whose defense (120-148) is above Ashley's attack (93-111).
+CHAIN_PREFER = (26, 22, 23)  # Raging Ache, Heavy Shot, Gain Life
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
 # Each chain link raises RISK, and RISK scales Ashley's agility in the hit
@@ -287,7 +296,7 @@ class Bot:
         self.attack_aimed = self.attack_targeted = False
         self.aim_press = 0
         self.aim_down = 0
-        self.art_job = None        # [start, art list row, frame picked, target slot]
+        self.art_job = None        # [start, list row, frame picked, target slot, L2 + this opens the list]
         self.casters = set()       # enemy slots seen casting spells (until the fight ends)
         self.confirm_frame = 0     # frame of the last attack's confirming Circle
         self.attack_hp = None      # enemy HP total when an attack started
@@ -443,7 +452,7 @@ class Bot:
             self.big_hit = max(self.big_hit, self.big_hit_hp - hp[0])
         self.big_hit_hp = hp[0] if hp else None
         if self.heal_start is None:
-            if self.room_job is not None or self.equip_job is not None:
+            if self.room_job is not None or self.equip_job is not None or self.map_job is not None:
                 return None  # another menu job is under way (its menu may still be opening)
             if (not hp or hp[1] <= 0 or hp[0] <= 0
                     or frame < self.heal_retry or not s.get("items")
@@ -993,8 +1002,10 @@ class Bot:
                 return None
             for kind, (ids, key) in enumerate(((CHAIN_IDS, "chain_map"), (DEFENSE_IDS, "defense_map"))):
                 have = sorted(a for a in ids if a in learned)
+                prefer = (CHAIN_PREFER, ())[kind]
+                want = ([a for a in prefer if a in learned] + [a for a in have if a not in prefer])[:3]
                 current = s.get(key)
-                if have and current is not None and not any(current[:3]) \
+                if have and current is not None and set(current[:3]) - {0} != set(want) \
                         and self.map_tries[kind] < MAP_TRIES:
                     break
             else:
@@ -1003,11 +1014,12 @@ class Bot:
             # 11), then on list row n (rows 20-) the button that maps it.
             steps = [("cursor", 2, 9, 0), ("press", "circle"), ("cursor", 10, 11, kind),
                      ("press", "circle")]
-            for n, _ in enumerate(have[:3]):
-                steps += [("cursor", 20, 29, n), ("press", CHAIN_BUTTONS[n])]
+            # The list shows the learned abilities in id order.
+            for n, a in enumerate(want):
+                steps += [("cursor", 20, 29, have.index(a)), ("press", CHAIN_BUTTONS[n])]
             self.map_job = [kind, key, steps, 0, frame]
             self.map_tries[kind] += 1
-            self.log(frame, "mapping %s abilities %s" % (("chain", "defense")[kind], have[:3]))
+            self.log(frame, "mapping %s abilities %s" % (("chain", "defense")[kind], want))
         kind, key, steps, k, since = self.map_job
         if frame - since > MAP_STEP_TIMEOUT:
             k = len(steps)  # stuck: back out and check
@@ -1403,8 +1415,17 @@ class Bot:
             # Attack: circle opens the targeting sphere (the weapon's range),
             # circle confirms. An attack that hurts nobody means the target
             # was outside that sphere: close in further next time.
-            if self.art_job is not None or (frame >= self.next_attack and self.attack_step == 0
-                                            and self.art_wanted(s, target)):
+            if self.art_job is None and frame >= self.next_attack and self.attack_step == 0:
+                row = self.spell_wanted(s, target)
+                if row is not None:
+                    self.art_job = [frame, row, None, target[0], "square"]
+                    self.log(frame, "casting Degenerate on slot %d (MP %s)" % (target[0], s.get("mp")))
+                elif self.art_wanted(s, target) is not None:
+                    self.art_job = [frame, self.art_wanted(s, target), None, target[0], "down"]
+                    self.stats["arts"] = self.stats.get("arts", 0) + 1
+                    self.log(frame, "break art level %d on slot %d (HP %s)" % (
+                        self.art_job[1] + 1, target[0], s.get("hp")))
+            if self.art_job is not None:
                 return self.art_attack(s, frame, target)
             if frame >= self.next_attack:
                 self.attack_step += 1
@@ -1531,20 +1552,32 @@ class Bot:
         ok = [k for k in range(len(known)) if hp[0] - ART_COST[k] > hp[1] * ART_HP_KEEP]
         return ok[-1] if ok else None
 
+    def spell_wanted(self, s, target):
+        """Degenerate (StrDown) on a caster without it: the target's STR is
+        its defending stat (146C.c mediatingStat = targetStats->strength):
+        the 50/19 Goblin Leaders took 1-5 a hit from every weapon type.
+        Returns its row in the Sorcerer list (learned ones in
+        battleUi.c vs_battle_sorcererSpellIds order), or None."""
+        learned = set(s.get("learned") or [])
+        mp = s.get("mp") or [0, 0]
+        ev = {e[0]: e for e in s.get("evasion") or []}
+        e = ev.get(target[0])
+        if (target[0] not in self.casters or DEGENERATE not in learned or mp[0] < DEGENERATE_MP
+                or s.get("ui") != UI_FREE or s.get("delay", 1) != 0 or e is None or len(e) < 5
+                or e[4] & STR_DOWN or s.get("status", 0) & SILENT):
+            return None
+        return sum(1 for x in SORCERER_SPELLS[:SORCERER_SPELLS.index(DEGENERATE)] if x in learned)
+
     def art_attack(self, s, frame, target):
-        """Runs a break art (exp/artsall.py): L2+Down opens the art list,
+        """Runs a break art (exp/artsall.py) or a Sorcerer spell (art_job[4]
+        "down" or "square"): L2+Down opens the art list (L2+Square the spells),
         the cursor goes to the art (state rows 20+), Circle picks it, then
         the target sphere is aimed like an attack (aim)."""
-        if self.art_job is None:
-            self.art_job = [frame, self.art_wanted(s, target), None, target[0]]
-            self.stats["arts"] = self.stats.get("arts", 0) + 1
-            self.log(frame, "break art level %d on slot %d (HP %s)" % (
-                self.art_job[1] + 1, target[0], s.get("hp")))
         start, want, picked = self.art_job[:3]
         t = frame - start
         if picked is None:
             if t < 12:
-                return buttons("l2", "down") if 4 <= t < 8 else buttons("l2")
+                return buttons("l2", self.art_job[4]) if 4 <= t < 8 else buttons("l2")
             lst = sorted(r for r in s.get("rows") or [] if r[0] >= 20)
             if t > 300:
                 self.art_job = None
@@ -1589,7 +1622,7 @@ class Bot:
         sel = sphere[2] if len(sphere) > 2 else sphere[0]  # the live cursor (unk298D)
         parts = [(i, e) for i, e in enumerate(entries) if e[1] >= 0 and 0 < e[0] < 16]
         if not parts and self.art_job is not None:
-            # A break art targets whole enemies (limb -1, its own hit %).
+            # A break art or spell targets whole enemies (limb -1, own hit %).
             parts = [(i, e) for i, e in enumerate(entries) if 0 < e[0] < 16]
         if s.get("ui") != UI_TARGET or not parts or self.attack_step < SPHERE_OPEN:
             if self.attack_step < SPHERE_WAIT:
@@ -1601,7 +1634,7 @@ class Bot:
         if sel == 255 and self.attack_step < SPHERE_WAIT:
             return 0  # the list menu still opening (5BF94.c func_800C58F8)
         self.aim_press = frame
-        mine = [p for p in parts if p[0] == target[0]] or parts
+        mine = [p for p in parts if p[1][0] == target[0]] or parts
         # Hit chance times the part's HP left, up to PART_HP_CAP: a part
         # near 0 HP takes little damage (50/19: 2-3 a hit on a Goblin's
         # 9 HP part, 8-12 on its 110 HP head at the same 80%).
