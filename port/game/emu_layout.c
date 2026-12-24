@@ -77,6 +77,7 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("stats.currentMP", vs_ActorStats, currentMP);
     FIELD("stats.maxMP", vs_ActorStats, maxMP);
     FIELD("stats.risk", vs_ActorStats, risk);
+    FIELD("stats.statuses", vs_ActorStats, statuses);
     FIELD("stats.actionDelay", vs_ActorStats, actionDelay);
     FIELD("stats.shieldId", vs_ActorStats, shield.base.id);
     FIELD("stats.accessoryId", vs_ActorStats, accessory.accessory.id);

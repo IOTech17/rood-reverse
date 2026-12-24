@@ -323,8 +323,8 @@ int pc_bot_state(char* buf, int cap, long frame)
         snprintf(item, sizeof item, ",\"hp\":[%d,%d],\"mp\":[%d,%d]", ashley->stats->currentHP,
             ashley->stats->maxHP, ashley->stats->currentMP, ashley->stats->maxMP);
         len = put(buf, len, cap, item);
-        snprintf(item, sizeof item, ",\"delay\":%u,\"risk\":%u", ashley->stats->actionDelay,
-            ashley->stats->risk);
+        snprintf(item, sizeof item, ",\"delay\":%u,\"risk\":%u,\"status\":%d",
+            ashley->stats->actionDelay, ashley->stats->risk, ashley->stats->statuses);
         len = put(buf, len, cap, item);
         {
             vs_ActorStats* st = ashley->stats;

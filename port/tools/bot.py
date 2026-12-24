@@ -103,6 +103,11 @@ CURE_ITEMS = (323, 324, 325, 326)
 # 214 HP in one go): out of fights, lower it with a Vera item.
 RISK_ITEMS = (331, 332, 333, 334)
 RISK_ABOVE = 60
+# Poison (Poison Slime's sneeze, actor.h vsBattleStatusPoison in the stats'
+# statuses): HP drains every second until it wears off; cure it with a
+# Faerie Chortle.
+POISON = 1 << 14
+POISON_ITEMS = (340,)
 STUCK_FRAMES = 2400     # watch_stuck: a fight with no free control and no HP change
 HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 
@@ -190,6 +195,7 @@ class Bot:
         self.heal_start = None     # frame a heal attempt started
         self.heal_items = CURE_ITEMS
         self.heal_risk = None      # RISK when a Vera item use started (None: HP heal)
+        self.heal_poison = False   # the item in use cures poison
         self.heal_on_cure = False  # the item list's cursor reached a cure item
         self.heal_hp = 0           # HP when it started
         self.heal_retry = 0        # no new attempt before this frame
@@ -325,8 +331,11 @@ class Bot:
                 return None
             ids = [it[0] for it in s["items"]]
             risk = s.get("risk", 0)
+            self.heal_poison = False
             if hp[0] < hp[1] * HEAL_BELOW:
                 self.heal_items, self.heal_risk = CURE_ITEMS, None
+            elif s.get("status", 0) & POISON and any(i in POISON_ITEMS for i in ids):
+                self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, True
             elif (risk > RISK_ABOVE and not self.hostile(s, frame)
                     and any(i in RISK_ITEMS for i in ids)):
                 self.heal_items, self.heal_risk = RISK_ITEMS, risk
@@ -343,7 +352,9 @@ class Bot:
             self.heal_downs = cures[0]
             self.heal_start, self.heal_hp = frame, hp[0]
             self.heal_presses, self.heal_menu_frame, self.heal_on_cure = 0, None, False
-            if self.heal_risk is None:
+            if self.heal_poison:
+                self.log(frame, "curing poison")
+            elif self.heal_risk is None:
                 self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
             else:
                 self.log(frame, "lowering RISK %d" % risk)
@@ -355,7 +366,14 @@ class Bot:
             self.heal_start = None
             self.backing_out = HEAL_BACK_OUT * 10
             return 0
-        if self.heal_risk is None and hp and hp[0] > self.heal_hp:
+        if self.heal_poison:
+            if not s.get("status", 0) & POISON:
+                self.stats["poison_cured"] = self.stats.get("poison_cured", 0) + 1
+                self.log(frame, "poison cured")
+                self.heal_start = None
+                self.backing_out = HEAL_BACK_OUT * 10
+                return 0
+        elif self.heal_risk is None and hp and hp[0] > self.heal_hp:
             self.stats["heals"] += 1
             self.stats["hp_healed"] += hp[0] - self.heal_hp
             self.log(frame, "healed to %d/%d HP" % (hp[0], hp[1]))

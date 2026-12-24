@@ -198,10 +198,11 @@ local function state(frame)
     if in_ram(ashley, L["actor.size"]) then
         local stats = field(ashley, "actor.stats")
         if in_ram(stats, L["stats.size"]) then
-            parts[#parts + 1] = string.format(',"hp":[%d,%d],"mp":[%d,%d],"delay":%d,"risk":%d',
+            parts[#parts + 1] = string.format(',"hp":[%d,%d],"mp":[%d,%d],"delay":%d,"risk":%d,"status":%d',
                 field(stats, "stats.currentHP"), field(stats, "stats.maxHP"),
                 field(stats, "stats.currentMP"), field(stats, "stats.maxMP"),
-                field(stats, "stats.actionDelay"), field(stats, "stats.risk"))
+                field(stats, "stats.actionDelay"), field(stats, "stats.risk"),
+                field(stats, "stats.statuses"))
             -- As bot_state.c: [shield, accessory, [armour of the 6 limbs]].
             local limbs = {}
             for i = 0, 5 do
