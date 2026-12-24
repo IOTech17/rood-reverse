@@ -83,6 +83,17 @@ RECIPES = {
     (50, 8): [("push", (4, 1), (4, 2), (4, 0)), ("push", (4, 2), (5, 2), (3, 2)),
               ("push", (5, 2), (6, 2), (4, 2)), ("push", (6, 2), (7, 2), (5, 2)),
               ("push", (7, 2), (8, 2), (6, 2))],
+    # 50/18 Clash of Hyaenas: the same room shape; the exit ledge (from x
+    # 9) is 512 up. Walkthrough: "hack away three of the crates before
+    # sliding the last one to the wall": strikes from the floor break the
+    # bottom crate of the four on (5, 3), then three pushes east; from the
+    # crate (128 up) a 384 jump onto the ledge. First the top crate of the
+    # pair on (1, 11) goes to the pit's edge: the jump onto the cloudstone
+    # (BOARD_JUMPS) needs the height.
+    (50, 18): [("carry", (1, 11), (2, 9), (2, 11), (2, 10)),
+               ("break", (5, 3), (4, 3)), ("break", (5, 3), (4, 3)), ("break", (5, 3), (4, 3)),
+               ("push", (5, 3), (6, 3), (4, 3)), ("push", (6, 3), (7, 3), (5, 3)),
+               ("push", (7, 3), (8, 3), (6, 3))],
 }
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
@@ -120,6 +131,15 @@ GAP_FACING_ERR = 128    # facing error that still jumps straight enough
 GAP_PAD_TRIES = (1, -1, 2, -2, 0)  # D-pad neighbours to try when facing off the line
 
 
+# Jumps onto a moving cloudstone from a tile beside its track: {room:
+# [(tile, platform, (dx, dz))]}, taken only with a crate on the tile.
+# 50/18 Clash of Hyaenas: the platform runs east-west on row 5, the south
+# floor ends at row 9; from the floor edge a jump lands 44 short of it
+# (measured, exp/jump18b.py), from a crate it reaches.
+BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1))]}
+BOARD_FLIGHT = 24       # frames from the press to the platform's edge
+BOARD_WINDOW = 28       # platform centre this close to the jump line at landing
+BOARD_TRIES = 3         # falls before the jump is given up
 LIFTABLE = (4, 5, 6)    # cube types Cross lifts (38C1C.c func_800A3E6C)
 PLAN_TIMEOUT = 1800     # frames for one crate plan
 # Facing quadrants (38C1C.c func_800A38E0) and the tile step in front.
@@ -162,6 +182,8 @@ class Room:
         self.pits = set()            # holes (also in traps): never crossed
         self.levers = []             # [((x, z), y)] lever objects (actors with role 8)
         self.levers_done = set()     # lever tiles already pulled
+        self.key = None              # (zone, room)
+        self.board_fails = 0         # BOARD_JUMPS falls
 
     def walkable(self, x, z):
         if not (0 <= x < self.w and 0 <= z < self.h):
@@ -247,6 +269,7 @@ class Navigator:
         """Records the room data from a state line. Returns the room key."""
         key = tuple(s.get("room", (0, 0)))
         room = self.rooms[key]
+        room.key = key
         if "map" in s:
             room.w, room.h, room.tiles = s["map"]["w"], s["map"]["h"], s["map"]["tiles"]
             room.heights = s["map"].get("heights", [])
@@ -464,6 +487,10 @@ class Navigator:
                             yield g
             return
         x, z = cur
+        for bt, i, _ in BOARD_JUMPS.get(room.key, ()):
+            if cur == bt and cur in room.objects and i < len(room.cloudstones):
+                yield ("cs", i, 0)
+                yield ("cs", i, 1)
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
             nxt = (x + dx, z + dz)
@@ -521,7 +548,7 @@ class Navigator:
                         and (free or room.height(*mids[-1]) - room.height(*t) > JUMP)):
                     yield t
 
-    def gap_step(self, s, frame, room, here, nxt):
+    def gap_step(self, s, frame, room, here, nxt, ready=None):
         """One frame of a gap jump to nxt: line up on the tile's centre
         line, walk to the drop edge (Ashley stops there), check that he
         faces straight along the jump, then Square with the direction held;
@@ -564,6 +591,10 @@ class Navigator:
             self.log(frame, "gap jump: facing %d, not %d; D-pad offset %+d"
                      % (s.get("facing", 0), GAP_FACING[(dx, dz)], g["off"]))
             return 0
+        if ready is not None and not ready():
+            # At the edge: wait for the moving target, the D-pad released
+            # (held, Ashley stepped off a crate's edge after a few frames).
+            return 0
         g["jumped"] = frame
         return g["pad"] | SQUARE
 
@@ -572,7 +603,7 @@ class Navigator:
         the target (a new direction mid-air bends the jump); short of it,
         the step is marked impassable."""
         g = self.gap
-        if here == g["nxt"]:
+        if here == g["nxt"] or (g.get("board") and self.riding is not None):
             self.gap = None
             return None
         if here == g["start"] and frame - g["jumped"] >= GAP_RETRY:
@@ -584,7 +615,12 @@ class Navigator:
         if frame - g["jumped"] < GAP_AIR:
             return g["pad"] | (SQUARE if frame - g["jumped"] < 4 else 0)
         self.log(frame, "gap jump from %s to %s fell short" % (g["start"], g["nxt"]))
-        room.blocked_steps.add((g.get("cs") or g["start"], g["nxt"]))
+        if g.get("board"):
+            room.board_fails += 1
+            if room.board_fails >= BOARD_TRIES:
+                room.blocked_steps |= {(g["start"], ("cs", g["board"][1], k)) for k in (0, 1)}
+        else:
+            room.blocked_steps.add((g.get("cs") or g["start"], g["nxt"]))
         self.riding = None
         self.goal, self.path, self.step_start, self.gap = None, [], None, None
         return 0
@@ -972,6 +1008,7 @@ class Navigator:
         left to do from here (no reachable door)."""
         key = self.update(s)
         room = self.rooms[key]
+        room.key = key
         # Frames spent elsewhere (a heal or RISK menu, a fight) do not count
         # against a step's timeout (15/4 in the emulator: a RISK menu right
         # after the door step began used up its time; the door was dropped).
@@ -990,6 +1027,16 @@ class Navigator:
                     if self.path and self.path[0] == self.riding:
                         self.path.pop(0)
                     break
+            else:
+                # Landed on it between its stops (a BOARD_JUMPS jump): riding
+                # towards the stop it travels to.
+                for i, c in enumerate(room.cloudstones):
+                    if (abs(s["pos"][0] - c[0]) < 64 and abs(s["pos"][2] - c[2]) < 64
+                            and abs(s["pos"][1] + c[1]) < 64):
+                        self.riding = ("cs", i, c[4] & 1)
+                        if self.path and self.path[0] == self.riding:
+                            self.path.pop(0)  # (else ride on to the path's stop)
+                        break
         here = self.riding or self.tile_of(s["pos"])
         if self.riding is None:
             room.visited.add(here)
@@ -1115,9 +1162,32 @@ class Navigator:
             pad |= SQUARE  # too high to climb: jump at it, the grab pulls Ashley up
         return pad
 
+    def board_step(self, s, frame, room, here, nxt, d):
+        """A BOARD_JUMPS jump: to the tile's edge facing the track, then
+        Square when the platform will be in line on landing (its speed
+        from the last frames)."""
+        c = room.cloudstones[nxt[1]]
+        along = 0 if d[0] == 0 else 2      # the track runs across the jump
+        line = here[0 if along == 0 else 1] * TILE + TILE // 2
+        prev = getattr(self, "board_prev", None)
+        v = c[along] - prev[1] if prev is not None and prev[0] == frame - 1 else 0
+        self.board_prev = (frame, c[along])
+
+        def ready():
+            return abs(c[along] + v * BOARD_FLIGHT - line) < BOARD_WINDOW
+
+        target = (here[0] + d[0] * 4, here[1] + d[1] * 4)
+        pad = self.gap_step(s, frame, room, here, target, ready)
+        self.gap["board"] = nxt
+        return pad
+
     def platform_step(self, s, frame, room, here):
         """Boards, rides or leaves a cloudstone: only while it is docked."""
         nxt = self.path[0]
+        if nxt[0] == "cs" and here[0] != "cs":
+            for bt, i, d in BOARD_JUMPS.get(room.key, ()):
+                if here == bt and nxt[1] == i:
+                    return self.board_step(s, frame, room, here, nxt, d)
         target = nxt if nxt[0] == "cs" else here
         i, k = target[1], target[2]
         c = room.cloudstones[i]

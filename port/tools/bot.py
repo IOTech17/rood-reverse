@@ -121,7 +121,16 @@ POISON_ITEMS = (340, 427, 343)
 # a learned spell's row = learned spells before it. Antidote costs 3 MP
 # (vs_main_actions[88].cost).
 SHAMAN_SPELLS = (96, 87, 88, 90, 91, 77)
+# Paralysis (Goblin Leader's Stun Cloud, 50/19): no attacks until it wears
+# off (2000+ frames, cast again meanwhile). Yggdrasil's Tears cures it
+# (ITEMHELP), Panacea too.
+PARALYSIS = 1 << 13
+PARALYSIS_ITEMS = (339, 343)
 ANTIDOTE_SPELL, ANTIDOTE_MP = 88, 3
+# Mana Root, Bulb, Tonic, Potion (327-330): with no HP item left and too
+# little MP for Heal, MP first (The Dark Tunnel in PCSX-Redux: 4 Mana
+# Roots in the bag, Ashley died at MP 6).
+MANA_ITEMS = (327, 328, 329, 330)
 HEAL_GRIMOIRE = 425     # Grimoire Guerir: reading it teaches Heal
 HEAL_SPELL = 96         # Heal (Shaman list, first spell)
 HEAL_SPELL_MP = 6       # its MP cost (exp/spells.py)
@@ -165,6 +174,9 @@ CHAIN_IDS = (0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0
 CHAIN_BUTTONS = ("circle", "triangle", "square")
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
+# Each chain link raises RISK and high RISK makes attacks miss (50/19: chains
+# took it to 100, then 2400 frames of misses against the Goblin Leader).
+CHAIN_RISK_MAX = 50     # no attack chains from this RISK (defenses still)
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
 DEFENSE_IDS = tuple(range(0x28, 0x36))
 DEFENSE_PREFER = (46, 43, 40)  # Impact Guard, Reflect Damage, Ward: first mapped one is used
@@ -233,7 +245,8 @@ class Bot:
         self.heal_start = None     # frame a heal attempt started
         self.heal_items = CURE_ITEMS
         self.heal_risk = None      # RISK when a Vera item use started (None: HP heal)
-        self.heal_poison = False   # the item in use cures poison
+        self.heal_poison = 0       # status bit the item in use cures (POISON, PARALYSIS)
+        self.heal_mana = False     # the item in use restores MP (for Heal)
         self.heal_on_cure = False  # the item list's cursor reached a cure item
         self.heal_hp = 0           # HP when it started
         self.heal_retry = 0        # no new attempt before this frame
@@ -401,7 +414,7 @@ class Bot:
                 return None
             ids = [it[0] for it in s["items"]]
             risk = s.get("risk", 0)
-            self.heal_poison = self.heal_spell = False
+            self.heal_poison, self.heal_spell, self.heal_mana = 0, False, False
             cures_held = sum(it[1] for it in s["items"] if it[0] in CURE_ITEMS)
             learned = s.get("learned") or []
             spell = (HEAL_SPELL in learned and (s.get("mp") or [0])[0] >= HEAL_SPELL_MP
@@ -416,17 +429,23 @@ class Bot:
                 # Items first, strongest first; Heal (+12-28) only without.
                 have = any(i in CURE_ITEMS for i in ids)
                 self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS_BEST, None, spell and not have
+                if (not have and not spell and HEAL_SPELL in learned
+                        and (s.get("mp") or [0])[0] < HEAL_SPELL_MP
+                        and any(i in MANA_ITEMS for i in ids)):
+                    self.heal_items, self.heal_mana = MANA_ITEMS, True
             elif (poisoned and ANTIDOTE_SPELL in learned and frame >= self.heal_spell_off
                     and (s.get("mp") or [0])[0] >= ANTIDOTE_MP):
                 # Antidote (MP comes back by itself) before the items.
-                self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, True
+                self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, POISON
                 self.heal_spell = ANTIDOTE_SPELL
+            elif s.get("status", 0) & PARALYSIS and any(i in PARALYSIS_ITEMS for i in ids):
+                self.heal_items, self.heal_risk, self.heal_poison = PARALYSIS_ITEMS, None, PARALYSIS
             elif poisoned and any(i in POISON_ITEMS for i in ids):
                 # Before the top-up: poisoned, a top-up drains again (50/7:
                 # 12 HP per 60 frames, healed to full 30 times in a row).
                 # Poison never wears off (146C.c func_80087EF4 re-arms its
                 # timer every tick): only Faerie Chortle cures it.
-                self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, True
+                self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, POISON
             elif calm and hp[0] < hp[1] and HEAL_SPELL not in learned and HEAL_GRIMOIRE in ids:
                 # Grimoire Guerir: reading it heals and teaches Heal (MP,
                 # which comes back by itself, instead of cure items).
@@ -448,11 +467,11 @@ class Bot:
             else:
                 return None
             cures = [i for i, item in enumerate(ids) if item in self.heal_items]
-            if self.heal_items is CURE_ITEMS_BEST or self.heal_items is POISON_ITEMS:
+            if self.heal_items in (CURE_ITEMS_BEST, POISON_ITEMS, PARALYSIS_ITEMS):
                 order = self.heal_items
                 best = next((c for c in order if c in ids), None)
                 self.heal_items = (best,) if best is not None else (
-                    CURE_ITEMS if order is CURE_ITEMS_BEST else POISON_ITEMS)
+                    CURE_ITEMS if order is CURE_ITEMS_BEST else order)
                 cures = [i for i, item in enumerate(ids) if item in self.heal_items]
             if self.heal_spell:
                 cures = [0]  # cast, no item needed
@@ -466,13 +485,15 @@ class Bot:
             self.heal_downs = cures[0]
             self.heal_start, self.heal_hp = frame, hp[0]
             self.heal_mp = (s.get("mp") or [0])[0]
+            if self.heal_mana:
+                self.log(frame, "MP %d: drinking a mana item" % self.heal_mp)
             self.heal_presses, self.heal_menu_frame, self.heal_on_cure = 0, None, False
             if self.heal_spell == ANTIDOTE_SPELL:
                 self.log(frame, "casting Antidote, MP %d" % s["mp"][0])
             elif self.heal_spell:
                 self.log(frame, "casting Heal at %d/%d HP, MP %d" % (hp[0], hp[1], s["mp"][0]))
             elif self.heal_poison:
-                self.log(frame, "curing poison")
+                self.log(frame, "curing %s" % ("poison" if self.heal_poison == POISON else "paralysis"))
             elif self.heal_risk is None:
                 self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
             else:
@@ -486,9 +507,16 @@ class Bot:
             self.backing_out = HEAL_BACK_OUT * 10
             return 0
         if self.heal_poison:
-            if not s.get("status", 0) & POISON:
-                self.stats["poison_cured"] = self.stats.get("poison_cured", 0) + 1
-                self.log(frame, "poison cured")
+            if not s.get("status", 0) & self.heal_poison:
+                what = "poison" if self.heal_poison == POISON else "paralysis"
+                self.stats[what + "_cured"] = self.stats.get(what + "_cured", 0) + 1
+                self.log(frame, what + " cured")
+                self.heal_start = None
+                self.backing_out = HEAL_BACK_OUT * 10
+                return 0
+        elif self.heal_mana:
+            if (s.get("mp") or [0])[0] > self.heal_mp:
+                self.log(frame, "MP up to %d" % s["mp"][0])
                 self.heal_start = None
                 self.backing_out = HEAL_BACK_OUT * 10
                 return 0
@@ -842,6 +870,8 @@ class Bot:
             # button of the preferred mapped defense ability.
             dmap = s.get("defense_map") or [0, 0, 0]
             mapped = [dmap.index(a) for a in DEFENSE_PREFER if a in dmap[:3]][:1]
+        elif (s.get("risk") or 0) >= CHAIN_RISK_MAX:
+            return None
         else:
             mapped = [i for i in range(3) if (s.get("chain_map") or [0, 0, 0])[i]]
         if not mapped:
