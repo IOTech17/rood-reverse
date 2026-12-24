@@ -308,6 +308,27 @@ local function state(frame)
         end
     end
     parts[#parts + 1] = ',"items":[' .. table.concat(items, ",") .. "]"
+    -- As bot_state.c weapons: [blade id, blade category, grip id, equipped]
+    -- in menu order (inventoryIndices.weapons, 1-based slots).
+    local inv, ws = A.vs_main_inventory, {}
+    local wsz, bsz, gsz = L["inventory.weapons"][2], L["inventory.blades"][2], L["inventory.grips"][2]
+    for i = 0, 7 do
+        local slot = rd(A.vs_main_inventoryIndices + L["indices.weapons"][1] + i, 1, false)
+        if slot >= 1 and slot <= 8 then
+            local w = inv + L["inventory.weapons"][1] + (slot - 1) * wsz
+            local blade, grip = field(w, "weapon.blade"), field(w, "weapon.grip")
+            if blade >= 1 and blade <= 16 then
+                local b = inv + L["inventory.blades"][1] + (blade - 1) * bsz
+                local gid = 0
+                if grip ~= 0 then
+                    gid = field(inv + L["inventory.grips"][1] + bit.band(grip - 1, 15) * gsz, "grip.id")
+                end
+                ws[#ws + 1] = string.format("[%d,%d,%d,%d]", field(b, "blade.id"),
+                    field(b, "blade.category"), gid, field(w, "weapon.isEquipped"))
+            end
+        end
+    end
+    parts[#parts + 1] = ',"weapons":[' .. table.concat(ws, ",") .. "]"
     -- As bot_state.c rows: the menu rows on screen.
     local items = rd(A.vs_battle_menuItems, 4, false)
     if in_ram(items, 40 * L["menuItem.size"]) then

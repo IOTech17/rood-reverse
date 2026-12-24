@@ -97,6 +97,19 @@ int pc_emu_layout(char* buf, int cap)
         OFFSET(__typeof__(vs_main_inventory), misc), (unsigned)sizeof vs_main_inventory.misc);
     len += snprintf(buf + len, cap - len, ",\"flags.size\":%u", (unsigned)sizeof vs_main_stateFlags);
     FIELD("indices.misc", vs_InventoryIndices, misc[0]);
+    /* Assembled weapons (bot_state.c "weapons") */
+    FIELD("indices.weapons", vs_InventoryIndices, weapons[0]);
+    len += snprintf(buf + len, cap - len,
+        ",\"inventory.weapons\":[%u,%u],\"inventory.blades\":[%u,%u],\"inventory.grips\":[%u,%u]",
+        OFFSET(__typeof__(vs_main_inventory), weapons), (unsigned)sizeof vs_main_inventory.weapons[0],
+        OFFSET(__typeof__(vs_main_inventory), blades), (unsigned)sizeof vs_main_inventory.blades[0],
+        OFFSET(__typeof__(vs_main_inventory), grips), (unsigned)sizeof vs_main_inventory.grips[0]);
+    FIELD("weapon.blade", vs_InventoryWeapon, blade);
+    FIELD("weapon.grip", vs_InventoryWeapon, grip);
+    FIELD("weapon.isEquipped", vs_InventoryWeapon, isEquipped);
+    FIELD("blade.id", vs_InventoryBlade, id);
+    FIELD("blade.category", vs_InventoryBlade, category);
+    FIELD("grip.id", vs_InventoryGrip, id);
     FIELD("menuItem.state", vs_MenuItem, state);
     FIELD("menuItem.highlighted", vs_MenuItem, highlighted);
     FIELD("menuItem.y", vs_MenuItem, y);
