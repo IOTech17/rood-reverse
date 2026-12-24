@@ -73,6 +73,16 @@ RECIPES = {
     # by the platform wall (5, 3) and jump-grab from it (384 up) to reach
     # the cloudstone across the torrent.
     (15, 8): [("break", (4, 0), (5, 0)), ("carry", (4, 0), (5, 3), (4, 1), (5, 2))],
+    # 50/8 The Fruits of Friendship (after the Wyvern): across on the
+    # cloudstone, the exit (13, 2) is on a ledge 512 above the floor, from
+    # x 9. Walkthrough: "move the top push crate out and to the wall".
+    # From the raised tile (4, 0) (128 up: the middle crate's level) push
+    # the stack's two push crates off the fixed bottom one, south, then
+    # along the floor to the ledge's wall: two crates high (256, climbed),
+    # then 256 more up onto the ledge.
+    (50, 8): [("push", (4, 1), (4, 2), (4, 0)), ("push", (4, 2), (5, 2), (3, 2)),
+              ("push", (5, 2), (6, 2), (4, 2)), ("push", (6, 2), (7, 2), (5, 2)),
+              ("push", (7, 2), (8, 2), (6, 2))],
 }
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
@@ -197,6 +207,7 @@ class Navigator:
         self.last_door = None     # (room, door index) last taken
         self.idle_until = 0       # nothing to do: frame of the next look
         self.falling = False      # Ashley below every floor (a fall) last frame
+        self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
 
     # -- memory across runs ------------------------------------------------
     ROOM_FIELDS = ("w", "h", "tiles", "heights", "doors", "lockdoors", "chests", "cloudstones",
@@ -279,7 +290,9 @@ class Navigator:
         self.falling = falling
         if falling:
             tile = self.tile_of(s["pos"])
-            if tile not in room.traps:
+            # (not room.traps: the fall's HP loss can come first and mark
+            # the tile as a trap panel; 50/8's pit was never learnt.)
+            if tile not in room.pits:
                 # The hole is the floor around it at the same height (13/17:
                 # the collapsed floor at 0, ledges at -384..-640): one fall
                 # marks it all, not one tile per fall (7 falls, 140 HP).
@@ -299,8 +312,10 @@ class Navigator:
                          % ((tile,) + key + (len(pit),)))
         # A trap panel: HP drops while no enemy is alive. Avoid that tile.
         hp = s.get("hp")
+        below = ("pos" in s and room.walkable(*self.tile_of(s["pos"]))
+                 and s["pos"][1] > room.height(*self.tile_of(s["pos"])) + CRATE_HEIGHT)
         if (hp and self.last_hp and key == self.last_room and hp[0] < self.last_hp
-                and "pos" in s and not any(e[1] > 0 and e[6] != ROLE_LEVER for e in s.get("enemies", []))):
+                and "pos" in s and not below and not any(e[1] > 0 and e[6] != ROLE_LEVER for e in s.get("enemies", []))):
             tile = self.tile_of(s["pos"])
             if tile not in room.traps:
                 room.traps.add(tile)
@@ -441,6 +456,11 @@ class Navigator:
                         t = (tx + dx, tz + dz)
                         if room.walkable(*t) and abs(room.height(*t) - ph) <= CLIMB:
                             yield t
+                    if self.max_up > CLIMB:
+                        # A gap jump off the docked platform (50/8: its north
+                        # stop is two tiles short of the ledge, over the pit).
+                        for g in self.gaps(room, (tx, tz), ph):
+                            yield g
             return
         x, z = cur
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
@@ -481,11 +501,15 @@ class Navigator:
                 yield ("cs", i, k)
 
     @staticmethod
-    def gaps(room, cur):
-        """Gap jumps from a tile: straight over lower tiles to one that no
-        ordinary step reaches from them (see GAP_*)."""
+    def gaps(room, cur, h=None):
+        """Gap jumps from a tile (standing at height h, default the tile's):
+        straight over lower tiles to one that no ordinary step reaches from
+        them (see GAP_*)."""
         x, z = cur
-        h = room.height(x, z)
+        # (Off a platform the tiles in between are never stood on: no
+        # "no ordinary step reaches it" condition.)
+        free = h is not None
+        h = room.height(x, z) if h is None else h
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0)):
             for n in GAP_TILES:
                 mids = [(x + dx * k, z + dz * k) for k in range(1, n)]
@@ -493,7 +517,7 @@ class Navigator:
                 if not all(room.walkable(*m) and room.height(*m) - h >= GAP_DROP for m in mids):
                     break  # a higher tile in between: no longer gap either
                 if (room.walkable(*t) and 0 <= h - room.height(*t) <= GAP_UP
-                        and room.height(*mids[-1]) - room.height(*t) > JUMP):
+                        and (free or room.height(*mids[-1]) - room.height(*t) > JUMP)):
                     yield t
 
     def gap_step(self, s, frame, room, here, nxt):
@@ -559,7 +583,8 @@ class Navigator:
         if frame - g["jumped"] < GAP_AIR:
             return g["pad"] | (SQUARE if frame - g["jumped"] < 4 else 0)
         self.log(frame, "gap jump from %s to %s fell short" % (g["start"], g["nxt"]))
-        room.blocked_steps.add((g["start"], g["nxt"]))
+        room.blocked_steps.add((g.get("cs") or g["start"], g["nxt"]))
+        self.riding = None
         self.goal, self.path, self.step_start, self.gap = None, [], None, None
         return 0
 
@@ -777,6 +802,18 @@ class Navigator:
             if best is not None:
                 return ("door", best[0]), best[1]
             room.reset_wanted = False
+        if self.goal_room is not None:
+            # --goal-room: only walk there (a workshop, a save point), the
+            # shortest way through rooms already known; stay once there.
+            if key == self.goal_room:
+                return None, None
+            target = self.route_to_room(key, self.goal_room)
+            if target is not None:
+                d = room.doors[target]
+                path = self.find_path(room, here, [(d[0], d[1])])
+                if path is not None:
+                    return ("door", target), path
+            return None, None
         chest = self.chest_goal(key, room, here)
         if chest is not None:
             return chest
@@ -836,6 +873,24 @@ class Navigator:
                 return ("plan",), []
             room.unreachable.add(target)
         return None, None
+
+    def route_to_room(self, key, goal):
+        """First door to take from `key` toward the known room `goal`
+        (breadth-first over the open doors to known rooms), or None."""
+        prev = {key: None}
+        queue = collections.deque([key])
+        while queue:
+            cur = queue.popleft()
+            if cur == goal:
+                while prev[cur][0] != key:
+                    cur = prev[cur][0]
+                return prev[cur][1]
+            for i, d in self.open_doors(self.rooms[cur]):
+                dest = self.dest(cur, i, d)
+                if dest not in prev and self.known(dest):
+                    prev[dest] = (cur, i)
+                    queue.append(dest)
+        return None
 
     def route_to_unfinished(self, key, here=None):
         """First door to take from `key` toward the nearest known room that
@@ -914,6 +969,16 @@ class Navigator:
         self.frame = frame
         if room.w == 0 or frame - self.entered < SETTLE_FRAMES:
             return 0 if room.w else None
+        if self.riding is None and "pos" in s:
+            # Standing at a stop's height on its tile over a pit: on the
+            # cloudstone (50/8: boarded 60 from its centre, over the pit).
+            t = self.tile_of(s["pos"])
+            for i, k, dt, ph in self.docks(room):
+                if t == dt and t in room.pits and abs(s["pos"][1] - ph) < 64:
+                    self.riding = ("cs", i, k)
+                    if self.path and self.path[0] == self.riding:
+                        self.path.pop(0)
+                    break
         here = self.riding or self.tile_of(s["pos"])
         if self.riding is None:
             room.visited.add(here)
@@ -921,7 +986,25 @@ class Navigator:
         if self.push is not None:
             return self.push_out(s, frame, key, room, here)
         if self.plan is not None:
-            return self.crate_step(s, frame, key, room, here)
+            # The way to the plan's first stand tile over a cloudstone (50/8):
+            # the ordinary walk below rides it (and jumps off it); the plan
+            # takes over again on plain floor.
+            want = self.plan.get("lift_from")
+            ride = None
+            if self.plan.get("phase") == "to_lift" and want is not None and here != want:
+                if self.riding is not None or (self.gap is not None and self.gap["jumped"]):
+                    ride = True
+                else:
+                    path = self.find_path(room, here, [want])
+                    ride = bool(path) and path[0][0] == "cs"
+            if ride:
+                if self.goal != ("tile", want) or not self.path:
+                    self.goal, self.path = ("tile", want), self.find_path(room, here, [want]) or []
+                    self.step_start = None
+            else:
+                if self.goal is not None and self.goal[0] == "tile" and self.goal[1:] == (want,):
+                    self.goal, self.path = None, []
+                return self.crate_step(s, frame, key, room, here)
 
         if self.goal is None or not self.path:
             if frame < self.idle_until:
@@ -942,7 +1025,7 @@ class Navigator:
             self.path.pop(0)
             self.step_start = None
         if self.gap is not None and self.gap["jumped"] is not None:
-            pad = self.gap_air(frame, room, here)
+            pad = self.gap_air(frame, room, self.tile_of(s["pos"]) if self.riding else here)
             if pad is not None:
                 return pad
         if self.path and (self.path[0][0] == "cs" or here[0] == "cs"):
@@ -1038,7 +1121,10 @@ class Navigator:
         if nxt[0] == "cs" and here[0] != "cs":       # board at stop k
             if not docked_here:
                 return 0                             # wait for it
-            if math.hypot(s["pos"][0] - c[0], s["pos"][2] - c[2]) < 40:
+            # On it: near its centre, or on its stop's tile (50/8: Ashley
+            # stops 60 from the centre, over the pit around it).
+            if (math.hypot(s["pos"][0] - c[0], s["pos"][2] - c[2]) < 40
+                    or self.tile_of(s["pos"]) == (wx // TILE, wz // TILE)):
                 self.riding = nxt
                 self.path.pop(0)
                 self.step_start = None
@@ -1051,6 +1137,20 @@ class Navigator:
                 self.step_start = None
             return 0
         # Leave the platform onto tile nxt (here is the stop it is at).
+        if self.tile_of(s["pos"]) == nxt and (self.gap is None or self.gap["jumped"] is None):
+            self.riding = None
+            self.gap = None
+            self.path.pop(0)
+            self.step_start = None
+            return 0
+        dock = (wx // TILE, wz // TILE)
+        if abs(nxt[0] - dock[0]) + abs(nxt[1] - dock[1]) > 1:
+            # A gap jump off the platform: start only while it is docked.
+            if not docked_here and (self.gap is None or self.gap.get("cs") != here):
+                return 0
+            pad = self.gap_step(s, frame, room, dock, nxt)
+            self.gap["cs"] = here
+            return pad
         if not docked_here:
             return 0
         if self.tile_of(s["pos"]) == nxt:
@@ -1561,7 +1661,14 @@ class Navigator:
             if pad is not None:
                 return pad
             if p.get("push"):
-                if room.objects.get(p["src"]) != CRATE_HEIGHT or p["dst"] in room.objects:
+                # Pushed: its stack lower or the far tile's higher than
+                # before the first Cross (50/8 pushes the top crate of three;
+                # "!= one crate" called that pushed before any Cross).
+                if "src_before" not in p:
+                    p["src_before"] = room.objects.get(p["src"], 0)
+                    p["dst_before"] = room.objects.get(p["dst"], 0)
+                if (room.objects.get(p["src"], 0) < p["src_before"]
+                        or room.objects.get(p["dst"], 0) > p["dst_before"]):
                     self.log(frame, "crate pushed from %s to %s" % (p["src"], p["dst"]))
                     room.pushes += 1
                     if p.get("recipe"):

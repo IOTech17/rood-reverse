@@ -442,6 +442,7 @@ class Bot:
             # The item menu lists the items in this order, cursor on the first.
             self.heal_downs = cures[0]
             self.heal_start, self.heal_hp = frame, hp[0]
+            self.heal_mp = (s.get("mp") or [0])[0]
             self.heal_presses, self.heal_menu_frame, self.heal_on_cure = 0, None, False
             if self.heal_spell:
                 self.log(frame, "casting Heal at %d/%d HP, MP %d" % (hp[0], hp[1], s["mp"][0]))
@@ -466,7 +467,9 @@ class Bot:
                 self.heal_start = None
                 self.backing_out = HEAL_BACK_OUT * 10
                 return 0
-        elif self.heal_risk is None and hp and hp[0] > self.heal_hp:
+        elif self.heal_risk is None and hp and hp[0] > self.heal_hp and (
+                not self.heal_spell or (s.get("mp") or [0])[0] < self.heal_mp):
+            # (A cast shows as MP spent: HP alone also rises by itself.)
             self.stats["heals"] += 1
             self.stats["hp_healed"] += hp[0] - self.heal_hp
             self.log(frame, "healed to %d/%d HP" % (hp[0], hp[1]))
@@ -1477,6 +1480,9 @@ def main():
     p.add_argument("--save-after", type=int, default=0, metavar="FRAME",
                    help="with --save: save only from this frame on (e.g. on the way back "
                         "from a boss)")
+    p.add_argument("--goal-room", metavar="ZONE/ROOM",
+                   help="only walk to this known room (e.g. 43/0, the Magic Hammer "
+                        "workshop) the shortest way, and stay there")
     p.add_argument("--load", metavar="CARD",
                    help="continue from the save on this memory card image (inserted in "
                         "slot 1) instead of starting a New Game")
@@ -1589,6 +1595,8 @@ def main():
     bot.save_card = args.save
     if args.save:
         bot.save_card_before = bot.card_bytes()
+    if args.goal_room:
+        bot.nav.goal_room = tuple(int(v) for v in args.goal_room.split("/"))
     if args.save_room:
         bot.save_room = tuple(int(v) for v in args.save_room.split("/"))
     bot.save_after = args.save_after
