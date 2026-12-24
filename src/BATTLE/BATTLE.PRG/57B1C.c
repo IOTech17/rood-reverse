@@ -133,6 +133,15 @@ void func_800C06E0(void)
 
 void func_800C0700(func_800C1564_t* arg0)
 {
+#ifdef PLATFORM_PC
+    /* An enemy's area action on a given target (func_80075554 case 24,
+     * action 106 in Lea Monde 32/3) reaches func_8007053C without the
+     * target sphere allocated: the PS1 writes these fields at RAM 0x10..
+     * and every reader checks the pointer for NULL, so nothing uses them. */
+    if (D_800EB9B8 == NULL) {
+        return;
+    }
+#endif
     D_800EB9B8->unk0[1] = *arg0;
     D_800EB9B8->unk24.pad = 0;
 }
