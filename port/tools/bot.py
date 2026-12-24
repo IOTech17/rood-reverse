@@ -91,6 +91,7 @@ UI_BATTLE = (2, 10, 12)  # target sphere open, drawing the weapon, a hit landing
 # (Circle get, Square all, Cross end); menus 7 then 14 are the storage
 # container ("Check the container?", then Remove/Store), nothing to loot.
 UI_CHEST, MENU_LOOT, MENU_CONTAINER, MENU_NONE = 9, 12, (7, 14), 63
+CHEST_MSG_WAIT = 100   # frames a chest may show no list (a lid opens in 64; 50/1 magic lock: 155)
 HEAL_OPEN_FRAMES = 60   # give up if the menu has not opened by then
 HEAL_PRESS_GAP = 30     # frames between circle presses inside the menu
 HEAL_PRESSES = 4        # circle presses before judging the attempt
@@ -253,6 +254,7 @@ class Bot:
         self.held = 0              # buttons sent for the previous frame
         self.chase = None          # [enemy slot, frame, best distance] while approaching
         self.loot_start = None     # frame a chest's item list appeared
+        self.chest_wait = None     # frame a chest showed no list yet (ui 9, menu 63)
         self.loot_items = None     # the items when it appeared
         self.heal_downs = 0        # Down taps to the Cure item in the item menu
         self.out_of_cures = False
@@ -831,7 +833,18 @@ class Bot:
                 self.nav.give_up_chest(s, frame, "a storage container, not a chest")
             return buttons("cross") if (frame - self.loot_start) % 30 == 15 else 0
         if ui == UI_CHEST and s.get("menu") == MENU_NONE:
-            return 0  # the lid is opening
+            # The lid is opening; still here after CHEST_MSG_WAIT frames: a
+            # message instead (50/1 Miner's Resting Hall: a magic lock,
+            # Unlock needed; Ashley stood there 60000 frames). Close it and
+            # leave that chest.
+            if self.chest_wait is None:
+                self.chest_wait = frame
+            t = frame - self.chest_wait
+            if t == CHEST_MSG_WAIT:
+                self.nav.give_up_chest(s, frame, "does not open (magic lock?)")
+            return buttons("circle") if t >= CHEST_MSG_WAIT and t % 30 == 0 else 0
+        if ui != UI_CHEST or s.get("menu") != MENU_NONE:
+            self.chest_wait = None
         if self.loot_start is not None and ui != UI_CHEST:
             self.loot_start = None
             self.equip_wanted = True
