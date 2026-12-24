@@ -197,6 +197,13 @@ local function state(frame)
     local ashley = rd(A.vs_battle_actors, 4, false)
     if in_ram(ashley, L["actor.size"]) then
         local stats = field(ashley, "actor.stats")
+        if B.qa_hp and in_ram(stats, L["stats.size"]) and field(stats, "stats.maxHP") ~= B.qa_hp then
+            -- As bot_state.c (--qa-hp N): max and current HP become N.
+            for _, f in ipairs({"stats.maxHP", "stats.currentHP"}) do
+                local o = stats + L[f][1] - 0x80000000
+                mem[o], mem[o + 1] = B.qa_hp % 256, math.floor(B.qa_hp / 256)
+            end
+        end
         if in_ram(stats, L["stats.size"]) then
             parts[#parts + 1] = string.format(',"hp":[%d,%d],"mp":[%d,%d],"delay":%d,"risk":%d,"status":%d',
                 field(stats, "stats.currentHP"), field(stats, "stats.maxHP"),

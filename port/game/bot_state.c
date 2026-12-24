@@ -290,6 +290,12 @@ static void qa_arts_ready(int cat)
     }
 }
 
+/* QA only (--qa-hp N): Ashley's max and current HP become N whenever max
+ * HP is not N (once, and again if the game reloads his stats), so the
+ * whole damage of an attack that would kill him can be measured (the 17/0
+ * dragon's breath took all of 258 HP at once). The bridge does the same. */
+int pc_qa_hp;
+
 int pc_bot_state(char* buf, int cap, long frame)
 {
     char item[160];
@@ -314,6 +320,10 @@ int pc_bot_state(char* buf, int cap, long frame)
     ashley = vs_battle_actors[0];
     if (pc_qa_arts_ready && in_ram(ashley, sizeof *ashley)) {
         qa_arts_ready(ashley->equippedWeaponCategory % 10);
+    }
+    if (pc_qa_hp > 0 && in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)
+        && ashley->stats->maxHP != pc_qa_hp) {
+        ashley->stats->maxHP = ashley->stats->currentHP = pc_qa_hp;
     }
     if (D_800F196C == 1 && in_ram(ashley, sizeof *ashley)) {
         snprintf(item, sizeof item, ",\"save_point\":%d", save_point_id());

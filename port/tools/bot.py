@@ -103,6 +103,7 @@ CURE_ITEMS = (323, 324, 325, 326)
 # 214 HP in one go): out of fights, lower it with a Vera item.
 RISK_ITEMS = (331, 332, 333, 334)
 RISK_ABOVE = 60
+DEATH_FRAMES = 60       # HP at 0 this long is a death (a fall reads 0 a moment)
 HEAL_CALM_BELOW = 0.8   # out of fights, heal below this share of max HP...
 HEAL_CALM_CURES = 4     # ...while carrying at least this many cure items
 # Poison (Poison Slime's sneeze, actor.h vsBattleStatusPoison in the stats'
@@ -218,6 +219,7 @@ class Bot:
         self.save_menu_seen = None
         self.save_room = None      # --save-room: (zone, room) to save in
         self.save_after = 0        # --save-after: no saving before this frame
+        self.zero_hp_since = None  # frame Ashley's HP first read 0 (-1: death counted)
         self.save_tiles = {}       # (zone, room) -> tile of its save point, once stood on
         self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
         self.map_tries = [0, 0]    # chain, defense
@@ -238,6 +240,7 @@ class Bot:
         self.fight_start = self.fight_enemies = 0
         self.keep = None           # --keep-distance: hold this distance, no attacks
         self.keep_zone = None      # --keep-zone: only in this zone (fight normally elsewhere)
+        self.keep_min_hp = 0       # --keep-min-hp: only from enemies with this max HP
         self.keep_dir = {1: 0, -1: 0}  # learned direction to move away / closer
         self.keep_since = 0
         self.keep_start_dist = None
@@ -280,7 +283,14 @@ class Bot:
                     self.log(frame, "Ashley hit: -%d HP (effect %s, distance %s)" % (
                         self.last_ashley_hp - hp[0], s.get("effect"),
                         None if self.last_dist is None else int(self.last_dist)))
-            if hp[0] == 0 and (self.last_ashley_hp or 0) > 0:
+            # A death is HP at 0 for a while: a fall in water (15/6, 15/8)
+            # reads 0 for a moment while Ashley is put back on the bank.
+            if hp[0] > 0:
+                self.zero_hp_since = None
+            elif self.zero_hp_since is None:
+                self.zero_hp_since = frame
+            elif self.zero_hp_since >= 0 and frame - self.zero_hp_since >= DEATH_FRAMES:
+                self.zero_hp_since = -1  # counted
                 self.stats["deaths"] += 1
                 self.log(frame, "Ashley died")
                 # The game goes back to the last save: gear looted since
@@ -506,9 +516,16 @@ class Bot:
         """Enemies to fight: alive, placed, not a lever, not ignored as out
         of reach, and not a story actor (999 max HP and not hurting Ashley:
         after the Minotaur one stands on 9/17's save point)."""
+        ax, ay, az = s.get("pos", (0, 0, 0))
+
+        def near(e):
+            # Ignored because no safe way leads to it, but in striking range:
+            # attack from here (15/8: a caster on the cloudstone's landing
+            # tile hit Ashley on every ride and knocked him into the torrent).
+            return math.dist((ax, ay, az), (e[3], e[4], e[5])) <= self.reach
         return [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None
                 and e[6] != ROLE_LEVER and not e[6] & HIDDEN_ROLE
-                and self.ignored.get(e[0], -1) < frame
+                and (self.ignored.get(e[0], -1) < frame or near(e))
                 and not (e[2] >= STORY_HP and frame - self.last_hurt > HURT_RECENT)]
 
     def chain(self, s, frame):
@@ -877,7 +894,8 @@ class Bot:
         enemy_hp = sum(e[1] for e in enemies)
         self.last_dist = dist
         if self.keep is not None and (self.keep_zone is None
-                                      or (s.get("room") or [None])[0] == self.keep_zone):
+                                      or (s.get("room") or [None])[0] == self.keep_zone) \
+                and target[2] >= self.keep_min_hp:
             self.attack_step = 0
             return self.hold_distance(dist, frame)
 
@@ -1111,7 +1129,7 @@ def emu_command(args, state_path, input_path):
     shots = os.path.abspath(os.path.join(args.out, "frames")) if args.shots > 0 else None
     cfg = {"state": state_path, "input": input_path, "max_frames": args.frames,
            "shots_dir": shots, "shots_every": max(args.shots, 1),
-           "shots_from": args.shots_from, "qa_arts_ready": args.qa_arts_ready, "layout": layout, "addr": addr}
+           "shots_from": args.shots_from, "qa_arts_ready": args.qa_arts_ready, "qa_hp": args.qa_hp, "layout": layout, "addr": addr}
     with open(os.path.join(EMU_DIR, "bridge_config.lua"), "w") as f:
         f.write("BRIDGE = %s\n" % lua(cfg))
     shutil.copy(os.path.join(ROOT, "port", "tools", "emu", "bridge.lua"), EMU_DIR)
@@ -1173,12 +1191,18 @@ def main():
     p.add_argument("--qa-arts-ready", action="store_true",
                    help="QA only: the next kill that counts teaches the next break art of "
                         "the equipped weapon type (port and emulator)")
+    p.add_argument("--qa-hp", type=int, metavar="N",
+                   help="QA only: Ashley's max and current HP set to N (to measure the "
+                        "whole damage of attacks that would kill him; port and emulator)")
     p.add_argument("--keep-distance", type=int, metavar="UNITS",
                    help="in fights, keep about this distance from the nearest enemy and "
                         "never attack (to see attacks enemies use only at range)")
     p.add_argument("--keep-zone", type=int, metavar="ZONE",
                    help="--keep-distance only in this zone; fight normally elsewhere "
                         "(e.g. 6: reach the dragon from New Game, then watch its breath)")
+    p.add_argument("--keep-min-hp", type=int, default=0, metavar="HP",
+                   help="--keep-distance only from enemies with at least this max HP (a "
+                        "boss: zone 17's first room has 100 HP enemies, its dragon 477)")
     p.add_argument("--nav-memory", metavar="FILE",
                    help="load what the navigator knows (rooms, door links) from FILE if it "
                         "exists, and save it there at the end (for runs from a save state)")
@@ -1228,6 +1252,8 @@ def main():
         cmd.append("--fast")
     if args.qa_arts_ready:
         cmd.append("--qa-arts-ready")
+    if args.qa_hp:
+        cmd += ["--qa-hp", str(args.qa_hp)]
     if args.save and args.load:
         if os.path.abspath(args.save) == os.path.abspath(args.load):
             sys.exit("--save and --load: give two different card files")
@@ -1256,6 +1282,7 @@ def main():
     bot, start, last, game = BOT_CLASS(), time.time(), None, None
     bot.keep = args.keep_distance
     bot.keep_zone = args.keep_zone
+    bot.keep_min_hp = args.keep_min_hp
     bot.save_card = args.save
     if args.save:
         bot.save_card_before = bot.card_bytes()

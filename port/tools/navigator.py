@@ -1505,12 +1505,15 @@ class Navigator:
             want = p["lift_from"] if ph == "to_lift" else p["drop_from"]
             if here == want:
                 cx, cz = want[0] * TILE + TILE // 2, want[1] * TILE + TILE // 2
-                if abs(s["pos"][0] - cx) < 20 and abs(s["pos"][2] - cz) < 20:
+                tol = 8 if p.get("tight") else 20
+                if abs(s["pos"][0] - cx) < tol and abs(s["pos"][2] - cz) < tol:
                     if ph == "to_lift" and p["breaks"] and room.objects.get(p["src"], 0) > p["left"]:
                         p["phase"] = "break"
                     else:
                         p["phase"] = "face_lift" if ph == "to_lift" else "face_drop"
                     return 0
+                if p.get("tight") and frame % 4:
+                    return 0  # taps: a held step overshoots the small window
                 return self.move_toward(s, frame, cx, cz)
             path = self.find_path(room, here, [want], ph == "to_drop")
             if not path:
@@ -1572,7 +1575,17 @@ class Navigator:
                         room.recipe_step += 1
                     self.plan, self.path, self.goal = None, [], None
                 return 0
-            return CROSS if frame % 30 == 0 else 0
+            if frame % 30 == 0:
+                p["presses"] = p.get("presses", 0) + 1
+                if p["presses"] > 3 and not p.get("tight"):
+                    # Cross does nothing: Ashley is off the crate's line (15/0:
+                    # 18 units off at (842, 82) after dropping from the crates;
+                    # the lift worked 15 off). Centre on the tile closer first.
+                    p["tight"], p["presses"] = True, 0
+                    p["phase"] = "to_lift" if want_carry else "to_drop"
+                    return 0
+                return CROSS
+            return 0
         return 0
 
     def outward(self, room, door):
