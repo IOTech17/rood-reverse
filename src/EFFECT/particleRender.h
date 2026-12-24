@@ -92,7 +92,17 @@ void VS_PARTICLE_RENDER_FUNCTION(EffectDefinition* effect, func_800FA098_arg1* s
         samples[0] = 0;
 
         for (segment = 1; segment < 8; ++segment) {
+#ifdef PLATFORM_PC
+            /* Game bug: width is reused below as each particle's half width
+             * (unk108.vx / 2), which can be 0 for the next particle
+             * (Thunderwave, Great Sword art 193). The R3000 does not trap a
+             * division by zero and leaves the dividend as the remainder;
+             * x86 raises SIGFPE. */
+            samples[segment] = segment * (ONE * 3 / 8)
+                             + (width != 0 ? rand() % width : rand()) - width / 2;
+#else
             samples[segment] = segment * (ONE * 3 / 8) + rand() % width - width / 2;
+#endif
             vs_battle_splineInterpolate(points, points + 1, points + 2, points + 3,
                 samples[segment] - ONE, &scratch->unk2C);
             gte_ldv0(&scratch->unk2C);
