@@ -2111,3 +2111,34 @@ static void setKeyFlag(int arg0)
         vs_battle_setStateFlag(arg0 + 438, 1);
     }
 }
+
+#ifdef PLATFORM_PC
+/* QA (port/game/bot_state.c): the loot list for the test bot. Per item:
+ * category, taken (unk2), fits (state != 0: Circle takes it, else it opens
+ * "organize"), and for a weapon its blade's category; returns the count
+ * and puts the cursor's list index in *cursor. */
+int pc_loot_list(int* out, int max, int* cursor)
+{
+    int i, n = 0;
+
+    if (lootList == NULL || inventory == NULL) {
+        return 0;
+    }
+    *cursor = selectedLoot + lootListOffset;
+    for (i = 0; i < lootListCount && n < max; ++i, ++n) {
+        LootListItem* loot = &lootList[i];
+        int bladeCategory = -1;
+        if (loot->itemCategory == itemCategoryWeapon) {
+            vs_InventoryWeapon* w = &inventory->weapons[loot->itemIndex];
+            if (w->blade != 0 && w->blade <= 16) {
+                bladeCategory = inventory->blades[w->blade - 1].category;
+            }
+        }
+        out[n * 4] = loot->itemCategory;
+        out[n * 4 + 1] = loot->unk2;
+        out[n * 4 + 2] = loot->state;
+        out[n * 4 + 3] = bladeCategory;
+    }
+    return n;
+}
+#endif

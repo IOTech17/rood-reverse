@@ -297,6 +297,7 @@ static void qa_arts_ready(int cat)
  * whole damage of an attack that would kill him can be measured (the 17/0
  * dragon's breath took all of 258 HP at once). The bridge does the same. */
 int pc_qa_hp;
+int pc_loot_list(int* out, int max, int* cursor); /* src/MENU/MENUB.PRG/260.c */
 
 int pc_bot_state(char* buf, int cap, long frame)
 {
@@ -449,13 +450,20 @@ int pc_bot_state(char* buf, int cap, long frame)
     }
     len = put(buf, len, cap, "]");
     len = room_state(buf, len, cap);
-    /* Assembled weapons: [blade id, blade category, grip id, equipped]
-     * (inventory.h; blade/grip are 1-based inventory indices). */
+    /* Assembled weapons in the order the menus list them
+     * (vs_main_inventoryIndices.weapons: 1-based slots; MENUC 168.c):
+     * [blade id, blade category, grip id, equipped] (inventory.h;
+     * blade/grip are 1-based inventory indices). */
     len = put(buf, len, cap, ",\"weapons\":[");
     first = 1;
-    for (i = 0; i < (int)(sizeof vs_main_inventory.weapons / sizeof vs_main_inventory.weapons[0]); ++i) {
-        vs_InventoryWeapon* w = &vs_main_inventory.weapons[i];
+    for (i = 0; i < (int)(sizeof vs_main_inventoryIndices.weapons / sizeof vs_main_inventoryIndices.weapons[0]); ++i) {
+        int slot = vs_main_inventoryIndices.weapons[i];
+        vs_InventoryWeapon* w;
         vs_InventoryBlade* b;
+        if (slot == 0 || slot > 8) {
+            continue;
+        }
+        w = &vs_main_inventory.weapons[slot - 1];
         if (w->blade == 0 || w->blade > 16) {
             continue;
         }
@@ -466,6 +474,19 @@ int pc_bot_state(char* buf, int cap, long frame)
         first = 0;
     }
     len = put(buf, len, cap, "]");
+    if (vs_battle_menuState.currentMenu == 12) {
+        /* The loot list (MENUB 260.c pc_loot_list): [category, taken,
+         * fits, blade category or -1] per item, and the cursor. */
+        int loot[4 * 32], cursor = 0, n = pc_loot_list(loot, 32, &cursor);
+        len = put(buf, len, cap, ",\"loot\":[");
+        for (i = 0; i < n; ++i) {
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d]", i ? "," : "", loot[i * 4],
+                loot[i * 4 + 1], loot[i * 4 + 2], loot[i * 4 + 3]);
+            len = put(buf, len, cap, item);
+        }
+        snprintf(item, sizeof item, "],\"loot_cursor\":%d", cursor);
+        len = put(buf, len, cap, item);
+    }
     len = put(buf, len, cap, ",\"items\":[");
     first = 1;
     for (i = 0; i < (int)(sizeof vs_main_inventory.misc / sizeof vs_main_inventory.misc[0]); ++i) {

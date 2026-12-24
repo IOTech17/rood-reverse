@@ -154,6 +154,14 @@ MENU_SETTLE = 25        # frames between a menu move and the next press
 MENU_TAP = 20           # frames between taps while moving a menu cursor
 EQUIP_STEP = 40         # frames between presses in the equip menus
 EQUIP_TRIES = 2
+ROOM_FREE_SLOTS = 2     # keep this many weapon slots free (Tircolas Flow drops 2 new kinds in a row)
+ROOM_STEP = 60          # frames between presses while disassembling
+ROOM_TIMEOUT = 2400     # give up disassembling after this many frames
+
+
+def x_name(weapon):
+    """A state "weapons" entry for the log: blade id (ITEMNAME.BIN order)."""
+    return "blade %d, category %d" % (weapon[0], weapon[1])
 
 SAVE_NAME = b"BASLUS-01040VAG1"
 MENU_DATA = 7
@@ -226,6 +234,8 @@ class Bot:
         self.map_tries = [0, 0]    # chain, defense
         self.equip_wanted = False  # a chest was looted: try the equipment
         self.equip_job = None      # [slot index, try, start frame, sequence]
+        self.room_job = None       # make_room: disassembling a weapon
+        self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
         self.data_presses = 0      # presses since the Data menu opened
         self.save_card_before = None  # card bytes before saving
@@ -344,6 +354,8 @@ class Bot:
                 return 0
             return buttons("cross") if self.backing_out % 10 < 3 else 0
         if self.heal_start is None:
+            if self.room_job is not None or self.equip_job is not None:
+                return None  # another menu job is under way (its menu may still be opening)
             if (not hp or hp[1] <= 0 or hp[0] <= 0
                     or frame < self.heal_retry or not s.get("items")
                     or s.get("event") == 4 or ui != UI_FREE or s.get("delay", 1) != 0):
@@ -470,16 +482,28 @@ class Bot:
             # In the item list, Down EQUIP_SLOTS[i][4] times (default 1: the
             # entry after the one worn).
             pick = EQUIP_SLOTS[i][4] if len(EQUIP_SLOTS[i]) > 4 else 1
-            seq = (["circle", "circle"] + ["down"] * EQUIP_SLOTS[i][1] + ["circle"]
-                   + ["down"] * pick + ["circle"])
-            self.equip_job = [i, 1, None, seq, e]
+            # (Items > EQUIP is chosen by its highlight first: the Items menu
+            # remembers its cursor, and after make_room it sat on SETUP.)
+            seq = ["circle"] + ["down"] * EQUIP_SLOTS[i][1] + ["circle"] + ["down"] * pick + ["circle"]
+            self.equip_job = [i, 1, None, seq, e, None]
             self.log(frame, "equipping the %s (equip %s)" % (EQUIP_SLOTS[i][0], e))
-        i, tries, start, seq, before = self.equip_job
+        i, tries, start, seq, before, opened = self.equip_job
         name, _, want, done = EQUIP_SLOTS[i][:4]
         if start is None:
-            there = self.command_row(s, frame, "items")
-            if there is not True:
-                return there
+            if opened is None:
+                there = self.command_row(s, frame, "items")
+                if there is not True:
+                    return there
+                self.equip_job[5] = frame
+                return buttons("circle")  # into Items
+            if frame - opened < EQUIP_STEP:
+                return 0
+            rows = {r[0]: r[2] for r in s.get("rows") or []}
+            if 20 not in rows or 21 not in rows:
+                return 0  # sliding in
+            if not rows[20]:
+                self.equip_job[5] = frame
+                return buttons("up")  # onto EQUIP
             self.equip_job[2] = start = frame
         k, r = divmod(frame - start, EQUIP_STEP)
         if k < len(seq):
@@ -490,12 +514,73 @@ class Bot:
             self.log(frame, "equipped the %s: equip %s -> %s" % (name, before, e))
             self.equip_job = None
         elif tries < EQUIP_TRIES:
-            self.equip_job = [i, tries + 1, None, seq, before]
+            self.equip_job = [i, tries + 1, None, seq, before, None]
         else:
             self.log(frame, "equip failed for the %s (equip %s)" % (name, e))
             self.equip_given_up.add(i)
             self.equip_job = None
         return 0
+
+    def make_room(self, s, frame):
+        """With fewer than ROOM_FREE_SLOTS weapon slots free (8/8: Tircolas
+        Flow's weapons were left behind), disassemble the last weapon whose category another one
+        has: main menu > Items > SETUP > DISASSEMBLE > Weapons > the list >
+        YES (MENUC 168.c). Blade and grip go to their own bags. Menu items
+        are followed by their highlight: Items 20/21 (Equip/SETUP), SETUP
+        10-15 (DISASSEMBLE 12), Weapons/Shields 20/21, the list 10+row (it
+        remembers its cursor: never count Downs), YES 29 / NO 30. Returns
+        the buttons to hold, or None when idle."""
+        w = s.get("weapons")
+        if self.room_job is None:
+            if self.room_done or w is None or len(w) <= 8 - ROOM_FREE_SLOTS or s.get("ui") != UI_FREE or "pos" not in s:
+                return None
+            if self.hostile(s, frame) or s.get("carrying") or self.nav.wants_weapon():
+                return None
+            room = self.nav.rooms.get(tuple(s.get("room") or ()))
+            if room is not None and (room.objects or room.traps):
+                return None  # not in a puzzle room (15/8: crates, the torrent)
+            cats = [x[1] for x in w]
+            spare = [i for i, x in enumerate(w) if not x[3] and cats.count(x[1]) > 1]
+            if not spare:
+                self.room_done = True
+                return None
+            i = spare[-1]
+            # (step, item to highlight then Circle, or None: fixed presses)
+            plan = [("items", 21), ("setup", 12), ("kind", 20), ("list", 10 + i), ("yes", 29)]
+            self.room_job = {"plan": plan, "k": 0, "start": None, "list": i, "before": len(w),
+                             "t0": frame, "press": None, "name": x_name(w[i])}
+            self.log(frame, "weapon bag %d/8: disassembling weapon %d (%s)" % (len(w), i, self.room_job["name"]))
+        job = self.room_job
+        if frame - job["t0"] > ROOM_TIMEOUT or (w is not None and len(w) < job["before"]):
+            ok = w is not None and len(w) < job["before"]
+            if s.get("ui") != UI_FREE:
+                return buttons("cross") if frame % 30 == 0 else 0  # back to the field
+            self.log(frame, "weapon %s: %s" % (job["name"], "disassembled" if ok else
+                                               "disassembling failed"))
+            self.room_job = None
+            self.room_done = not ok  # one try only when it fails
+            return 0
+        if job["start"] is None:
+            there = self.command_row(s, frame, "items")
+            if there is not True:
+                return there
+            job["start"] = frame
+            job["press"] = frame
+            return buttons("circle")  # into Items
+        if frame - job["press"] < ROOM_STEP:
+            return 0
+        rows = {r[0]: r[2] for r in s.get("rows") or []}
+        if job["k"] < len(job["plan"]):
+            _, item = job["plan"][job["k"]]
+            if item not in rows:
+                return 0  # sliding in
+            job["press"] = frame
+            if rows[item]:
+                job["k"] += 1
+                return buttons("circle")
+            lit = [r for r in rows if rows[r] and abs(r - item) <= 7 and r != 31]
+            return buttons("down" if not lit or lit[0] < item else "up")
+        return 0  # YES pressed: wait for the bag to shrink
 
     def command_row(self, s, frame, row):
         """Opens the COMMAND menu and puts its cursor on `row` ("items" or
@@ -795,6 +880,9 @@ class Bot:
             equipping = self.equip(s, frame)
             if equipping is not None:
                 return equipping
+            freeing = self.make_room(s, frame)
+            if freeing is not None:
+                return freeing
             mapping = self.map_abilities(s, frame)
             if mapping is not None:
                 return mapping
@@ -847,6 +935,25 @@ class Bot:
                         self.log(frame, "chest: the bag is full, leaving the rest")
                     return buttons("circle")
                 return 0
+            loot, cur = s.get("loot"), s.get("loot_cursor")
+            if loot is not None and t >= LOOT_WAIT:
+                # Item by item (port state): a weapon of a new category first
+                # (Tircolas Flow: Sarjik's Rapier came first and took the last
+                # slot, Duane's Wizard Staff was left); a weapon of a category
+                # already in the bag never takes one of the last
+                # ROOM_FREE_SLOTS free slots.
+                bag = s.get("weapons") or []
+                cats, free = {x[1] for x in bag}, 8 - len(bag)
+                want = [i for i, (cat, got, fits, blade) in enumerate(loot)
+                        if not got and fits and not (cat == 0 and blade in cats and free <= ROOM_FREE_SLOTS)]
+                want.sort(key=lambda i: 0 if loot[i][0] == 0 and loot[i][3] not in cats else 1)
+                if want:
+                    if (t - LOOT_WAIT) % 30:
+                        return 0
+                    if cur == want[0]:
+                        return buttons("circle")  # GET
+                    return buttons("down" if want[0] > cur else "up")
+                return buttons("cross") if t % 40 == 0 else 0  # END (then "discard the rest?")
             taken = s.get("items") != self.loot_items or t > LOOT_WAIT + LOOT_TRIES * 30
             if not taken:
                 return buttons("square") if t >= LOOT_WAIT and (t - LOOT_WAIT) % 30 == 0 else 0
@@ -1032,8 +1139,8 @@ class Bot:
             # here). Walking straight at it by the camera estimate went
             # the wrong way, into the 15/8 torrent.
             return 0
-        if not path:
-            return None
+        if not path or isinstance(path[0][0], str):
+            return None  # none, or it starts with a cloudstone ride ("cs", i, k): not a chase step
         return self.nav.move_toward(s, frame, path[0][0] * 128 + 64, path[0][1] * 128 + 64)
 
     def hold_distance(self, dist, frame):
