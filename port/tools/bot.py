@@ -135,6 +135,12 @@ ANTIDOTE_SPELL, ANTIDOTE_MP = 88, 3
 # little MP for Heal, MP first (The Dark Tunnel in PCSX-Redux: 4 Mana
 # Roots in the bag, Ashley died at MP 6).
 MANA_ITEMS = (327, 328, 329, 330)
+# Used out of fights as soon as held: stat elixirs (346 STR, 347 INT, 348
+# AGL, 349 HP, 350 MP: ITEMHELP lines 206-210) and grimoires (386-456: the
+# spell is learned; one already known is not used up, then given up).
+STAT_ITEMS = (346, 347, 348, 349, 350)
+BOOST_TRIES = 3
+GRIMOIRES = tuple(range(386, 396)) + tuple(range(399, 423, 4)) + tuple(range(423, 457))
 HEAL_GRIMOIRE = 425     # Grimoire Guerir: reading it teaches Heal
 HEAL_SPELL = 96         # Heal (Shaman list, first spell)
 HEAL_SPELL_MP = 6       # its MP cost (exp/spells.py)
@@ -260,6 +266,10 @@ class Bot:
         self.heal_risk = None      # RISK when a Vera item use started (None: HP heal)
         self.heal_poison = 0       # status bit the item in use cures (POISON, PARALYSIS)
         self.heal_mana = False     # the item in use restores MP (for Heal)
+        self.heal_boost = None     # (item, count held) of a stat elixir or grimoire in use
+        self.boost_given_up = set()
+        self.boost_need_enemy = set()  # grimoires that failed out of fights
+        self.boost_fails = {}
         self.heal_on_cure = False  # the item list's cursor reached a cure item
         self.heal_hp = 0           # HP when it started
         self.heal_retry = 0        # no new attempt before this frame
@@ -433,6 +443,7 @@ class Bot:
             ids = [it[0] for it in s["items"]]
             risk = s.get("risk", 0)
             self.heal_poison, self.heal_spell, self.heal_mana = 0, False, False
+            self.heal_boost = None
             cures_held = sum(it[1] for it in s["items"] if it[0] in CURE_ITEMS)
             learned = s.get("learned") or []
             spell = (HEAL_SPELL in learned and (s.get("mp") or [0])[0] >= HEAL_SPELL_MP
@@ -482,6 +493,12 @@ class Bot:
             elif (risk > RISK_ABOVE and not self.hostile(s, frame)
                     and any(i in RISK_ITEMS for i in ids)):
                 self.heal_items, self.heal_risk = RISK_ITEMS, risk
+            elif not poisoned and self.boost_items(ids, calm):
+                item = self.boost_items(ids, calm)[0]
+                self.heal_items, self.heal_risk = (item,), None
+                self.heal_boost = (item, sum(it[1] for it in s["items"] if it[0] == item), calm)
+                self.log(frame, "using item %d (%s)" % (item, "stat elixir" if item in STAT_ITEMS
+                                                        else "grimoire"))
             else:
                 return None
             cures = [i for i, item in enumerate(ids) if item in self.heal_items]
@@ -524,7 +541,15 @@ class Bot:
             self.heal_start = None
             self.backing_out = HEAL_BACK_OUT * 10
             return 0
-        if self.heal_poison:
+        if self.heal_boost:
+            item, count = self.heal_boost[:2]
+            if sum(it[1] for it in s.get("items") or [] if it[0] == item) < count:
+                self.stats["items_used"] = self.stats.get("items_used", 0) + 1
+                self.log(frame, "used item %d (hp %s mp %s)" % (item, hp, s.get("mp")))
+                self.heal_start = self.heal_boost = None
+                self.backing_out = HEAL_BACK_OUT * 10
+                return 0
+        elif self.heal_poison:
             if not s.get("status", 0) & self.heal_poison:
                 what = "poison" if self.heal_poison == POISON else "paralysis"
                 self.stats[what + "_cured"] = self.stats.get(what + "_cured", 0) + 1
@@ -601,7 +626,26 @@ class Bot:
             self.heal_presses += 1
         return buttons("circle") if since % HEAL_PRESS_GAP < 3 and since >= HEAL_PRESS_GAP else 0
 
+    def boost_items(self, ids, calm):
+        """Held stat elixirs and grimoires not given up, in bag order. Out
+        of fights all of them but the grimoires that failed there (an attack
+        spell needs an enemy target: Degenerate); in fights only those."""
+        return [i for i in ids if (i in STAT_ITEMS or (i in GRIMOIRES and i != HEAL_GRIMOIRE
+                                                       and i not in POISON_ITEMS))
+                and i not in self.boost_given_up and (i in self.boost_need_enemy) != calm]
+
     def heal_failed(self, frame, why):
+        if self.heal_boost:
+            item, _, calm = self.heal_boost
+            if item in GRIMOIRES and calm:
+                self.boost_need_enemy.add(item)  # try it in the next fight
+            else:
+                # In a fight it can also fail for want of MP (Spirit Surge
+                # takes 28): a few tries before giving it up.
+                self.boost_fails[item] = self.boost_fails.get(item, 0) + 1
+                if item in STAT_ITEMS or self.boost_fails[item] >= BOOST_TRIES:
+                    self.boost_given_up.add(item)
+            self.heal_boost = None
         self.stats["heals_failed"] += 1
         self.log(frame, "heal attempt failed: %s" % why)
         self.heal_start, self.heal_retry = None, frame + HEAL_COOLDOWN
