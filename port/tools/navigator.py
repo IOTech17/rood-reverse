@@ -90,6 +90,8 @@ BREAK_PERIOD = 90      # frames per strike attempt at a crate
 DOOR_OPEN_FRAMES = 150  # frames to spend opening a door before giving up on it
 CHEST_TIMEOUT = 300     # frames trying to open a chest before giving up on it
 CHEST_BELOW = 96        # a chest opens with Ashley's feet this far below its top
+IDLE_RETRY = 60         # frames between looks for a goal when there is none
+JUMP_LINE = 32          # a jump-grab starts this close to the tile's middle line
 JUMP_TIMEOUT = 150      # frames of jump attempts at a ledge before giving up on it
 # Gap jump (9/13, recorded from a person's play): walking toward a drop,
 # Ashley stops at its edge; Square with the direction still held leaps
@@ -193,6 +195,7 @@ class Navigator:
         self.gap = None           # (start tile, last position, still frames) in a gap jump
         self.last_room = None
         self.last_door = None     # (room, door index) last taken
+        self.idle_until = 0       # nothing to do: frame of the next look
 
     # -- memory across runs ------------------------------------------------
     ROOM_FIELDS = ("w", "h", "tiles", "heights", "doors", "lockdoors", "chests", "cloudstones",
@@ -283,6 +286,11 @@ class Navigator:
                 room.traps |= pit
                 room.pits |= pit
                 self.path, self.goal = [], None
+                # The fall puts Ashley back at the door and the room's
+                # crates back in place (15/8: after a fall in the torrent
+                # the carried crate was gone): its recipe starts over.
+                room.recipe_step = 0
+                self.plan = None
                 self.log(s["frame"], "pit at %s in zone %d room %d (%d tiles)"
                          % ((tile,) + key + (len(pit),)))
         # A trap panel: HP drops while no enemy is alive. Avoid that tile.
@@ -311,8 +319,14 @@ class Navigator:
                 self.rooms[self.last_room].reset_wanted = False
                 self.bounce = tuple(self.last_room)
             self.last_room, self.last_door = key, None
+            # The game puts a room's crates back in place each time Ashley
+            # comes in: a recipe done before must be done again (15/0 on the
+            # way back from 13/12: the door to 15/1 is up on the crates; the
+            # crate search for it took 30000 frames of CPU).
+            room.recipe_step = 0
             self.path, self.goal, self.push, self.step_start = [], None, None, None
             self.entered = s["frame"]
+            self.idle_until = 0
             self.route_want = None
             self.riding = None
             self.plan = None
@@ -325,6 +339,7 @@ class Navigator:
             room.failed_doors.clear()
             room.unreachable.clear()
             self.path, self.goal, self.step_start = [], None, None
+            self.idle_until = 0
         return key
 
     @staticmethod
@@ -342,8 +357,14 @@ class Navigator:
         """Updates the camera estimate from the last frame's movement."""
         pos = (s["pos"][0], s["pos"][2])
         prev, self.prev_pos = self.prev_pos, pos
+        prev_y, self.prev_y = getattr(self, "prev_y", None), s["pos"][1]
         phi = PAD_ANGLE.get(held)
         if prev is None or phi is None:
+            return
+        if self.riding is not None or (prev_y is not None and abs(s["pos"][1] - prev_y) > 8):
+            # Carried by a cloudstone, falling or jumping: not where the
+            # D-pad sent Ashley (15/8: the ride across the torrent spoilt the
+            # estimate, then blind probing walked into the water).
             return
         dx, dz = pos[0] - prev[0], pos[1] - prev[1]
         if math.hypot(dx, dz) < MIN_STEP:
@@ -638,6 +659,7 @@ class Navigator:
         room.blocked_steps.clear()
         room.unreachable.clear()
         self.goal, self.path, self.step_start = None, [], None
+        self.idle_until = 0
 
     def lever_stands(self, room):
         """{stand tile: (lever tile, facing quadrant)} for levers not pulled
@@ -706,8 +728,25 @@ class Navigator:
                 return o[3] in self.items or (used < len(self.flags) and self.flags[used])
             return any((o[0], o[1]) == (d[0], d[1]) and o[2] in (1, 3) and not opens(o)
                        for o in room.lockdoors)
-        return [(i, d) for i, d in enumerate(room.doors)
-                if i not in room.failed_doors and not locked(d) and not object_locked(d)]
+        def flag_locked(d):
+            # With the flags at hand, judge the door now: the room's doors
+            # are as last seen (15/6's doors to 15/8 open when flag 190
+            # reaches 4, after the Golem; seen before, they stayed locked).
+            if len(d) > 7 and self.flags and d[6] < len(self.flags):
+                return self.flags[d[6]] < d[7]
+            return locked(d)
+        doors, taken = [], set()
+        for i, d in enumerate(room.doors):
+            # One tile can hold several entries: the game takes the first
+            # one not locked (146C.c, the door search when Ashley steps on
+            # a tile), so a later one is never used (15/6 -> 15/7 before
+            # the Golem, -> 15/8 after).
+            if flag_locked(d) or tuple(d[:3]) in taken:
+                continue
+            taken.add(tuple(d[:3]))
+            if i not in room.failed_doors and not object_locked(d):
+                doors.append((i, d))
+        return doors
 
     def choose_goal(self, key, room, here):
         """Next door to take: one to a room not visited yet, else one on the
@@ -825,7 +864,13 @@ class Navigator:
                 return prev[step][1]
             for i, d in self.open_doors(r):
                 dest = self.dest(cur, i, d)
-                if (cur == key and i in r.unreachable) or not self.known(dest):
+                if not self.known(dest):
+                    continue
+                if cur == key and i in r.unreachable and (
+                        here is None or self.find_path(r, here, [(d[0], d[1])]) is None):
+                    # Marked from elsewhere in the room (15/8: from the north
+                    # bank; across the torrent Ashley stood next to it and
+                    # was sent back over the cloudstone, into the water).
                     continue
                 if cur != key and not reach(r, entry, (d[0], d[1])):
                     continue  # (from here, choose_goal tries a crate plan first)
@@ -871,13 +916,20 @@ class Navigator:
             return self.crate_step(s, frame, key, room, here)
 
         if self.goal is None or not self.path:
+            if frame < self.idle_until:
+                return None
             self.goal, self.path = self.choose_goal(key, room, here)
             self.step_start = None
             if self.goal == ("plan",):
                 self.goal = None
                 return 0  # try_plan set self.plan
             if self.goal is None:
-                return 0 if self.try_plan(key, room, here) else None
+                if self.try_plan(key, room, here):
+                    return 0
+                # Nothing to do from here: the route search takes 0.2 s in a
+                # big zone; do not run it every frame (5 frames/s in 15/0).
+                self.idle_until = frame + IDLE_RETRY
+                return None
         if self.path and here == self.path[0]:
             self.path.pop(0)
             self.step_start = None
@@ -953,6 +1005,10 @@ class Navigator:
             # func_80073AFC; a locked one only got here if open_doors found
             # its key or its "used" flag).
             pad = CROSS
+        if jump and not door:
+            line = self.jump_line_up(s, frame, here, nxt)
+            if line is not None:
+                return line
         if jump and self.camera() is not None and (frame - self.step_start[1]) % 30 == 10:
             pad |= SQUARE  # too high to climb: jump at it, the grab pulls Ashley up
         return pad
@@ -1377,6 +1433,19 @@ class Navigator:
             return PROBE_ORDER[(frame // PROBE_FRAMES) % len(PROBE_ORDER)]
         return self.pad_toward(*QUAD_STEP[target_quad]) if frame % 4 == 0 else 0
 
+    def jump_line_up(self, s, frame, here, nxt):
+        """Before a straight jump-grab: buttons that bring Ashley onto the
+        middle line of her tile across the jump, or None when she is on it.
+        Jumping from near the tile's edge grabbed the higher block beside
+        the target (15/0: (11,5) -> (10,5) jumped in place for 150 frames
+        at z 656, next to the 448 of (10,4); from z 679 it worked)."""
+        dx, dz = nxt[0] - here[0], nxt[1] - here[1]
+        cx, cz = here[0] * TILE + TILE // 2, here[1] * TILE + TILE // 2
+        off = s["pos"][2] - cz if dx else s["pos"][0] - cx
+        if abs(off) <= JUMP_LINE:
+            return None
+        return self.move_toward(s, frame, cx, cz)
+
     def crate_step(self, s, frame, key, room, here):
         p = self.plan
         # Frames spent elsewhere (fighting: 9/10's bats keep coming back)
@@ -1447,13 +1516,27 @@ class Navigator:
             if not path:
                 return 0
             nxt = path[0]
+            # A step that does not happen (15/0 from the 15/1 side: the 128
+            # step (11,3) -> (10,3) has a wall the heights do not show) is
+            # avoided, as in a walk; else the plan pushed into it until it
+            # timed out, and then started again.
+            step_key = ("plan", here, nxt)
+            if p.get("step") is None or p["step"][0] != step_key:
+                p["step"] = (step_key, frame)
+            elif frame - p["step"][1] > JUMP_TIMEOUT:
+                room.blocked_steps.add((here, nxt))
+                p["step"] = None
+                return 0
             pad = self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
             # Too high to climb (13/9: the rolled cube to the raised floor):
             # jump at it, as in walk_step.
             if (nxt[0] != "cs" and ph == "to_lift" and room.walkable(*nxt)
-                    and room.height(*here) - room.height(*nxt) > CLIMB
-                    and self.camera() is not None and frame % 30 == 10):
-                pad |= SQUARE
+                    and room.height(*here) - room.height(*nxt) > CLIMB):
+                line = self.jump_line_up(s, frame, here, nxt)
+                if line is not None:
+                    return line
+                if self.camera() is not None and frame % 30 == 10:
+                    pad |= SQUARE
             return pad
         if ph in ("face_lift", "face_drop"):
             target = p["src"] if ph == "face_lift" else p["dst"]

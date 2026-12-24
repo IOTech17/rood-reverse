@@ -968,6 +968,11 @@ class Bot:
                     else self.nav.find_path(room, here, goals))
         finally:
             self.nav.max_up = navigator.JUMP
+        if path == [] and room.traps:
+            # Already next to it: stay (the stalled attack strikes from
+            # here). Walking straight at it by the camera estimate went
+            # the wrong way, into the 15/8 torrent.
+            return 0
         if not path:
             return None
         return self.nav.move_toward(s, frame, path[0][0] * 128 + 64, path[0][1] * 128 + 64)
