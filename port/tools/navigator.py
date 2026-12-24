@@ -72,7 +72,7 @@ RECIPES = {
     # (4, 0) is under a push crate. Break the top one, put the carry crate
     # by the platform wall (5, 3) and jump-grab from it (384 up) to reach
     # the cloudstone across the torrent.
-    (15, 8): [("break", (4, 0), (4, 1)), ("carry", (4, 0), (5, 3), (4, 1), (5, 2))],
+    (15, 8): [("break", (4, 0), (5, 0)), ("carry", (4, 0), (5, 3), (4, 1), (5, 2))],
 }
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
@@ -795,6 +795,11 @@ class Navigator:
         def reach(r, entry, door):
             if entry is None or not r.w:
                 return True
+            # A room with a crate recipe still to do joins its parts once it
+            # is done (15/8: the cloudstone across the torrent is reached
+            # from a crate): count its doors as reachable.
+            if r.recipe_step < len(RECIPES.get(tuple(cur), ())):
+                return True
             return entry == door or self.find_path(r, entry, [door]) is not None
         start = (key, here)
         prev = {start: None}
@@ -803,7 +808,11 @@ class Navigator:
             node = queue.popleft()
             cur, entry = node
             r = self.rooms[cur]
-            if cur != key and any(not self.known(self.dest(cur, i, d)) and i not in r.unreachable
+            # A door found unreachable was so from where Ashley stood; with a
+            # known entry, reach() decides (15/6: the doors to 17/0 are on
+            # the north bank, reached from 15/8 across the torrent).
+            if cur != key and any(not self.known(self.dest(cur, i, d))
+                                  and (i not in r.unreachable or entry is not None)
                                   and reach(r, entry, (d[0], d[1]))
                                   for i, d in self.open_doors(r)):
                 step = node
@@ -818,11 +827,20 @@ class Navigator:
                     continue  # (from here, choose_goal tries a crate plan first)
                 dr = self.rooms[dest]
                 back = [(e[0], e[1]) for j, e in enumerate(dr.doors) if self.dest(dest, j, e) == cur]
-                nxt = (dest, back[0] if len(back) == 1 else None)
-                if nxt in prev or any(n[0] == dest and n[1] is None for n in prev):
-                    continue
-                prev[nxt] = (node, i)
-                queue.append(nxt)
+                # Several doors lead back (15/8's two doors both open into
+                # 15/6, on either bank): with as many doors here to there,
+                # pair them in order along the wall ((0, 2) <-> (21, 3),
+                # (0, 15) <-> (21, 16)); else try every entry.
+                mine = sorted((e[1], e[0]) for j, e in enumerate(r.doors) if self.dest(cur, j, e) == dest)
+                if len(back) > 1 and len(mine) == len(back):
+                    rank = mine.index((d[1], d[0]))
+                    back = [sorted(back, key=lambda t: (t[1], t[0]))[rank]]
+                for entry_tile in back or [None]:
+                    nxt = (dest, entry_tile)
+                    if nxt in prev or any(n[0] == dest and n[1] is None for n in prev):
+                        continue
+                    prev[nxt] = (node, i)
+                    queue.append(nxt)
         return None
 
     # -- driving -------------------------------------------------------------
@@ -903,11 +921,18 @@ class Navigator:
         # (13/13: two roll cubes, Ashley walked into them for 150 frames).
         jump = up > CLIMB or (up == CLIMB and nxt in room.objects)
         timeout = (DOOR_OPEN_FRAMES if door else JUMP_TIMEOUT if jump else STEP_TIMEOUT)
-        if self.step_start is None or self.step_start[0] != here:
-            self.step_start = (here, frame)
+        # A door step is timed by the door: turning to face it may move
+        # Ashley to the next tile, and the clock must not start again (a
+        # door latched from the other side, 15/12 -> 15/3, was tried forever).
+        step_key = ("door", nxt) if door else here
+        if self.step_start is None or self.step_start[0] != step_key:
+            self.step_start = (step_key, frame)
         elif frame - self.step_start[1] > timeout:
             # Cannot get there from here (a ledge, an object): avoid the step.
             room.blocked_steps.add((here, nxt))
+            if door:
+                room.failed_doors |= {i for i, d in enumerate(room.doors) if (d[0], d[1]) == nxt}
+                self.log(frame, "door object at %s does not open" % (nxt,))
             self.goal, self.path, self.step_start = None, [], None
             return 0
         pad = self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
