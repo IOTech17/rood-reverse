@@ -254,6 +254,7 @@ class Bot:
         self.held = 0              # buttons sent for the previous frame
         self.chase = None          # [enemy slot, frame, best distance] while approaching
         self.loot_start = None     # frame a chest's item list appeared
+        self.loot_discard_logged = False
         self.chest_wait = None     # frame a chest showed no list yet (ui 9, menu 63)
         self.loot_items = None     # the items when it appeared
         self.heal_downs = 0        # Down taps to the Cure item in the item menu
@@ -821,8 +822,25 @@ class Bot:
             if self.loot_start is None:
                 self.loot_start = frame
                 self.loot_items = s.get("items")
+                self.loot_discard_logged = False
                 self.log(frame, "chest opened in zone %d room %d" % tuple(s["room"]))
             t = frame - self.loot_start
+            yes_no = {r[0]: r[2] for r in s.get("rows") or [] if r[0] in (30, 31)}
+            if len(yes_no) == 2:
+                # Cross with items left (the bag is full: 50/10, armour
+                # 16/16) asks "discard the rest?" (MENUB 260.c discardItems:
+                # Yes = item 30, No = 31, cursor on No; Cross cancels, so
+                # Cross alone loops). Up to Yes, then Circle.
+                if t % 30:
+                    return 0
+                if yes_no[31]:
+                    return buttons("up")
+                if yes_no[30]:
+                    if not self.loot_discard_logged:
+                        self.loot_discard_logged = True
+                        self.log(frame, "chest: the bag is full, leaving the rest")
+                    return buttons("circle")
+                return 0
             taken = s.get("items") != self.loot_items or t > LOOT_WAIT + LOOT_TRIES * 30
             if not taken:
                 return buttons("square") if t >= LOOT_WAIT and (t - LOOT_WAIT) % 30 == 0 else 0
