@@ -232,6 +232,7 @@ WORN_CHECK = 600         # frames between durability checks
 FINISH_HP, FINISH_SHARE = 40, 0.2
 TARGET_STICK = 0.7      # a new nearest target must be this much nearer than the one fought
 FIGHT_GIVE_UP = 20000   # frames of a fight without a kill before leaving its enemies
+SHIELD_PROBE = 3000      # frames of a boss fight with the shield kept on
 SHIELD_FOE_HP = 300     # an enemy with this max HP: keep the shield on
 HIT_LANDS = 60          # frames after an attack in which its damage shows
 CASTER_PROBE, CASTER_MIN_HIT = 4, 15  # hits to judge a caster by, least mean damage  # an enemy this low is finished before the casters
@@ -948,13 +949,16 @@ class Bot:
         free = [w for w in weapons if not w[3]]
         pick = [w for w in free if w[1] not in TARGET_SWAP_SKIP]
         hp = s.get("hp") or [0, 1]
-        if (s.get("equip") or [0])[0] and (self.big_hit * 2 >= hp[1] or any(
-                e[2] >= SHIELD_FOE_HP for e in s.get("enemies") or [] if e[1])):
-            # No dropping the shield against a boss or where a hit took half
-            # Ashley's HP (50/6: the two-handed Sabre Mace took the Circle
-            # Shield off and the Wyvern's Fire Breath, 266-299, more than
-            # his 265 max HP, killed him at once). Elsewhere a two-handed
-            # blade may be worth it (50/10: the Sabre Mace on the Leaders).
+        boss = any(e[2] >= SHIELD_FOE_HP for e in s.get("enemies") or [] if e[1])
+        if (s.get("equip") or [0])[0] and (self.big_hit * 2 >= hp[1] or (
+                boss and frame - self.fight_start < SHIELD_PROBE)):
+            # No dropping the shield where a hit took half Ashley's HP, nor
+            # in a boss's first SHIELD_PROBE frames, before its hits are
+            # seen (50/6: the two-handed Sabre Mace took the Circle Shield
+            # off and the Wyvern's Fire Breath, 266-299, more than his 265
+            # max HP, killed him at once). Otherwise a two-handed blade may
+            # be worth it (50/10 Leaders, 50/17 Fire Elemental: hits of
+            # 45-62, and only Blunt gets through, the mace).
             pick = [w for w in pick if w[1] not in TWO_HANDED]
         if not worn or not pick:
             return None
@@ -1472,6 +1476,9 @@ class Bot:
         taking them: uncapped, it died in 2939 frames, capped it healed
         through 90000. Unknown counts as agile."""
         ev = {e[0]: e[1] for e in s.get("evasion") or [] if len(e) > 1}
+        foe = next((e for e in s.get("enemies") or [] if e[0] == self.fight_target), None)
+        if foe is not None and foe[2] >= SHIELD_FOE_HP:
+            return False  # a boss: chains are the damage (50/17 Fire Elemental, agility 108)
         return (self.fight_target is None or self.fight_target not in ev or 0 not in ev
                 or ev[self.fight_target] > ev[0])
 
