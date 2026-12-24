@@ -626,6 +626,24 @@ int pc_bot_state(char* buf, int cap, long frame)
         first = 0;
     }
     len = put(buf, len, cap, "]");
+    /* Every grip in bag order (the assemble lists): [index, id, category
+     * (MENUC 168.c isValidGrip: 1 fits blade categories 1-3, 2 fits 4-7,
+     * 3 fits 8, 4 fits 9), assembled weapon (0 loose), STR, INT, AGI]. */
+    len = put(buf, len, cap, ",\"grips\":[");
+    first = 1;
+    for (i = 0; i < 16; ++i) {
+        int index = vs_main_inventoryIndices.grips[i];
+        vs_InventoryGrip* g;
+        if (index == 0 || index > 16) {
+            continue;
+        }
+        g = &vs_main_inventory.grips[index - 1];
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",", index, g->id,
+            g->category, g->assembledWeaponIndex, g->strength, g->intelligence, g->agility);
+        len = put(buf, len, cap, item);
+        first = 0;
+    }
+    len = put(buf, len, cap, "]");
     if (in_ram(vs_battle_roomData.sectionB, sizeof *vs_battle_roomData.sectionB)
         && vs_battle_roomData.sectionB->isWorkshop) {
         /* MPD section B (mpd.h): 1 Work of Art ... (MENUC workshopMaterials) */

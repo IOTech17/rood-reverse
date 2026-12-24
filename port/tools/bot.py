@@ -23,6 +23,7 @@ always plays out the same way.
     tools/python/bin/python port/tools/bot.py --frames 20000
 """
 import argparse
+import itertools
 import json
 import math
 import os
@@ -34,6 +35,7 @@ import tempfile
 import threading
 import time
 
+import forge
 import guard
 import navigator
 
@@ -72,6 +74,12 @@ ART_HP_KEEP = 0.6
 SORCERER_SPELLS = (0x3C, 0x36, 0x3D, 0x37, 0x3E, 0x38, 0x3F, 0x39, 0x4B, 0x4C, 0x52, 0x53,
                    0x55, 0x4F, 0x50, 0x5C, 0x5D, 0x3A)  # battleUi.c, list order
 DEGENERATE, DEGENERATE_MP = 0x36, 7
+# battleUi.c vs_battle_warlockSpellIds order (L2+Circle list); single-target
+# attack spells the bot casts, with their MP (vs_main_actions.h .cost).
+WARLOCK_SPELLS = (0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6E,
+                  0x72, 0x76, 0x7A, 0x7E, 0x82, 0x5E, 0x5F)
+ATTACK_SPELLS = {0x66: 28}  # Spirit Surge
+SPELL_RANGE = 700        # cast at a target this near (spells have a long reach)
 STR_DOWN, SILENT = 0x20, 0x1000  # actor.h statuses       # no art that leaves Ashley below this share of his HP
 ART_WAIT = 300          # frames for an art to play out after it is picked
 SPHERE_WAIT = 40        # attack steps for the sphere to list a target
@@ -208,15 +216,25 @@ CHAIN_PREFER = (26, 28, 22)  # Raging Ache, Temper, Heavy Shot
 # (100 + (base - DP loss %) / 4); swap when another weapon beats the one
 # worn by this factor. Staff and crossbow kept for their own uses.
 ASHLEY_STR, WEAPON_BASE = 105, 15
-WORN_SWAP_GAIN = 1.08
+WORN_SWAP_GAIN = 1.03
 WORN_SWAP_SKIP = (6, 9)  # Staff, Crossbow
 TWO_HANDED = (3, 5, 7, 8, 9)  # 2D10.c vs_mainMenu_weaponHands
 REPAIR_BELOW = 0.9
+FORGE_MAX = 8            # combines per workshop visit
+FORGE_STEP = 24          # frames between Downs in a combine list
+BAG_KEYS = {10: "weapons", 20: "blades", 21: "shields", 22: "armor"}
+MENU_NAME_ENTRY = 8      # state "menu" of the weapon name entry
+GRIP_FITS = {1: 0xE, 2: 0xF0, 3: 0x100, 4: 0x200}  # MENUC 168.c isValidGrip: grip category -> blade categories
 WORN_CHECK = 600         # frames between durability checks
 # Mid-fight weapon choice (target_weapon_swap): the blade whose damage
 # type the target's limbs resist least (50/19: Goblin Leader limbs Blunt
 # -7, Edged +35, Piercing +20; the great axe (Edged) did 1-5 a hit).
-FINISH_HP, FINISH_SHARE = 40, 0.2  # an enemy this low is finished before the casters
+FINISH_HP, FINISH_SHARE = 40, 0.2
+TARGET_STICK = 0.7      # a new nearest target must be this much nearer than the one fought
+FIGHT_GIVE_UP = 20000   # frames of a fight without a kill before leaving its enemies
+SHIELD_FOE_HP = 300     # an enemy with this max HP: keep the shield on
+HIT_LANDS = 60          # frames after an attack in which its damage shows
+CASTER_PROBE, CASTER_MIN_HIT = 4, 15  # hits to judge a caster by, least mean damage  # an enemy this low is finished before the casters
 TARGET_SWAP_GAIN = 8     # estimated damage a hit to gain before swapping
 TARGET_SWAP_GAP = 900    # frames between mid-fight swaps
 TARGET_SWAP_SKIP = (9,)  # crossbow: its reach is not the bot's
@@ -355,7 +373,16 @@ class Bot:
         self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
         self.fight_target = None   # slot of the enemy the fight aims at
+        self.forge_job = None
+        self.forged_in = set()     # workshop rooms forged in this run
+        self.forge_count = 0
         self.degenerate_casts = {}  # enemy slot -> Degenerate casts this fight
+        self.hits_on = {}          # enemy slot -> [HP drops, damage] this fight
+        self.last_kill = 0
+        self.left_rooms = set()    # rooms whose fight was given up
+        self.enemy_hp_was = {}
+        self.reach_floor = MIN_REACH  # longest distance a hit landed from, this fight
+        self.attack_from = None       # (frame, distance) of the last attack started
         self.qa_hp = None          # --qa-hp N, and --qa-hp-room (zone, room) or None
         self.qa_hp_room = None
         self.fight_swap_at = -TARGET_SWAP_GAP
@@ -454,10 +481,37 @@ class Bot:
                 self.stats["damage_dealt"] += prev - ehp
                 if ehp == 0:
                     self.stats["kills"] += 1
+                    self.last_kill = frame
                     self.log(frame, "enemy in slot %d defeated" % slot)
             self.last_hp[slot] = ehp
             alive += ehp > 0
         fight = s.get("in_game") == 1 and s.get("event") != 4 and alive > 0
+        room = tuple(s.get("room") or ())
+        if (fight and self.in_fight and room not in self.left_rooms
+                and frame - max(self.fight_start, self.last_kill) > FIGHT_GIVE_UP):
+            # No kill for that long (50/10: a Goblin Leader on a 384 ledge
+            # out of reach healed and paralysed Ashley for 37000 frames until
+            # he ran out of HP items): leave that room's enemies.
+            self.left_rooms.add(room)
+            self.log(frame, "no kill for %d frames: leaving the enemies of zone %d room %d"
+                     % (FIGHT_GIVE_UP, room[0], room[1]))
+        # Every HP drop of an enemy (Ashley's hits land some frames after
+        # the attack is judged, so count them here).
+        hp_now = {e[0]: e[1] for e in s.get("enemies", []) if e[1] is not None}
+        for slot, hp in hp_now.items():
+            was = self.enemy_hp_was.get(slot)
+            if was is not None and 0 < was - hp and hp > 0:
+                h = self.hits_on.setdefault(slot, [0, 0])
+                h[0] += 1
+                h[1] += was - hp
+                if (slot == self.fight_target and self.attack_from is not None
+                        and frame - self.attack_from[0] <= ATTACK_PERIOD + HIT_LANDS):
+                    # The attack started from there hit: misses never close
+                    # in nearer than that (50/10: hits from 185 below a
+                    # ledge, then misses shrank the reach to 96, which the
+                    # ledge never allows).
+                    self.reach_floor = max(self.reach_floor, int(self.attack_from[1]) + 8)
+        self.enemy_hp_was = hp_now
         if fight and not self.in_fight:
             self.fight_start, self.fight_enemies = frame, alive
         if not fight and self.in_fight:
@@ -469,6 +523,8 @@ class Bot:
                 self.log(frame, "fight over after %d frames" % (frame - self.fight_start))
                 self.casters.clear()
                 self.degenerate_casts.clear()
+                self.hits_on.clear()
+                self.reach_floor = MIN_REACH
                 self.art_job = None
                 self.nav.fight_over()
         self.in_fight = fight
@@ -822,7 +878,8 @@ class Bot:
         return 0
 
     def worn_weapon_swap(self, s):
-        """Durability: a worn blade loses (maxDp - DP) * 100 / maxDp points of
+        """Weapon choice out of fights (also the shield trade-off: score
+        adds the best shield's STR to one-handed weapons). Durability: a worn blade loses (maxDp - DP) * 100 / maxDp points of
         weapon damage (146C.c; Fandango at 26% DP lost 73 and hit the 50/19
         Goblin Leaders for the random 1-5 only). When the worn weapon's
         score (blade STR, DP loss) is beaten by WORN_SWAP_GAIN by another
@@ -833,12 +890,18 @@ class Bot:
             return None
         def blade(w):
             return next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
+        # A one-handed weapon leaves the hand for the shield, whose STR
+        # meets every hit while the weapon is drawn (146C.c shieldStat):
+        # count the best shield's STR (with its wear) with it.
+        shield = max((x[3] * (400 - ((x[7] - x[6]) * 100 // x[7] if x[7] else 0)) / 400
+                      for x in s.get("shields") or [] if len(x) > 7), default=0)
         def score(w):
             b = blade(w)
             if b is None or b[8] <= 0:
                 return 0
             loss = (b[8] - b[11]) * 100 // b[8]
-            return (ASHLEY_STR + b[5]) * (100 + (WEAPON_BASE - loss) // 4)
+            hand = 0 if w[1] in TWO_HANDED else shield
+            return (ASHLEY_STR + b[5] + hand) * (100 + (WEAPON_BASE - loss) // 4)
         worn = [w for w in weapons if w[3]]
         free = [w for w in weapons if not w[3] and w[1] not in WORN_SWAP_SKIP]
         if not worn or not free:
@@ -884,6 +947,15 @@ class Bot:
         worn = [w for w in weapons if w[3]]
         free = [w for w in weapons if not w[3]]
         pick = [w for w in free if w[1] not in TARGET_SWAP_SKIP]
+        hp = s.get("hp") or [0, 1]
+        if (s.get("equip") or [0])[0] and (self.big_hit * 2 >= hp[1] or any(
+                e[2] >= SHIELD_FOE_HP for e in s.get("enemies") or [] if e[1])):
+            # No dropping the shield against a boss or where a hit took half
+            # Ashley's HP (50/6: the two-handed Sabre Mace took the Circle
+            # Shield off and the Wyvern's Fire Breath, 266-299, more than
+            # his 265 max HP, killed him at once). Elsewhere a two-handed
+            # blade may be worth it (50/10: the Sabre Mace on the Leaders).
+            pick = [w for w in pick if w[1] not in TWO_HANDED]
         if not worn or not pick:
             return None
         best = max(pick, key=damage)
@@ -945,6 +1017,214 @@ class Bot:
             return buttons("down" if not lit or lit[0] < item else "up")
         return buttons("circle") if frame % 30 == 0 else 0  # "repair complete": close it
 
+    def forge_plan(self, s):
+        """The workshop combine that most raises the best armour set (one
+        piece per slot, two for the arms) or the best shield, by forge.py's
+        copy of MENUC 168.c combineArmor / combineShields and gear_score.
+        Returns (gain, kind, rowA, rowB, text) or None. The combine screen's
+        lists (initUiArmor, selectShields): row 0 = the slot, then the bag in
+        order without the item picked first (and without accessories)."""
+        ws = s.get("workshop") or 0
+        armor, shields = s.get("armor"), s.get("shields")
+        if not forge.available() or not ws or armor is None or shields is None:
+            return None
+        if any(len(a) < 9 for a in armor) or any(len(x) < 8 for x in shields):
+            return None
+
+        def value(entries, cats):
+            total = 0
+            for cat, n in cats:
+                scores = sorted((gear_score(*e[:4]) for e in entries if e[4] == cat), reverse=True)[:n]
+                total += sum(x[0] * 1000 + x[1] for x in scores)
+            return total
+        # (STR, INT, DP, max DP, category) per item
+        cats = ((2, 1), (3, 1), (4, 1), (5, 2))
+        a_list = [a for a in armor if a[2] != 7]
+        a_stats = {id(a): (a[4], a[5], a[7], a[8], a[2]) for a in a_list}
+        best = None
+        base = value(a_stats.values(), cats)
+        for a, b in itertools.permutations(a_list, 2):
+            if not (forge.works(ws, a[6]) and forge.works(ws, b[6])):
+                continue
+            r = forge.combine_armor(a, b)
+            rest = [v for k, v in a_stats.items() if k not in (id(a), id(b))]
+            gain = value(rest + [(r["str"], r["int"], r["dp"], r["max_dp"], r["category"])], cats) - base
+            if gain > 0 and (best is None or gain > best[0]):
+                second = [x for x in a_list if x is not a]
+                best = (gain, 22, 1 + a_list.index(a), 1 + second.index(b),
+                        "armour %d + %d -> %d (STR %d INT %d)" % (a[1], b[1], r["id"], r["str"], r["int"]))
+        s_stats = {id(x): (x[3], x[4], x[6], x[7], 1) for x in shields}
+        base = value(s_stats.values(), ((1, 1),))
+        for a, b in itertools.permutations(shields, 2):
+            if not (forge.works(ws, a[5]) and forge.works(ws, b[5])):
+                continue
+            r = forge.combine_shields(a, b)
+            rest = [v for k, v in s_stats.items() if k not in (id(a), id(b))]
+            gain = value(rest + [(r["str"], r["int"], r["dp"], r["max_dp"], 1)], ((1, 1),)) - base
+            if gain > 0 and (best is None or gain > best[0]):
+                second = [x for x in shields if x is not a]
+                best = (gain, 21, 1 + shields.index(a), 1 + second.index(b),
+                        "shield %d + %d -> %d (STR %d INT %d)" % (a[1], b[1], r["id"], r["str"], r["int"]))
+        blade_plan = self.forge_blades(s, ws)
+        if blade_plan is not None and (best is None or blade_plan[0] > best[0]):
+            best = blade_plan
+        return best
+
+    def forge_blades(self, s, ws):
+        """The blade combine (kind 20) or assembly (kind 10, SETUP >
+        ASSEMBLE) that most raises the weapon set: per damage type (Blunt,
+        Edged, Piercing) the best weapon's blade + grip STR, scaled by wear
+        as gear_score. A combine counts only if a grip that fits the new
+        blade is loose or comes free (combining an assembled blade takes its
+        weapon apart, MENUC 168.c) and a weapon slot is left. Lists:
+        combine as the armour one (all blades, bag order); assemble: row 0 =
+        the slot, then the loose blades / loose grips in bag order. Same
+        tuple as forge_plan, the gain in its units."""
+        blades, grips, weapons = s.get("blades"), s.get("grips"), s.get("weapons")
+        if not blades or grips is None or weapons is None or any(len(b) < 13 for b in blades):
+            return None
+        grip_of = {g[3]: g for g in grips if g[3]}
+
+        # A one-handed weapon keeps the shield (whose STR meets every hit
+        # while drawn; 50/6: without it the Wyvern's Fire Breath outdid
+        # Ashley's max HP): count the best shield's STR with it, as
+        # worn_weapon_swap does.
+        shield = max((x[3] for x in s.get("shields") or [] if len(x) > 7), default=0)
+
+        def eff(strength, dp, max_dp, category):
+            loss = (max_dp - dp) * 100 // max_dp if max_dp else 100
+            hand = 0 if category in TWO_HANDED else shield
+            return (strength + hand) * (400 - loss) * 1000
+
+        def value(ws_):
+            return sum(max([v for d, v in ws_ if d == dtype] or [0]) for dtype in (1, 2, 3))
+
+        def fits(category, g):
+            return (1 << category) & GRIP_FITS.get(g[2], 0)
+        now = [(b[10], eff(b[5] + (grip_of[b[4]][4] if b[4] in grip_of else 0), b[11], b[8], b[2]))
+               for b in blades if b[4]]
+        base = value(now)
+        loose_grips = [g for g in grips if not g[3]]
+        loose_blades = [b for b in blades if not b[4]]
+        best = None
+        for b in loose_blades:  # assemble a loose blade as it is
+            fit = [g for g in loose_grips if fits(b[2], g)]
+            if not fit or len(weapons) >= 8:
+                continue
+            g = max(fit, key=lambda g: g[4])
+            gain = value(now + [(b[10], eff(b[5] + g[4], b[11], b[8], b[2]))]) - base
+            if gain > 0 and (best is None or gain > best[0]):
+                best = (gain, 10, 1 + loose_blades.index(b), 1 + loose_grips.index(g),
+                        "assemble blade %d (STR %d) on grip %d" % (b[1], b[5], g[1]))
+        for a, b in itertools.permutations(blades, 2):
+            if not (forge.works(ws, a[3]) and forge.works(ws, b[3])):
+                continue
+            r = forge.combine_blades(a, b)
+            freed = [grip_of[x[4]] for x in (a, b) if x[4] in grip_of]
+            fit = [g for g in loose_grips + freed if fits(r["category"], g)]
+            if not fit or len(weapons) - len(freed) >= 8:
+                continue
+            g = max(fit, key=lambda g: g[4])
+            rest = [(x[10], eff(x[5] + (grip_of[x[4]][4] if x[4] in grip_of else 0), x[11], x[8], x[2]))
+                    for x in blades if x[4] and x is not a and x is not b]
+            gain = value(rest + [(r["damage_type"], eff(r["str"] + g[4], r["dp"], r["max_dp"],
+                                                        r["category"]))]) - base
+            if gain > 0 and (best is None or gain > best[0]):
+                second = [x for x in blades if x is not a]
+                best = (gain, 20, 1 + blades.index(a), 1 + second.index(b),
+                        "blade %d + %d -> %d (STR %d, %s)" % (
+                            a[1], b[1], r["id"], r["str"],
+                            {1: "Blunt", 2: "Edged", 3: "Piercing"}.get(r["damage_type"], "?")))
+        return best
+
+    def forge_step(self, s, frame):
+        """In a workshop (after repair): runs forge_plan's combines one by
+        one, Items > SETUP (21) > COMBINE (15) > kind (21 shield, 22 armour)
+        > the combine screen: Circle opens slot 1's list, Down x rowA,
+        Circle, the same for slot 2, Start, Circle on YES (exp/combine.py,
+        port = PCSX-Redux). Then re-equips. None when idle."""
+        if self.forge_job is None:
+            room = tuple(s.get("room") or ())
+            if (not s.get("workshop") or room in self.forged_in or self.repair_job is not None
+                    or s.get("ui") != UI_FREE or "pos" not in s or s.get("delay", 1) != 0
+                    or self.hostile(s, frame) or self.equip_job is not None):
+                return None
+            plan = self.forge_plan(s)
+            if plan is None or self.forge_count >= FORGE_MAX:
+                self.forged_in.add(room)
+                if self.forge_count:
+                    self.equip_wanted = True  # put the new pieces on
+                    self.log(frame, "forging done: %d combines" % self.forge_count)
+                self.forge_count = 0
+                return None
+            gain, kind, row_a, row_b, text = plan
+            self.forge_count += 1
+            steps = ([("items", 21), ("setup", 10)] if kind == 10
+                     else [("items", 21), ("setup", 15), ("kind", kind)])
+            self.forge_job = {"plan": steps, "k": 0,
+                              "start": None, "press": frame, "screen": None, "t0": frame,
+                              "rows": (row_a, row_b), "bag": BAG_KEYS[kind], "before": s.get(BAG_KEYS[kind])}
+            self.log(frame, "forging: %s" % text)
+        job = self.forge_job
+        if frame - job["t0"] > ROOM_TIMEOUT * 2:
+            job["screen"], job["script"], job["end"] = -10 ** 9, [], 0  # stuck: back out
+        if job["start"] is None:
+            there = self.command_row(s, frame, "items")
+            if there is not True:
+                return there
+            job["start"] = job["press"] = frame
+            return buttons("circle")
+        rows = {r[0]: r[2] for r in s.get("rows") or []}
+        if job["screen"] is None:
+            if frame - job["press"] < ROOM_STEP:
+                return 0
+            if job["k"] < len(job["plan"]):
+                _, item = job["plan"][job["k"]]
+                if item not in rows:
+                    return 0
+                job["press"] = frame
+                if rows[item]:
+                    job["k"] += 1
+                    return buttons("circle")
+                lit = [r for r in rows if rows[r] and abs(r - item) <= 7 and r != 31]
+                return buttons("down" if not lit or lit[0] < item else "up")
+            if rows.get(11):  # the combine screen, slot 1 lit
+                job["screen"] = frame
+                out, at = [], 40
+                for row in job["rows"]:
+                    out.append((at, "circle")); at += 50
+                    for _ in range(row):
+                        out.append((at, "down")); at += FORGE_STEP
+                    at += 10
+                    out.append((at, "circle")); at += 70
+                out += [(at, "start"), (at + 80, "circle")]
+                job["script"], job["end"] = out, at + 380
+            return 0
+        t = frame - job["screen"]
+        for at, b in job["script"]:
+            if at <= t < at + 3:
+                return buttons(b)
+        if t <= job["end"]:
+            return 0
+        if s.get("ui") != UI_FREE:
+            if s.get("menu") == MENU_NAME_ENTRY:
+                # An assembled weapon goes to the name entry (MENU8 21A0.c):
+                # Start leaves the letters (state 2 -> 1), Start again asks
+                # to confirm the offered name, Circle on YES keeps it (the
+                # state's rows are not updated there: a fixed sequence).
+                if frame % 60:
+                    return 0
+                k = job.setdefault("name_k", 0)
+                job["name_k"] += 1
+                return buttons(("start", "start", "circle")[k % 3])
+            return buttons("cross") if frame % 30 == 0 else 0
+        after = s.get(job["bag"])
+        self.log(frame, "forged: %s" % ("bag changed" if after != job["before"] else "NOTHING changed"))
+        if after == job["before"]:
+            self.forge_count = FORGE_MAX  # do not loop on a failing combine
+        self.forge_job = None
+        return 0
+
     def gear_slots(self, s):
         """Equip jobs from the state's "armor" and "shields" (bag order):
         per slot, the unworn item of the slot's category with the best
@@ -999,7 +1279,8 @@ class Bot:
         if self.rest_risk is None or s.get("ui") != UI_FREE or "risk" not in s:
             self.resting = None
             return None
-        if s["risk"] <= self.rest_risk or self.hostile(s, frame) or s.get("carrying"):
+        if (s["risk"] <= self.rest_risk or self.hostile(s, frame) or s.get("carrying")
+                or tuple(s.get("room") or ()) in self.left_rooms):  # still attacked there
             if self.resting is not None:
                 self.log(frame, "rested: RISK %d" % s["risk"])
             self.resting = None
@@ -1121,9 +1402,11 @@ class Bot:
         return buttons("down" if want > cursor[0] else "up") if frame % MENU_TAP < 3 else 0
 
     def hostile(self, s, frame):
-        """Enemies to fight: alive, placed, not a lever, not ignored as out
+        """Enemies to fight (none in a room given up, FIGHT_GIVE_UP): alive, placed, not a lever, not ignored as out
         of reach, and not a story actor (999 max HP and not hurting Ashley:
         after the Minotaur one stands on 9/17's save point)."""
+        if tuple(s.get("room") or ()) in self.left_rooms:
+            return []
         ax, ay, az = s.get("pos", (0, 0, 0))
 
         def near(e):
@@ -1166,7 +1449,7 @@ class Bot:
             dmap = s.get("defense_map") or [0, 0, 0]
             prefer = DEFENSE_PREFER_SPELL if len(c) > 7 and c[7] == ACTION_SPELL else DEFENSE_PREFER
             mapped = [dmap.index(a) for a in prefer if a in dmap[:3]][:1]
-        elif (s.get("risk") or 0) >= CHAIN_RISK_MAX:
+        elif (s.get("risk") or 0) >= CHAIN_RISK_MAX and self.dodges(s):
             return None
         else:
             mapped = [i for i in range(3) if (s.get("chain_map") or [0, 0, 0])[i]]
@@ -1180,6 +1463,17 @@ class Bot:
         if c[1] <= c[2] + CHAIN_QUIET:
             return 0
         return None
+
+    def dodges(self, s):
+        """The fight's target is more agile than Ashley (state evasion
+        [slot, agility, ...], slot 0 = Ashley): RISK lowers his agility in
+        the hit roll, so such enemies dodge chains at high RISK (50/19
+        goblins, 106-116 against 103). Slower ones (the Wyvern, 102) keep
+        taking them: uncapped, it died in 2939 frames, capped it healed
+        through 90000. Unknown counts as agile."""
+        ev = {e[0]: e[1] for e in s.get("evasion") or [] if len(e) > 1}
+        return (self.fight_target is None or self.fight_target not in ev or 0 not in ev
+                or ev[self.fight_target] > ev[0])
 
     def map_abilities(self, s, frame):
         """Once chain or defense abilities are learned and none of that kind
@@ -1314,6 +1608,11 @@ class Bot:
                 return None
             if self.save_room is not None and tuple(s.get("room", ())) != self.save_room:
                 return None
+            if s.get("workshop") and (self.repair_job is not None or self.forge_job is not None
+                                      or tuple(s.get("room", ())) not in self.forged_in):
+                return None  # repair and forge first, then save what they made
+            if s.get("workshop") and (self.equip_wanted or self.equip_job is not None):
+                return None  # and wear it (a combined worn piece comes off)
             if not (s.get("save_point") and s.get("ui") == UI_FREE and s.get("delay") == 0):
                 return self.seek_save_point(s, frame) if self.save_room is not None else None
             self.save_start, self.save_step = frame, 0
@@ -1426,6 +1725,9 @@ class Bot:
             repairing = self.repair(s, frame)
             if repairing is not None:
                 return repairing
+            forging = self.forge_step(s, frame)
+            if forging is not None:
+                return forging
             freeing = self.make_room(s, frame)
             if freeing is not None:
                 return freeing
@@ -1568,16 +1870,33 @@ class Bot:
         # Finish an enemy close to death first, then the caster with the
         # least HP (50/19: the bot left a Goblin at 6 HP for the nearest
         # Leader, and the Leaders healed it and each other back up).
+        # A caster Ashley barely hurts (50/10: a Goblin Leader on a ledge
+        # took 5-14 a hit from below while the others hit Ashley for ~65)
+        # loses that rank: after CASTER_PROBE hits, one averaging under
+        # CASTER_MIN_HIT is fought last.
+        def weak(e):
+            h = self.hits_on.get(e[0])
+            return h is not None and h[0] >= CASTER_PROBE and h[1] < CASTER_MIN_HIT * h[0]
         low = [e for e in enemies if e[1] <= max(FINISH_HP, e[2] * FINISH_SHARE)]
-        casters = [e for e in enemies if e[0] in self.casters]
+        casters = [e for e in enemies if e[0] in self.casters and not weak(e)]
         if low:
             target = min(low, key=dist3)
         elif casters:
             target = min(casters, key=lambda e: (e[1] * 100 // max(1, e[2]), dist3(e)))
         else:
-            target = min(enemies, key=dist3)
-        self.fight_target = target[0]
+            pool = [e for e in enemies if not weak(e)] or enemies
+            target = min(pool, key=dist3)
+            # Sticky: stay on the enemy fought unless another is much nearer
+            # (50/7: two goblins at 190-300 swapped places as the nearest
+            # every few hundred frames, and each change swapped weapons).
+            cur = next((e for e in pool if e[0] == self.fight_target), None)
+            if cur is not None and dist3(target) > dist3(cur) * TARGET_STICK:
+                target = cur
         dist = dist3(target)
+        if target[0] != self.fight_target:
+            self.log(frame, "target: slot %d (HP %d, distance %d%s)" % (
+                target[0], target[1], dist, ", hits barely hurt it" if weak(target) else ""))
+        self.fight_target = target[0]
         # An enemy the bot cannot get closer to (out of reach, not yet in
         # play: some wait inside walls) is ignored for a while.
         if self.chase is None or self.chase[0] != target[0]:
@@ -1616,6 +1935,20 @@ class Bot:
         # goblins stepping about kept Ashley swinging from 200-300 away).
         stalled = (frame - self.chase[1] > STALL_ATTACK and dist < NEVER_IGNORE
                    and (self.miss_run < 3 or dist <= self.reach))
+        # A target the blade barely hurts or cannot reach (50/10: a Goblin
+        # Leader on a 384 ledge, 5-14 a hit, healing and paralysing Ashley
+        # for 54000 frames): an attack spell, from where Ashley stands.
+        if (self.art_job is None and self.attack_step == 0 and frame >= self.next_attack
+                and dist <= SPELL_RANGE
+                and (weak(target) or (dist > self.reach and frame - self.chase[1] > CHASE_GIVE_UP))):
+            row = self.attack_spell(s)
+            if row is not None:
+                self.art_job = [frame, row, None, target[0], "circle"]
+                self.stats["spells"] = self.stats.get("spells", 0) + 1
+                self.log(frame, "casting an attack spell on slot %d (distance %d, MP %s)"
+                         % (target[0], dist, s.get("mp")))
+        if self.art_job is not None and self.art_job[4] == "circle":
+            return self.art_attack(s, frame, target)
         if dist <= self.reach or stalled:
             # Attack: circle opens the targeting sphere (the weapon's range),
             # circle confirms. An attack that hurts nobody means the target
@@ -1638,6 +1971,7 @@ class Bot:
                 if self.attack_step == 1:
                     self.stats["attacks"] += 1
                     self.attack_hp = enemy_hp
+                    self.attack_from = (frame, dist)
                     self.attack_aimed = False
                     self.aim_down = 0
                     return buttons("circle")
@@ -1757,6 +2091,21 @@ class Bot:
         known = [a for a in ART_IDS[arts[0] % 10] if a in learned]
         ok = [k for k in range(len(known)) if hp[0] - ART_COST[k] > hp[1] * ART_HP_KEEP]
         return ok[-1] if ok else None
+
+    def attack_spell(self, s):
+        """Row in the Warlock list (learned ones in WARLOCK_SPELLS order) of
+        the costliest ATTACK_SPELLS spell Ashley can cast keeping MP for
+        HEAL_RESERVE Heals, or None."""
+        learned = set(s.get("learned") or [])
+        mp = (s.get("mp") or [0])[0]
+        if s.get("ui") != UI_FREE or s.get("delay", 1) != 0 or s.get("status", 0) & SILENT:
+            return None
+        can = [x for x, cost in ATTACK_SPELLS.items()
+               if x in learned and mp >= cost + HEAL_SPELL_MP * HEAL_RESERVE]
+        if not can:
+            return None
+        best = max(can, key=lambda x: ATTACK_SPELLS[x])
+        return sum(1 for x in WARLOCK_SPELLS[:WARLOCK_SPELLS.index(best)] if x in learned)
 
     def spell_wanted(self, s, target):
         """Degenerate (StrDown) on a caster or a strong enemy (STR >=
@@ -1882,8 +2231,8 @@ class Bot:
             self.misses += 1
             self.miss_run += 1
             self.stats["missed_attacks"] += 1
-            if self.misses >= MISSES_TO_SHRINK and self.reach > MIN_REACH:
-                self.reach = max(MIN_REACH, int(self.reach * 0.75))
+            if self.misses >= MISSES_TO_SHRINK and self.reach > self.reach_floor:
+                self.reach = max(self.reach_floor, int(self.reach * 0.75))
                 self.misses = 0
                 self.log(frame, "attacks miss: closing in to %d units" % self.reach)
         self.attack_hp = None
@@ -2077,6 +2426,8 @@ def main():
     p.add_argument("--keep-min-hp", type=int, default=0, metavar="HP",
                    help="--keep-distance only from enemies with at least this max HP (a "
                         "boss: zone 17's first room has 100 HP enemies, its dragon 477)")
+    p.add_argument("--chain-risk-max", type=int, metavar="N",
+                   help="chain attacks only below this RISK (default %d)" % CHAIN_RISK_MAX)
     p.add_argument("--rest-risk", type=int, metavar="N",
                    help="out of fights, stand still until RISK is at most N (damage "
                         "taken grows with RISK: the Wyvern's breath)")
@@ -2168,6 +2519,8 @@ def main():
     bot.keep_zone = args.keep_zone
     bot.keep_min_hp = args.keep_min_hp
     bot.rest_risk = args.rest_risk
+    if args.chain_risk_max is not None:
+        globals()["CHAIN_RISK_MAX"] = args.chain_risk_max
     bot.keep_frames = args.keep_frames
     bot.save_card = args.save
     if args.save:
