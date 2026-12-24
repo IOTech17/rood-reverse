@@ -439,6 +439,10 @@ class Navigator:
                 continue  # with a crate in his arms Ashley neither climbs nor jumps
             if up > self.max_up or (up > CLIMB and (dx and dz)):
                 continue  # jumps only straight
+            if self.max_up <= CLIMB and up == CLIMB and nxt in room.objects:
+                # A full 256 onto crates also needs the jump (see walk_step):
+                # not in a no-jump path (15/4: a chase into two crates).
+                continue
             yield nxt
         if not carrying and self.max_up > CLIMB:
             for g in self.gaps(room, cur):

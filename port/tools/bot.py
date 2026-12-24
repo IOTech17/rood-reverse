@@ -202,6 +202,8 @@ class Bot:
         self.backing_out = 0       # frames of menu back-out left
         self.reach = REACH         # adapts: shrinks while attacks hurt nobody
         self.misses = 0
+        self.miss_run = 0          # attacks in a row that hurt nobody
+        self.confirm_frame = 0     # frame of the last attack's confirming Circle
         self.attack_hp = None      # enemy HP total when an attack started
         self.visited = set()       # (room, tile x, tile z) seen while exploring
         self.rooms = set()
@@ -808,6 +810,15 @@ class Bot:
             self.equip_wanted = True
             self.log(frame, "chest closed; items now %s" % s.get("items"))
         breaking = self.nav.wants_weapon() and ui in UI_BATTLE  # striking a crate
+        if (ui == UI_BATTLE[0] and not attacking and enemies and not breaking
+                and self.attack_hp is not None and frame - self.confirm_frame > 20):
+            # The target sphere is still open after the confirm: the target
+            # was outside it and no attack started (15/1: the sphere stayed
+            # open, Circle every 90 frames "advanced" it, the miss was never
+            # counted and Ashley stood 150 away for 12000 frames). Count the
+            # miss (the reach shrinks: close in) and close the sphere.
+            self.judge_attack(sum(e[1] for e in enemies), frame)
+            return buttons("cross")
         if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking
                                                       and not breaking):
             # Cutscene, dialogue or a menu: advance it.
@@ -865,6 +876,10 @@ class Bot:
         # Can get no closer (a big enemy: the Minotaur's centre stays ~200
         # away) but it is near: attack from here anyway.
         stalled = frame - self.chase[1] > STALL_ATTACK and dist < NEVER_IGNORE
+        if stalled and dist > self.reach and self.miss_run >= 3:
+            # Those attacks from here keep missing (15/1: 12000 frames
+            # struck at air 150 away while a Skeleton hit back): chase again.
+            self.chase[1], self.miss_run, stalled = frame, 0, False
         if dist <= self.reach or stalled:
             # Attack: circle opens the targeting sphere (the weapon's range),
             # circle confirms. An attack that hurts nobody means the target
@@ -878,6 +893,7 @@ class Bot:
                 if self.attack_step < 12:
                     return 0
                 if self.attack_step == 12:
+                    self.confirm_frame = frame
                     return buttons("circle")
                 self.attack_step = 0
                 self.next_attack = frame + ATTACK_PERIOD
@@ -967,9 +983,10 @@ class Bot:
     def judge_attack(self, enemy_hp, frame):
         """After an attack: if no enemy lost HP, it missed (out of range)."""
         if enemy_hp < self.attack_hp:
-            self.misses = 0
+            self.misses = self.miss_run = 0
         else:
             self.misses += 1
+            self.miss_run += 1
             self.stats["missed_attacks"] += 1
             if self.misses >= MISSES_TO_SHRINK and self.reach > MIN_REACH:
                 self.reach = max(MIN_REACH, int(self.reach * 0.75))
