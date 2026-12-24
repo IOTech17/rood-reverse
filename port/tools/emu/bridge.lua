@@ -198,7 +198,7 @@ local function state(frame)
     if in_ram(ashley, L["actor.size"]) then
         local stats = field(ashley, "actor.stats")
         if B.qa_hp and in_ram(stats, L["stats.size"]) and (field(stats, "stats.maxHP") ~= B.qa_hp
-                or field(stats, "stats.currentHP") < B.qa_hp // 4) then
+                or field(stats, "stats.currentHP") < math.floor(B.qa_hp / 4)) then
             -- As bot_state.c (--qa-hp N): max and current HP become N.
             for _, f in ipairs({"stats.maxHP", "stats.currentHP"}) do
                 local o = stats + L[f][1] - 0x80000000
