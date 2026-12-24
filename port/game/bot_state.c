@@ -299,8 +299,13 @@ static void qa_arts_ready(int cat)
  * whole), so the
  * whole damage of an attack that would kill him can be measured (the 17/0
  * dragon's breath took all of 258 HP at once). The bridge does the same.
- * PC_HOST: from a state saved without it, --qa-hp was lost on load. */
+ * PC_HOST: from a state saved without it, --qa-hp was lost on load.
+ * Body parts are refilled too (below a quarter of their max).
+ * --qa-hp-room Z/R: only in that room; on leaving it his real max HP comes
+ * back (current HP capped to it), so the rest of the run is fair. */
 PC_HOST int pc_qa_hp;
+PC_HOST int pc_qa_hp_zone = -1, pc_qa_hp_room = -1;
+static int qa_hp_real; /* max HP before --qa-hp-room changed it, 0 = untouched */
 int pc_loot_list(int* out, int max, int* cursor); /* src/MENU/MENUB.PRG/260.c */
 
 int pc_bot_state(char* buf, int cap, long frame)
@@ -328,9 +333,42 @@ int pc_bot_state(char* buf, int cap, long frame)
     if (pc_qa_arts_ready && in_ram(ashley, sizeof *ashley)) {
         qa_arts_ready(ashley->equippedWeaponCategory % 10);
     }
-    if (pc_qa_hp > 0 && in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)
-        && (ashley->stats->maxHP != pc_qa_hp || ashley->stats->currentHP < pc_qa_hp / 4)) {
-        ashley->stats->maxHP = ashley->stats->currentHP = pc_qa_hp;
+    if (pc_qa_hp > 0 && in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)) {
+        int here = pc_qa_hp_zone < 0 || (vs_battle_spawnPoint.zndId == pc_qa_hp_zone
+                                            && vs_battle_spawnPoint.mpdId == pc_qa_hp_room);
+        if (here && (ashley->stats->maxHP != pc_qa_hp || ashley->stats->currentHP < pc_qa_hp / 4)) {
+            if (pc_qa_hp_zone >= 0 && qa_hp_real == 0) {
+                qa_hp_real = ashley->stats->maxHP;
+            } else if (qa_hp_real != 0 && ashley->stats->maxHP > pc_qa_hp) {
+                /* The game raised max HP (a boss's reward): keep the gain. */
+                qa_hp_real += ashley->stats->maxHP - pc_qa_hp;
+            }
+            ashley->stats->maxHP = ashley->stats->currentHP = pc_qa_hp;
+        }
+        if (here) {
+            /* Body parts too: with only the total refilled, 50/19 left
+             * Ashley with head, arms and legs down (statuses 0x17) for the
+             * rest of the fight. Refill them and clear those bits
+             * (actor.h vsBattleStatusHeadDown .. LegsDown). */
+            int k, low = 0;
+            for (k = 0; k < 6; ++k) {
+                vs_UiEquipment_limb* l = &ashley->stats->limbs[k];
+                low |= l->maxHp > 0 && l->hp < l->maxHp / 4;
+            }
+            if (low) {
+                for (k = 0; k < 6; ++k) {
+                    ashley->stats->limbs[k].hp = ashley->stats->limbs[k].maxHp;
+                }
+                ashley->stats->statuses &= ~0x1F;
+            }
+        }
+        if (!here && qa_hp_real != 0) {
+            ashley->stats->maxHP = qa_hp_real;
+            if (ashley->stats->currentHP > qa_hp_real) {
+                ashley->stats->currentHP = qa_hp_real;
+            }
+            qa_hp_real = 0;
+        }
     }
     if (D_800F196C == 1 && in_ram(ashley, sizeof *ashley)) {
         snprintf(item, sizeof item, ",\"save_point\":%d", save_point_id());

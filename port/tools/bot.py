@@ -155,6 +155,7 @@ GRIMOIRES = tuple(range(386, 396)) + tuple(range(399, 423, 4)) + tuple(range(423
 HEAL_GRIMOIRE = 425     # Grimoire Guerir: reading it teaches Heal
 HEAL_SPELL = 96         # Heal (Shaman list, first spell)
 HEAL_SPELL_MP = 6       # its MP cost (exp/spells.py)
+HEAL_RESERVE = 3        # Heals' worth of MP that Degenerate leaves
 HEAL_SPELL_WAIT = 450   # frames for a cast to show on HP
 HEAL_SPELL_OFF = 6000   # after a failed cast, use items for this long
 STUCK_FRAMES = 2400     # watch_stuck: a fight with no free control and no HP change
@@ -213,6 +214,7 @@ WORN_CHECK = 600         # frames between durability checks
 # Mid-fight weapon choice (target_weapon_swap): the blade whose damage
 # type the target's limbs resist least (50/19: Goblin Leader limbs Blunt
 # -7, Edged +35, Piercing +20; the great axe (Edged) did 1-5 a hit).
+FINISH_HP, FINISH_SHARE = 40, 0.2  # an enemy this low is finished before the casters
 TARGET_SWAP_GAIN = 8     # estimated damage a hit to gain before swapping
 TARGET_SWAP_GAP = 900    # frames between mid-fight swaps
 TARGET_SWAP_SKIP = (9,)  # crossbow: its reach is not the bot's
@@ -243,7 +245,7 @@ EQUIP_TRIES = 2
 # (50/11 The Passion of Lovers: 15 s to The Dark Tunnel through The Hall
 # of Hope; late, the Hall of Hope's door says "The door is locked!").
 # Only when coming in from the start side (from 50/12 it is the way back).
-TIME_CHALLENGES = {(50, 11): ((50, 9), (50, 13))}
+TIME_CHALLENGES = {(50, 11): ((50, 9), (50, 13))}  # room: (entered from, None = any; target)
 RUSH_FRAMES = 1500      # give a rush up after this long
 ROOM_FREE_SLOTS = 2     # keep this many weapon slots free (Tircolas Flow drops 2 new kinds in a row)
 ROOM_STEP = 60          # frames between presses while disassembling
@@ -992,7 +994,7 @@ class Bot:
         entered = room != came_from and came_from is not None
         self.rush_room = room
         if (self.rush is None and entered and room in TIME_CHALLENGES
-                and came_from == TIME_CHALLENGES[room][0]):
+                and TIME_CHALLENGES[room][0] in (None, came_from)):
             target = TIME_CHALLENGES[room][1]
             self.rush = (target, frame, self.nav.goal_room)
             self.nav.goal_room = target
@@ -1539,8 +1541,17 @@ class Bot:
             return math.sqrt((e[3] - ax) ** 2 + dy ** 2 + (e[5] - az) ** 2)
         # Casters first (the guide for 50/19: the Goblin Leader's Stun Cloud
         # and heals keep the fight going while his goblins are hit).
+        # Finish an enemy close to death first, then the caster with the
+        # least HP (50/19: the bot left a Goblin at 6 HP for the nearest
+        # Leader, and the Leaders healed it and each other back up).
+        low = [e for e in enemies if e[1] <= max(FINISH_HP, e[2] * FINISH_SHARE)]
         casters = [e for e in enemies if e[0] in self.casters]
-        target = min(casters or enemies, key=dist3)
+        if low:
+            target = min(low, key=dist3)
+        elif casters:
+            target = min(casters, key=lambda e: (e[1] * 100 // max(1, e[2]), dist3(e)))
+        else:
+            target = min(enemies, key=dist3)
         self.fight_target = target[0]
         dist = dist3(target)
         # An enemy the bot cannot get closer to (out of reach, not yet in
@@ -1732,7 +1743,10 @@ class Bot:
         mp = s.get("mp") or [0, 0]
         ev = {e[0]: e for e in s.get("evasion") or []}
         e = ev.get(target[0])
-        if (target[0] not in self.casters or DEGENERATE not in learned or mp[0] < DEGENERATE_MP
+        # MP for HEAL_RESERVE Heals stays: in 50/19 five recasts (StrDown
+        # wears off) took 35 MP and Ashley died with no HP item and no MP.
+        if (target[0] not in self.casters or DEGENERATE not in learned
+                or mp[0] < DEGENERATE_MP + HEAL_SPELL_MP * HEAL_RESERVE
                 or s.get("ui") != UI_FREE or s.get("delay", 1) != 0 or e is None or len(e) < 5
                 or e[4] & STR_DOWN or s.get("status", 0) & SILENT):
             return None
@@ -1772,6 +1786,10 @@ class Bot:
             return pad
         if frame - picked < ART_WAIT:
             return 0  # the art plays out
+        if s.get("ui") == UI_MENU and frame - picked < ART_WAIT + 120:
+            # Still in the list: the pick did not take (50/19: Degenerate
+            # with Ashley's head down; the menu stayed open until watch_stuck).
+            return buttons("cross") if (frame - picked) % 20 < 3 else 0
         self.art_job = None
         self.attack_step = 0
         self.next_attack = frame + ATTACK_PERIOD
@@ -2016,6 +2034,12 @@ def main():
     p.add_argument("--qa-hp", type=int, metavar="N",
                    help="QA only: Ashley's max and current HP set to N (to measure the "
                         "whole damage of attacks that would kill him; port and emulator)")
+    p.add_argument("--qa-hp-room", metavar="ZONE/ROOM",
+                   help="QA only: --qa-hp only in this room (port only); Ashley's real "
+                        "max HP comes back when he leaves it")
+    p.add_argument("--run-past", metavar="ZONE/ROOM:ZONE/ROOM", action="append", default=[],
+                   help="QA: on entering the first room, walk straight to the second one "
+                        "(no fights or menus, like a time challenge)")
     p.add_argument("--keep-distance", type=int, metavar="UNITS",
                    help="in fights, keep about this distance from the nearest enemy and "
                         "never attack (to see attacks enemies use only at range)")
@@ -2082,6 +2106,10 @@ def main():
         cmd.append("--qa-arts-ready")
     if args.qa_hp:
         cmd += ["--qa-hp", str(args.qa_hp)]
+    if args.qa_hp_room:
+        if args.emu:
+            sys.exit("--qa-hp-room is port only")
+        cmd += ["--qa-hp-room", args.qa_hp_room]
     if args.save and args.load:
         if os.path.abspath(args.save) == os.path.abspath(args.load):
             sys.exit("--save and --load: give two different card files")
@@ -2119,6 +2147,9 @@ def main():
     if args.goal_room:
         goals = [tuple(int(v) for v in g.split("/")) for g in args.goal_room.split(",")]
         bot.nav.goal_room, bot.nav.goal_rooms = goals[0], goals[1:]
+    for spec in args.run_past:
+        a, b = (tuple(int(v) for v in x.split("/")) for x in spec.split(":"))
+        TIME_CHALLENGES[a] = (None, b)
     if args.save_room:
         bot.save_room = tuple(int(v) for v in args.save_room.split("/"))
     bot.save_after = args.save_after
