@@ -511,6 +511,10 @@ class Bot:
         ids = sorted(r[0] for r in rows)
         cursor = [ids.index(r[0]) for r in rows if r[2]]
         if not cursor:
+            if any(r[2] and r[0] < 2 for r in s.get("rows") or []):
+                # On item 1, above the rows counted here (just after loading
+                # a card): move down into them.
+                return buttons("down") if frame % MENU_TAP < 3 else 0
             return 0  # still sliding in
         want = 0 if row == "abilities" else len(rows) - 7
         if cursor[0] == want:
