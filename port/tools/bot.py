@@ -174,9 +174,11 @@ CHAIN_IDS = (0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0
 CHAIN_BUTTONS = ("circle", "triangle", "square")
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
-# Each chain link raises RISK and high RISK makes attacks miss (50/19: chains
-# took it to 100, then 2400 frames of misses against the Goblin Leader).
-CHAIN_RISK_MAX = 50     # no attack chains from this RISK (defenses still)
+# Each chain link raises RISK, and RISK scales Ashley's agility in the hit
+# roll (146C.c: agility * (100 - risk) / 100 against the target's): at RISK
+# 60+ agile enemies dodge every strike (50/19 goblins, and the same in
+# PCSX-Redux in 50/17: a goblin left at 1 HP for 3000 frames).
+CHAIN_RISK_MAX = 20     # no attack chains from this RISK (defenses still)
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
 DEFENSE_IDS = tuple(range(0x28, 0x36))
 DEFENSE_PREFER = (46, 43, 40)  # Impact Guard, Reflect Damage, Ward: first mapped one is used
@@ -1288,24 +1290,33 @@ class Bot:
 
         # Can get no closer (a big enemy: the Minotaur's centre stays ~200
         # away) but it is near: attack from here anyway.
-        stalled = frame - self.chase[1] > STALL_ATTACK and dist < NEVER_IGNORE
-        if stalled and dist > self.reach and self.miss_run >= 3:
-            # Those attacks from here keep missing (15/1: 12000 frames
-            # struck at air 150 away while a Skeleton hit back): chase again.
-            self.chase[1], self.miss_run, stalled = frame, 0, False
+        # Not once 3 attacks in a row missed, until one hits (15/1: 12000
+        # frames struck at air 150 away while a Skeleton hit back; 50/19:
+        # goblins stepping about kept Ashley swinging from 200-300 away).
+        stalled = (frame - self.chase[1] > STALL_ATTACK and dist < NEVER_IGNORE
+                   and (self.miss_run < 3 or dist <= self.reach))
         if dist <= self.reach or stalled:
             # Attack: circle opens the targeting sphere (the weapon's range),
             # circle confirms. An attack that hurts nobody means the target
             # was outside that sphere: close in further next time.
             if frame >= self.next_attack:
                 self.attack_step += 1
+                # After 3 misses in a row, another body part (Down in the
+                # target sphere's part list; the cursor remembers the last
+                # part): a limb's chain evasion (146C.c
+                # getChainEvasionModifier) can make every strike at it miss
+                # (50/19: a Goblin's R.ARM, dozens of MISS in a row).
+                shift = (self.miss_run // 3) % 5
+                confirm = 12 + 4 * shift
                 if self.attack_step == 1:
                     self.stats["attacks"] += 1
                     self.attack_hp = enemy_hp
                     return buttons("circle")
-                if self.attack_step < 12:
+                if any(self.attack_step == 10 + 4 * k for k in range(shift)):
+                    return buttons("down")
+                if self.attack_step < confirm:
                     return 0
-                if self.attack_step == 12:
+                if self.attack_step == confirm:
                     self.confirm_frame = frame
                     return buttons("circle")
                 self.attack_step = 0
