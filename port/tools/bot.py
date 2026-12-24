@@ -100,6 +100,8 @@ HEAL_MENU_SETTLE = 20   # frames after the item list opens before the first tap
 # HP items (Cure Root, Bulb, Tonic, Potion). 327-330 are the Mana items,
 # 331-334 Vera (Root: "Lowers RISK by 25 points"), seen in the item menu.
 CURE_ITEMS = (323, 324, 325, 326)
+CURE_ITEMS_BEST = (326, 325, 324, 323)  # Cure Potion, Tonic, Bulb, Root
+HEAL_HIT_MARGIN = 10    # heal below the biggest hit seen in the room + this
 # High RISK raises the damage Ashley takes (a fire breath at RISK 98 took
 # 214 HP in one go): out of fights, lower it with a Vera item.
 RISK_ITEMS = (331, 332, 333, 334)
@@ -112,6 +114,11 @@ HEAL_CALM_CURES = 4     # ...while carrying at least this many cure items
 # Faerie Chortle.
 POISON = 1 << 14
 POISON_ITEMS = (340,)
+HEAL_GRIMOIRE = 425     # Grimoire Guerir: reading it teaches Heal
+HEAL_SPELL = 96         # Heal (Shaman list, first spell)
+HEAL_SPELL_MP = 6       # its MP cost (exp/spells.py)
+HEAL_SPELL_WAIT = 450   # frames for a cast to show on HP
+HEAL_SPELL_OFF = 6000   # after a failed cast, use items for this long
 STUCK_FRAMES = 2400     # watch_stuck: a fight with no free control and no HP change
 HEAL_BACK_OUT = 12      # cross presses (every 10 frames) at most to leave menus
 
@@ -140,6 +147,11 @@ EQUIP_SLOTS = (
     ("right arm", 2, lambda e: e[2][0] == 191 and e[2][1] == 191,  # starting Bandages
      lambda e: e[2][1] not in (0, 191)),
 )
+DEFAULT_EQUIP_SLOTS = EQUIP_SLOTS  # experiments replace EQUIP_SLOTS (a weapon row)
+# Armour rows of Items > EQUIP: (row, body part = armor.limb when worn,
+# armor.category, name); MENU3 16C.c equipArmorMenu bodyPartCategories.
+GEAR_ROWS = ((2, 1, 5, "right arm"), (3, 2, 5, "left arm"), (4, 3, 2, "head"),
+             (5, 4, 3, "body"), (6, 5, 4, "legs"))
 # Chain abilities (vs_battle_chainAbilityOffsets) and their buttons.
 CHAIN_IDS = (0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x22, 0x23, 0x25)
 CHAIN_BUTTONS = ("circle", "triangle", "square")
@@ -152,7 +164,7 @@ MAP_TRIES = 2
 MAP_STEP_TIMEOUT = 300  # frames for one mapping step before backing out
 MENU_SETTLE = 25        # frames between a menu move and the next press
 MENU_TAP = 20           # frames between taps while moving a menu cursor
-EQUIP_STEP = 40         # frames between presses in the equip menus
+EQUIP_STEP = 60         # frames between presses in the equip menus (lists slide in ~60)
 EQUIP_TRIES = 2
 ROOM_FREE_SLOTS = 2     # keep this many weapon slots free (Tircolas Flow drops 2 new kinds in a row)
 ROOM_STEP = 60          # frames between presses while disassembling
@@ -232,7 +244,7 @@ class Bot:
         self.save_tiles = {}       # (zone, room) -> tile of its save point, once stood on
         self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
         self.map_tries = [0, 0]    # chain, defense
-        self.equip_wanted = False  # a chest was looted: try the equipment
+        self.equip_wanted = True   # a chest was looted (or start): try the equipment
         self.equip_job = None      # [slot index, try, start frame, sequence]
         self.room_job = None       # make_room: disassembling a weapon
         self.room_done = False     # nothing (more) to disassemble
@@ -270,6 +282,9 @@ class Bot:
         self.chest_wait = None     # frame a chest showed no list yet (ui 9, menu 63)
         self.loot_items = None     # the items when it appeared
         self.heal_downs = 0        # Down taps to the Cure item in the item menu
+        self.heal_spell = False    # this heal casts Heal
+        self.big_hit, self.big_hit_hp, self.big_hit_room = 0, None, None  # biggest HP drop in the room
+        self.heal_spell_off = 0    # no Heal casts before this frame (one failed)
         self.out_of_cures = False
         self.ignored = {}          # enemy slot -> frame until which it is ignored
         self.last_hurt = -10 ** 9  # frame Ashley last lost HP
@@ -355,6 +370,12 @@ class Bot:
                 self.backing_out = 0
                 return 0
             return buttons("cross") if self.backing_out % 10 < 3 else 0
+        room = tuple(s.get("room") or ())
+        if room != self.big_hit_room:
+            self.big_hit_room, self.big_hit = room, 0
+        if hp and self.big_hit_hp is not None and hp[0] < self.big_hit_hp:
+            self.big_hit = max(self.big_hit, self.big_hit_hp - hp[0])
+        self.big_hit_hp = hp[0] if hp else None
         if self.heal_start is None:
             if self.room_job is not None or self.equip_job is not None:
                 return None  # another menu job is under way (its menu may still be opening)
@@ -364,23 +385,54 @@ class Bot:
                 return None
             ids = [it[0] for it in s["items"]]
             risk = s.get("risk", 0)
-            self.heal_poison = False
+            self.heal_poison = self.heal_spell = False
             cures_held = sum(it[1] for it in s["items"] if it[0] in CURE_ITEMS)
-            if hp[0] < hp[1] * HEAL_BELOW or (
-                    # Out of fights with cures to spare, top up: a boss
-                    # special can take more than half (the 17/0 dragon's
-                    # breath took 148 of 254, Ashley entered at 147).
-                    hp[0] < hp[1] * HEAL_CALM_BELOW and cures_held >= HEAL_CALM_CURES
-                    and not self.hostile(s, frame)):
-                self.heal_items, self.heal_risk = CURE_ITEMS, None
-            elif s.get("status", 0) & POISON and any(i in POISON_ITEMS for i in ids):
+            learned = s.get("learned") or []
+            spell = (HEAL_SPELL in learned and (s.get("mp") or [0])[0] >= HEAL_SPELL_MP
+                     and frame >= self.heal_spell_off)
+            calm = not self.hostile(s, frame)
+            poisoned = s.get("status", 0) & POISON
+            # Danger: below half, or below the biggest hit seen in this room
+            # (the Wyvern's breath took 222-239 of 260 at RISK 0: at 199 HP
+            # after a bite, the next breath killed Ashley).
+            danger = max(hp[1] * HEAL_BELOW, min(self.big_hit + HEAL_HIT_MARGIN, hp[1] * 0.95))
+            if hp[0] < danger:
+                # Items first, strongest first; Heal (+12-28) only without.
+                have = any(i in CURE_ITEMS for i in ids)
+                self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS_BEST, None, spell and not have
+            elif poisoned and any(i in POISON_ITEMS for i in ids):
+                # Before the top-up: poisoned, a top-up drains again (50/7:
+                # 12 HP per 60 frames, healed to full 30 times in a row).
+                # Poison never wears off (146C.c func_80087EF4 re-arms its
+                # timer every tick): only Faerie Chortle cures it.
                 self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, True
+            elif calm and hp[0] < hp[1] and HEAL_SPELL not in learned and HEAL_GRIMOIRE in ids:
+                # Grimoire Guerir: reading it heals and teaches Heal (MP,
+                # which comes back by itself, instead of cure items).
+                self.heal_items, self.heal_risk = (HEAL_GRIMOIRE,), None
+                self.log(frame, "reading Grimoire Guerir (Heal)")
+            elif calm and hp[0] < hp[1] * HEAL_CALM_BELOW and spell:
+                self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS, None, True
+            elif (hp[0] < hp[1] * HEAL_CALM_BELOW and cures_held >= HEAL_CALM_CURES
+                    and calm and not poisoned):
+                # (Poisoned with no cure left: no top-up, the poison drains
+                # it again; 50/7 used up every cure item that way.)
+                # Out of fights with cures to spare, top up: a boss special
+                # can take more than half (the 17/0 dragon's breath took
+                # 148 of 254, Ashley entered at 147).
+                self.heal_items, self.heal_risk = CURE_ITEMS, None
             elif (risk > RISK_ABOVE and not self.hostile(s, frame)
                     and any(i in RISK_ITEMS for i in ids)):
                 self.heal_items, self.heal_risk = RISK_ITEMS, risk
             else:
                 return None
             cures = [i for i, item in enumerate(ids) if item in self.heal_items]
+            if self.heal_items is CURE_ITEMS_BEST:
+                best = next((c for c in CURE_ITEMS_BEST if c in ids), None)
+                self.heal_items = (best,) if best is not None else CURE_ITEMS
+                cures = [i for i, item in enumerate(ids) if item in self.heal_items]
+            if self.heal_spell:
+                cures = [0]  # cast, no item needed
             if not cures:
                 if not self.out_of_cures:
                     self.out_of_cures = True
@@ -391,7 +443,9 @@ class Bot:
             self.heal_downs = cures[0]
             self.heal_start, self.heal_hp = frame, hp[0]
             self.heal_presses, self.heal_menu_frame, self.heal_on_cure = 0, None, False
-            if self.heal_poison:
+            if self.heal_spell:
+                self.log(frame, "casting Heal at %d/%d HP, MP %d" % (hp[0], hp[1], s["mp"][0]))
+            elif self.heal_poison:
                 self.log(frame, "curing poison")
             elif self.heal_risk is None:
                 self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
@@ -419,6 +473,17 @@ class Bot:
             self.heal_start = None
             self.backing_out = HEAL_BACK_OUT * 10
             return 0
+        if self.heal_spell:
+            # Shaman list (L2+Triangle), Circle on its first spell (Heal),
+            # Circle on the target (Ashley), as exp/spells.py.
+            if t < 12:
+                return buttons("l2", "triangle") if 4 <= t < 8 else buttons("l2")
+            if any(k <= t < k + 3 for k in (60, 100, 140)):
+                return buttons("circle")
+            if t < HEAL_SPELL_WAIT:
+                return 0
+            self.heal_spell_off = frame + HEAL_SPELL_OFF  # items for a while
+            return self.heal_failed(frame, "Heal spell: HP did not rise")
         if self.heal_menu_frame is None:
             if ui == UI_MENU:
                 self.heal_menu_frame = frame
@@ -465,8 +530,10 @@ class Bot:
 
     def equip(self, s, frame):
         """After a chest: put new gear on the slots of EQUIP_SLOTS that
-        still want it. Returns the buttons to hold, or None when idle."""
+        still want it (gear_slots when the state lists armour and shields).
+        Returns the buttons to hold, or None when idle."""
         e = s.get("equip")
+        self.cur = s
         if self.equip_job is None:
             if not self.equip_wanted or e is None or s.get("ui") != UI_FREE or "pos" not in s:
                 return None
@@ -474,54 +541,104 @@ class Bot:
                 return None
             if s.get("carrying") or self.nav.wants_weapon():
                 return None
-            todo = [i for i, (_, _, want, *_) in enumerate(EQUIP_SLOTS)
-                    if want(e) and i not in self.equip_given_up]
+            slots = self.gear_slots(s) if EQUIP_SLOTS is DEFAULT_EQUIP_SLOTS else None
+            if slots is None:
+                slots = EQUIP_SLOTS
+            todo = [slot for slot in slots if slot[2](e) and slot[0] not in self.equip_given_up]
             if not todo:
                 self.equip_wanted = False
                 return None
-            i = todo[0]
+            slot = todo[0]
             # From Items in the COMMAND menu (command_row): Equip, the slot.
-            # In the item list, Down EQUIP_SLOTS[i][4] times (default 1: the
-            # entry after the one worn).
-            pick = EQUIP_SLOTS[i][4] if len(EQUIP_SLOTS[i]) > 4 else 1
-            # (Items > EQUIP is chosen by its highlight first: the Items menu
-            # remembers its cursor, and after make_room it sat on SETUP.)
-            seq = ["circle"] + ["down"] * EQUIP_SLOTS[i][1] + ["circle"] + ["down"] * pick + ["circle"]
-            self.equip_job = [i, 1, None, seq, e, None]
-            self.log(frame, "equipping the %s (equip %s)" % (EQUIP_SLOTS[i][0], e))
-        i, tries, start, seq, before, opened = self.equip_job
-        name, _, want, done = EQUIP_SLOTS[i][:4]
-        if start is None:
-            if opened is None:
-                there = self.command_row(s, frame, "items")
-                if there is not True:
-                    return there
-                self.equip_job[5] = frame
-                return buttons("circle")  # into Items
-            if frame - opened < EQUIP_STEP:
+            # In the item list, Down slot[4] times (default 1: the entry
+            # after the one worn).
+            pick = slot[4] if len(slot) > 4 else 1
+            # Every row is chosen by its highlight (bot_state.c rows): the
+            # Items submenu (EQUIP = item 20, SETUP 21), the slot list
+            # (items 10-17: Weapon, Shield, R.Arm ... Accessory) and the
+            # item list (items 20+, 20 = the one worn) all remember their
+            # cursor (after make_room Items sat on SETUP; a second equip
+            # started on the Shield row and changed the wrong slot).
+            plan = [("items", 20), ("slot", 10 + slot[1]), ("item", 20 + pick)]
+            self.equip_job = [slot, 1, plan, 0, e, None]
+            self.log(frame, "equipping the %s (equip %s)" % (slot[0], e))
+        slot, tries, plan, k, before, press = self.equip_job
+        name, _, want, done = slot[:4]
+        if press is None:
+            there = self.command_row(s, frame, "items")
+            if there is not True:
+                return there
+            self.equip_job[5] = frame
+            return buttons("circle")  # into Items
+        r = (frame - press) % EQUIP_STEP
+        if k < len(plan):
+            if frame - press < EQUIP_STEP:
                 return 0
-            rows = {r[0]: r[2] for r in s.get("rows") or []}
-            if 20 not in rows or 21 not in rows:
+            step, item = plan[k]
+            rows = {x[0]: (x[1], x[2]) for x in s.get("rows") or []}
+            # The item list's first row is item 20 too: wait for it at the
+            # top (y 18), not the Items submenu's EQUIP (y 50).
+            if item not in rows or (step == "item" and rows.get(20, (0,))[0] != 18):
+                if frame - press > EQUIP_STEP * 8:
+                    self.equip_job[3] = k = len(plan)  # lost: back out, try again
                 return 0  # sliding in
-            if not rows[20]:
-                self.equip_job[5] = frame
-                return buttons("up")  # onto EQUIP
-            self.equip_job[2] = start = frame
-        k, r = divmod(frame - start, EQUIP_STEP)
-        if k < len(seq):
-            return buttons(seq[k]) if r == 0 else 0
+            self.equip_job[5] = frame
+            if rows[item][1]:
+                self.equip_job[3] = k + 1
+                return buttons("circle")
+            lo, hi = (20, 39) if step != "slot" else (10, 17)
+            lit = [x for x in rows if rows[x][1] and lo <= x <= hi]
+            if step == "items":
+                lit = [x for x in rows if rows[x][1] and x in (20, 21)]
+            return buttons("down" if not lit or lit[0] < item else "up")
+        if frame - press < EQUIP_STEP:
+            return 0
         if s.get("ui") != UI_FREE:
             return buttons("cross") if r == 0 else 0  # back out to the field
         if e is not None and done(e):
             self.log(frame, "equipped the %s: equip %s -> %s" % (name, before, e))
             self.equip_job = None
         elif tries < EQUIP_TRIES:
-            self.equip_job = [i, tries + 1, None, seq, before, None]
+            self.equip_job = [slot, tries + 1, plan, 0, before, None]
         else:
             self.log(frame, "equip failed for the %s (equip %s)" % (name, e))
-            self.equip_given_up.add(i)
+            self.equip_given_up.add(name)
             self.equip_job = None
         return 0
+
+    def gear_slots(self, s):
+        """Equip jobs from the state's "armor" and "shields" (bag order):
+        per slot, the unworn item of the slot's category with the best
+        defense STR + INT, when it beats the one worn. MENU3 16C.c lists
+        row 0 = worn, then the unworn ones of that category in bag order,
+        so the pick is 1 + its place among them. None without the lists."""
+        armor, shields = s.get("armor"), s.get("shields")
+        if armor is None or shields is None:
+            return None
+        slots = []
+        worn = [x for x in shields if x[2]]
+        free = [x for x in shields if not x[2]]
+        if free:
+            best = max(free, key=lambda x: x[3] + x[4])
+            if not worn or best[3] + best[4] > worn[0][3] + worn[0][4]:
+                index = best[0]
+                slots.append(("shield %d" % best[1], 1, lambda e: True,
+                              lambda e, index=index: any(x[0] == index and x[2] for x in self.cur.get("shields") or []),
+                              1 + free.index(best)))
+        for row, part, cat, name in GEAR_ROWS:
+            worn = [x for x in armor if x[3] == part]
+            free = [x for x in armor if x[3] == 0 and x[2] == cat]
+            if not free:
+                continue
+            best = max(free, key=lambda x: x[4] + x[5])
+            if worn and best[4] + best[5] <= worn[0][4] + worn[0][5]:
+                continue
+            index = best[0]
+            slots.append(("%s %d" % (name, best[1]), row, lambda e: True,
+                          lambda e, index=index, part=part: any(x[0] == index and x[3] == part
+                                                                for x in self.cur.get("armor") or []),
+                          1 + free.index(best)))
+        return slots
 
     def rest(self, s, frame):
         """--rest-risk N: free, no enemy around, RISK above N: stand still
@@ -798,6 +915,13 @@ class Bot:
             return None
         if self.save_start is None:
             if frame < self.save_after:
+                return None
+            if self.stats["deaths"]:
+                # A death reloads the last save: saving now would write the
+                # old game (a "post-Wyvern" card held the pre-Wyvern game).
+                if not self.save_done:
+                    self.save_done = True
+                    self.log(frame, "not saving: Ashley died, the game went back to the last save")
                 return None
             if self.save_room is not None and tuple(s.get("room", ())) != self.save_room:
                 return None
