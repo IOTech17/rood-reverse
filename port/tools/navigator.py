@@ -220,6 +220,7 @@ class Navigator:
         self.no_plan = None       # situation in which plan_crate found nothing
         self.last_hp = None
         self.chests_done = set()  # (room, chest flag) given up on
+        self.save_tiles = {}      # room -> tile of its save point, once stood on
         self.path = []
         self.goal = None          # ("door", index) or ("tile", (x, z))
         self.step_start = None    # (tile, frame) the current step began
@@ -245,7 +246,8 @@ class Navigator:
                                          objects=[[t[0], t[1], h] for t, h in r.objects.items()])]
                           for k, r in self.rooms.items()],
                 "links": [[list(k[0]), k[1], list(v)] for k, v in self.links.items()],
-                "chests_done": [[list(k), f] for k, f in self.chests_done]}
+                "chests_done": [[list(k), f] for k, f in self.chests_done],
+                "save_tiles": [[list(k), list(v)] for k, v in self.save_tiles.items()]}
 
     def load(self, data):
         for k, fields in data.get("rooms", []):
@@ -260,6 +262,8 @@ class Navigator:
             self.links[(tuple(room_key), i)] = tuple(dest)
         for k, f in data.get("chests_done", []):
             self.chests_done.add((tuple(k), f))
+        for k, v in data.get("save_tiles", []):
+            self.save_tiles[tuple(k)] = tuple(v)
 
     # -- state -------------------------------------------------------------
     def update(self, s):

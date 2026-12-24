@@ -365,7 +365,6 @@ class Bot:
         self.save_room = None      # --save-room: (zone, room) to save in
         self.save_after = 0        # --save-after: no saving before this frame
         self.zero_hp_since = None  # frame Ashley's HP first read 0 (-1: death counted)
-        self.save_tiles = {}       # (zone, room) -> tile of its save point, once stood on
         self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
         self.map_tries = [0, 0]    # chain, defense
         self.equip_wanted = True   # a chest was looted (or start): try the equipment
@@ -415,6 +414,7 @@ class Bot:
         self.last_dist = None
         self.last_effect = None
         self.nav = navigator.Navigator(self.log)
+        self.save_tiles = self.nav.save_tiles  # (zone, room) -> tile of its save point (nav memory)
         self.held = 0              # buttons sent for the previous frame
         self.chase = None          # [enemy slot, frame, best distance] while approaching
         self.loot_start = None     # frame a chest's item list appeared
@@ -1581,9 +1581,11 @@ class Bot:
         if known is not None and known != here:
             # Seen on an earlier visit: go straight there.
             path = self.nav.find_path(room, here, [known])
-            if path and self.nav.camera() is not None:
-                return self.nav.move_toward(s, frame, path[0][0] * 128 + 64,
-                                            path[0][1] * 128 + 64)
+            if self.nav.camera() is not None:
+                # No path in the map: walk straight at it (43/0: the circle
+                # stands a step below the floor, which the map has wrong).
+                step = path[0] if path else known
+                return self.nav.move_toward(s, frame, step[0] * 128 + 64, step[1] * 128 + 64)
         self.save_seek.add(here)
         todo = [(x, z) for z in range(room.h) for x in range(room.w)
                 if room.walkable(x, z) and (x, z) not in self.save_seek
