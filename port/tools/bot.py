@@ -166,6 +166,11 @@ MENU_SETTLE = 25        # frames between a menu move and the next press
 MENU_TAP = 20           # frames between taps while moving a menu cursor
 EQUIP_STEP = 60         # frames between presses in the equip menus (lists slide in ~60)
 EQUIP_TRIES = 2
+# Time challenges: entering the first room starts a clock to the second
+# (50/11 The Passion of Lovers: 15 s to The Dark Tunnel through The Hall
+# of Hope; late, the Hall of Hope's door says "The door is locked!").
+TIME_CHALLENGES = {(50, 11): (50, 13)}
+RUSH_FRAMES = 1500      # give a rush up after this long
 ROOM_FREE_SLOTS = 2     # keep this many weapon slots free (Tircolas Flow drops 2 new kinds in a row)
 ROOM_STEP = 60          # frames between presses while disassembling
 ROOM_TIMEOUT = 2400     # give up disassembling after this many frames
@@ -265,6 +270,8 @@ class Bot:
         self.keep_zone = None      # --keep-zone: only in this zone (fight normally elsewhere)
         self.keep_min_hp = 0       # --keep-min-hp: only from enemies with this max HP
         self.rest_risk = None      # --rest-risk: wait for RISK to fall to this
+        self.rush = None           # (target room, start frame, goal_room before) in a time challenge
+        self.rush_room = None      # room of the last frame (to see a room entered)
         self.resting = None
         self.keep_frames = None    # --keep-frames: then fight normally
         self.keep_started = {}     # enemy slot -> frame keeping distance began
@@ -661,6 +668,30 @@ class Bot:
             self.log(frame, "resting: RISK %d > %d" % (s["risk"], self.rest_risk))
         return 0
 
+    def time_challenge(self, s, frame):
+        """Entering a TIME_CHALLENGES room from elsewhere: walk straight to
+        its target room (no fights, rests or menus) until there or
+        RUSH_FRAMES."""
+        room = tuple(s.get("room") or ())
+        entered = room != self.rush_room and self.rush_room is not None
+        self.rush_room = room
+        if self.rush is None and entered and room in TIME_CHALLENGES:
+            target = TIME_CHALLENGES[room]
+            self.rush = (target, frame, self.nav.goal_room)
+            self.nav.goal_room = target
+            self.nav.goal, self.nav.path = None, []
+            for r in self.nav.rooms.values():
+                r.failed_doors.clear()  # the late door "was locked"
+            self.log(frame, "time challenge: rushing to zone %d room %d" % target)
+        if self.rush is not None:
+            target, start, before = self.rush
+            if room == target or frame - start > RUSH_FRAMES:
+                self.log(frame, "time challenge: %s after %d frames" % (
+                    "made it" if room == target else "too late", frame - start))
+                self.nav.goal_room = before
+                self.nav.goal, self.nav.path = None, []
+                self.rush = None
+
     def make_room(self, s, frame):
         """With fewer than ROOM_FREE_SLOTS weapon slots free (8/8: Tircolas
         Flow's weapons were left behind), disassemble the last weapon whose category another one
@@ -1014,6 +1045,8 @@ class Bot:
             if "pos" in s:
                 self.nav.observe(s, self.held)  # learns the camera from movement
         if s.get("in_game"):
+            self.time_challenge(s, frame)
+        if s.get("in_game") and self.rush is None:
             self.watch_stuck(s, frame)
             chaining = self.chain(s, frame)
             if chaining is not None:
@@ -1053,7 +1086,7 @@ class Bot:
             # --realtime the timing differs from run to run).
             late = frame - NEW_GAME_FRAME
             return buttons("start") if late >= 0 and late % START_RETRY < 4 else 0
-        enemies = self.hostile(s, frame)
+        enemies = [] if self.rush is not None else self.hostile(s, frame)
         ui = s.get("ui")
         attacking = self.attack_step > 0  # the targeting sphere changes ui
         if s.get("menu") == MENU_LOOT:

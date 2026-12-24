@@ -813,7 +813,7 @@ class Navigator:
                 path = self.find_path(room, here, [(d[0], d[1])])
                 if path is not None:
                     return ("door", target), path
-            return None, None
+            # No known way there (rooms not visited yet): explore as usual.
         chest = self.chest_goal(key, room, here)
         if chest is not None:
             return chest
@@ -887,7 +887,10 @@ class Navigator:
                 return prev[cur][1]
             for i, d in self.open_doors(self.rooms[cur]):
                 dest = self.dest(cur, i, d)
-                if dest not in prev and self.known(dest):
+                if dest == goal and dest not in prev:
+                    prev[dest] = (cur, i)  # the goal itself need not be known yet
+                    queue.appendleft(dest)
+                elif dest not in prev and self.known(dest):
                     prev[dest] = (cur, i)
                     queue.append(dest)
         return None
