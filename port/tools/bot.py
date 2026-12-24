@@ -679,6 +679,16 @@ class Bot:
         if s.get("ui") == UI_FREE:
             self.save_step = 0
             return buttons("triangle")     # open the main menu
+        # Main menu open (menu 0, rows 1-9; row r opens submenu r + 1): the
+        # game keeps the cursor where it was last time, so move it to the
+        # Data row by the highlighted row, not by a count of presses.
+        lit = [r[0] for r in (s.get("rows") or []) if 1 <= r[0] <= 9 and r[2]]
+        if menu is not None and (menu & 0x3F) == 0 and lit:
+            if lit[0] != MENU_DATA - 1:
+                return buttons("down" if lit[0] < MENU_DATA - 1 else "up")
+            return buttons("circle")
+        if menu is not None and (menu & 0x3F) not in (0, MENU_DATA) and menu != MENU_NONE:
+            return buttons("cross")        # a wrong submenu: back to the main menu
         # Backing out after a wrong entry: Cross until free control (the
         # branch above then reopens the main menu).
         if self.save_step <= 0:

@@ -58,6 +58,16 @@ RECIPES = {
                ("carry", (5, 3), (6, 5), (4, 3), (5, 5)),
                ("carry", (6, 5), (7, 4), (6, 4), (6, 4)),
                ("carry", (7, 4), (13, 3), (8, 4), (12, 3))],
+    # 15/0 Prisoners' Niche: the barricade is 704 high, a jump-grab climbs
+    # 384 (a 448 try from two crates failed): three crates high by it.
+    # Walkthrough: break the end push crate, slide its neighbour to make a
+    # base of three push crates, put both carry crates on it, stand in the
+    # gap and stack one carry crate on the other. (Lifting the top of the
+    # two carry crates standing on a push crate did not work.)
+    (15, 0): [("break", (7, 5), (7, 6)), ("push", (7, 4), (7, 3), (7, 5)),
+              ("carry", (7, 0), (7, 1), (6, 0), (6, 1)),
+              ("carry", (7, 0), (7, 3), (6, 0), (6, 3)),
+              ("carry", (7, 1), (7, 3), (7, 2), (7, 2))],
 }
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
@@ -116,6 +126,8 @@ class Room:
         self.doors = []
         self.chests = []
         self.heights = []            # floor height per tile (negative is up)
+        self.reset_wanted = False    # leave and come back: the crates go back in place
+        self.reset_done = False
         self.objects = {}            # (x, z) -> extra height of a crate there
         self.cloudstones = []        # moving platforms, as in the state
         self.lockdoors = []          # door objects: [x, z, lock state, key item]
@@ -162,6 +174,7 @@ class Navigator:
         self.plan = None          # crate plan being carried out (see plan_crate)
         self.hidden = False       # the room has enemies not targetable yet
         self.route_want = None    # door of a known room on the route, out of reach
+        self.bounce = None        # room left only to reset its crates: go straight back
         self.items = set()        # ids of the misc items carried (keys, sigils)
         self.flags = b""          # vs_main_stateFlags (the state sends them on change)
         self.no_plan = None       # situation in which plan_crate found nothing
@@ -287,6 +300,10 @@ class Navigator:
                 self.links[self.last_door] = key
                 self.log(s["frame"], "door %d of zone %d room %d leads to zone %d room %d" % (
                     self.last_door[1], self.last_door[0][0], self.last_door[0][1], key[0], key[1]))
+            if self.last_room is not None and self.last_room in self.rooms and \
+                    self.rooms[self.last_room].reset_wanted:
+                self.rooms[self.last_room].reset_wanted = False
+                self.bounce = tuple(self.last_room)
             self.last_room, self.last_door = key, None
             self.path, self.goal, self.push, self.step_start = [], None, None, None
             self.entered = s["frame"]
@@ -687,6 +704,22 @@ class Navigator:
         way to the nearest room that has such a door. Each door's entry
         names the room it leads to, so a door to a known room is never
         taken just to find out."""
+        if self.bounce is not None:
+            back = [(i, d) for i, d in self.open_doors(room) if self.dest(key, i, d) == self.bounce]
+            self.bounce = None
+            for i, d in back:
+                path = self.find_path(room, here, [(d[0], d[1])])
+                if path is not None:
+                    return ("door", i), path
+        if room.reset_wanted:
+            best = None
+            for i, d in self.open_doors(room):
+                path = self.find_path(room, here, [(d[0], d[1])])
+                if path is not None and (best is None or len(path) < len(best[1])):
+                    best = (i, path)
+            if best is not None:
+                return ("door", best[0]), best[1]
+            room.reset_wanted = False
         chest = self.chest_goal(key, room, here)
         if chest is not None:
             return chest
@@ -1017,7 +1050,8 @@ class Navigator:
             return False
         if self.plan.get("recipe"):
             self.log(self.frame, "crate recipe step %d: %s the crate on %s to %s"
-                     % (room.recipe_step, "push" if self.plan.get("push") else "carry",
+                     % (room.recipe_step, "push" if self.plan.get("push") else
+                        "break" if self.plan.get("break_only") else "carry",
                         self.plan["src"], self.plan["dst"]))
             return True
         if self.plan.get("break_only"):
@@ -1043,6 +1077,16 @@ class Navigator:
             return None
         st = steps[room.recipe_step]
         if st[1] not in room.objects:
+            # A crate the recipe needs is gone (15/0: a strike at an enemy
+            # broke one). The game puts a room's crates back when Ashley
+            # comes in again: step out and back, then start over, once.
+            if not room.reset_done:
+                self.log(self.frame, "crate recipe of zone %d room %d: no crate on %s, "
+                         "leaving to reset the crates" % (tuple(key) + (st[1],)))
+                room.reset_done = True
+                room.reset_wanted = True
+                room.recipe_step = 0
+                return None
             self.log(self.frame, "crate recipe of zone %d room %d: no crate on %s, "
                      "recipe dropped" % (tuple(key) + (st[1],)))
             room.recipe_step = len(steps)
@@ -1051,6 +1095,10 @@ class Navigator:
             _, src, dst, stand = st
             plan = dict(src=src, dst=dst, lift_from=stand, drop_from=stand,
                         target="recipe step %d" % room.recipe_step, breaks=0, push=True)
+        elif st[0] == "break":
+            _, src, stand = st
+            plan = dict(src=src, dst=src, lift_from=stand, drop_from=stand,
+                        target="recipe step %d" % room.recipe_step, breaks=1, break_only=True)
         else:
             _, src, dst, lift_from, drop_from = st
             plan = dict(src=src, dst=dst, lift_from=lift_from, drop_from=drop_from,
@@ -1304,6 +1352,8 @@ class Navigator:
                 if p.get("break_only"):
                     self.log(frame, "crate on %s broken" % (p["src"],))
                     room.pushes += 1
+                    if p.get("recipe"):
+                        room.recipe_step += 1
                     self.plan, self.path, self.goal = None, [], None
                     return CROSS  # sheathe
                 p["phase"] = "face_lift"
@@ -1319,8 +1369,16 @@ class Navigator:
             # sphere may pick an unbreakable block ("Cube Indestructable",
             # 9/11) first: each attempt presses Up a different number of
             # times (0, 1, 2) to switch target before striking.
+            # Switch targets only after a strike that broke nothing: cycling
+            # on a timer broke the wrong crate (15/0: a carry crate the
+            # puzzle needs, next to the push crate to break).
             t = frame % BREAK_PERIOD
-            k = frame // BREAK_PERIOD % 3
+            if t == 0:
+                snap = dict(room.objects)
+                if p.get("snap") == snap:
+                    p["k"] = (p.get("k", 0) + 1) % 3
+                p["snap"] = snap
+            k = p.get("k", 0)
             if t == 0 or t == 20 + 12 * k:
                 return CIRCLE
             if 0 < t < 20 + 12 * k and t >= 20 and (t - 20) % 12 == 0:
