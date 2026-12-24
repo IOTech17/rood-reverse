@@ -291,7 +291,9 @@ static void qa_arts_ready(int cat)
 }
 
 /* QA only (--qa-hp N): Ashley's max and current HP become N whenever max
- * HP is not N (once, and again if the game reloads his stats), so the
+ * HP is not N (once, and again if the game reloads his stats) or his HP
+ * falls below N / 4 (long fights: no death; hits up to 3N/4 are measured
+ * whole), so the
  * whole damage of an attack that would kill him can be measured (the 17/0
  * dragon's breath took all of 258 HP at once). The bridge does the same. */
 int pc_qa_hp;
@@ -322,7 +324,7 @@ int pc_bot_state(char* buf, int cap, long frame)
         qa_arts_ready(ashley->equippedWeaponCategory % 10);
     }
     if (pc_qa_hp > 0 && in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)
-        && ashley->stats->maxHP != pc_qa_hp) {
+        && (ashley->stats->maxHP != pc_qa_hp || ashley->stats->currentHP < pc_qa_hp / 4)) {
         ashley->stats->maxHP = ashley->stats->currentHP = pc_qa_hp;
     }
     if (D_800F196C == 1 && in_ram(ashley, sizeof *ashley)) {
@@ -447,6 +449,23 @@ int pc_bot_state(char* buf, int cap, long frame)
     }
     len = put(buf, len, cap, "]");
     len = room_state(buf, len, cap);
+    /* Assembled weapons: [blade id, blade category, grip id, equipped]
+     * (inventory.h; blade/grip are 1-based inventory indices). */
+    len = put(buf, len, cap, ",\"weapons\":[");
+    first = 1;
+    for (i = 0; i < (int)(sizeof vs_main_inventory.weapons / sizeof vs_main_inventory.weapons[0]); ++i) {
+        vs_InventoryWeapon* w = &vs_main_inventory.weapons[i];
+        vs_InventoryBlade* b;
+        if (w->blade == 0 || w->blade > 16) {
+            continue;
+        }
+        b = &vs_main_inventory.blades[w->blade - 1];
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d]", first ? "" : ",", b->id, b->category,
+            w->grip ? vs_main_inventory.grips[(w->grip - 1) & 15].id : 0, w->isEquipped);
+        len = put(buf, len, cap, item);
+        first = 0;
+    }
+    len = put(buf, len, cap, "]");
     len = put(buf, len, cap, ",\"items\":[");
     first = 1;
     for (i = 0; i < (int)(sizeof vs_main_inventory.misc / sizeof vs_main_inventory.misc[0]); ++i) {
