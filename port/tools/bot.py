@@ -64,6 +64,12 @@ TILE = 128              # world units per floor tile (used to track visits)
 LOOT_WAIT = 30          # frames before taking a chest's items (the list must be up)
 LOOT_TRIES = 8          # Square presses (30 frames apart) before closing anyway
 STORY_HP = 999          # max HP of story actors (not to be fought unless they hurt)
+# Break arts (main.c artsActionIds; exp/artsall.py): ids per weapon
+# category (row = category % 10), HP cost per level (vs_main_actions).
+ART_IDS = [[220, 221, 222, 223]] + [[184 + 4 * r + k for k in range(4)] for r in range(9)]
+ART_COST = (25, 40, 55, 75)
+ART_HP_KEEP = 0.6       # no art that leaves Ashley below this share of his HP
+ART_WAIT = 300          # frames for an art to play out after it is picked
 SPHERE_WAIT = 40        # attack steps for the sphere to list a target
 SPHERE_OPEN = 16        # attack steps before the sphere takes the D-pad
 PART_HP_CAP = 30        # aim: a body part's HP above this does not count more
@@ -140,6 +146,7 @@ MANA_ITEMS = (327, 328, 329, 330)
 # spell is learned; one already known is not used up, then given up).
 STAT_ITEMS = (346, 347, 348, 349, 350)
 BOOST_TRIES = 3
+GRIMOIRE_FIGHT_MP = 0.6
 GRIMOIRES = tuple(range(386, 396)) + tuple(range(399, 423, 4)) + tuple(range(423, 457))
 HEAL_GRIMOIRE = 425     # Grimoire Guerir: reading it teaches Heal
 HEAL_SPELL = 96         # Heal (Shaman list, first spell)
@@ -280,6 +287,7 @@ class Bot:
         self.attack_aimed = self.attack_targeted = False
         self.aim_press = 0
         self.aim_down = 0
+        self.art_job = None        # [start, art list row, frame picked, target slot]
         self.casters = set()       # enemy slots seen casting spells (until the fight ends)
         self.confirm_frame = 0     # frame of the last attack's confirming Circle
         self.attack_hp = None      # enemy HP total when an attack started
@@ -412,6 +420,7 @@ class Bot:
                 self.log(self.fight_start, "fight started: %d enemies" % self.fight_enemies)
                 self.log(frame, "fight over after %d frames" % (frame - self.fight_start))
                 self.casters.clear()
+                self.art_job = None
                 self.nav.fight_over()
         self.in_fight = fight
         self.stats["frames_in_fight"] += fight
@@ -493,8 +502,8 @@ class Bot:
             elif (risk > RISK_ABOVE and not self.hostile(s, frame)
                     and any(i in RISK_ITEMS for i in ids)):
                 self.heal_items, self.heal_risk = RISK_ITEMS, risk
-            elif not poisoned and self.boost_items(ids, calm):
-                item = self.boost_items(ids, calm)[0]
+            elif not poisoned and self.boost_items(ids, calm, s.get("mp")):
+                item = self.boost_items(ids, calm, s.get("mp"))[0]
                 self.heal_items, self.heal_risk = (item,), None
                 self.heal_boost = (item, sum(it[1] for it in s["items"] if it[0] == item), calm)
                 self.log(frame, "using item %d (%s)" % (item, "stat elixir" if item in STAT_ITEMS
@@ -529,7 +538,7 @@ class Bot:
                 self.log(frame, "casting Heal at %d/%d HP, MP %d" % (hp[0], hp[1], s["mp"][0]))
             elif self.heal_poison:
                 self.log(frame, "curing %s" % ("poison" if self.heal_poison == POISON else "paralysis"))
-            elif self.heal_risk is None:
+            elif self.heal_risk is None and not self.heal_boost:
                 self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
             else:
                 self.log(frame, "lowering RISK %d" % risk)
@@ -626,12 +635,16 @@ class Bot:
             self.heal_presses += 1
         return buttons("circle") if since % HEAL_PRESS_GAP < 3 and since >= HEAL_PRESS_GAP else 0
 
-    def boost_items(self, ids, calm):
+    def boost_items(self, ids, calm, mp):
         """Held stat elixirs and grimoires not given up, in bag order. Out
         of fights all of them but the grimoires that failed there (an attack
-        spell needs an enemy target: Degenerate); in fights only those."""
+        spell needs an enemy target: Degenerate); in fights only those.
+        A grimoire also casts its spell (Flame Sphere took 36 MP): read
+        only at full MP out of fights, GRIMOIRE_FIGHT_MP of it in fights
+        (two read in a row left 6 MP and no Heal: Ashley died in 50/17)."""
+        mp_ok = mp and mp[0] >= mp[1] * (1 if calm else GRIMOIRE_FIGHT_MP)
         return [i for i in ids if (i in STAT_ITEMS or (i in GRIMOIRES and i != HEAL_GRIMOIRE
-                                                       and i not in POISON_ITEMS))
+                                                       and i not in POISON_ITEMS and mp_ok))
                 and i not in self.boost_given_up and (i in self.boost_need_enemy) != calm]
 
     def heal_failed(self, frame, why):
@@ -686,7 +699,7 @@ class Bot:
             plan = [("items", 20), ("slot", 10 + slot[1]), ("item", 20 + pick)]
             self.equip_job = [slot, 1, plan, 0, e, None]
             self.log(frame, "equipping the %s (equip %s)" % (slot[0], e))
-        slot, tries, plan, k, before, press = self.equip_job
+        slot, tries, plan, k, before, press = self.equip_job[:6]
         name, _, want, done = slot[:4]
         if press is None:
             there = self.command_row(s, frame, "items")
@@ -707,8 +720,12 @@ class Bot:
                     self.equip_job[3] = k = len(plan)  # lost: back out, try again
                 return 0  # sliding in
             self.equip_job[5] = frame
-            # The item list shows five rows (20-24) and scrolls: past the
-            # fifth item the cursor stays on row 24, so count the Downs.
+            # The item list shows six rows (20-25) and scrolls: past the
+            # fifth item the cursor stays on row 24, so count the Downs;
+            # it moves on to row 25 only on the list's last item.
+            if step == "item" and item > 24 and rows.get(25, (0, 0))[1]:
+                self.equip_job[3] = k + 1
+                return buttons("circle")
             if step == "item" and item > 24 and rows.get(24, (0, 0))[1]:
                 scrolled = self.equip_job[6] if len(self.equip_job) > 6 else 0
                 if scrolled < item - 24:
@@ -1180,6 +1197,14 @@ class Bot:
                 self.nav.observe(s, self.held)  # learns the camera from movement
         if s.get("in_game"):
             self.time_challenge(s, frame)
+        if s.get("in_game") and self.rush is None and self.art_job is not None:
+            # A break art under way: its menu and target sphere take every
+            # frame (heal, chain timing etc. pressed in between and the
+            # art list never opened).
+            target = next((e for e in s.get("enemies", []) if e[0] == self.art_job[3]), None)
+            if target is not None:
+                return self.art_attack(s, frame, target)
+            self.art_job = None
         if s.get("in_game") and self.rush is None:
             self.watch_stuck(s, frame)
             chaining = self.chain(s, frame)
@@ -1378,6 +1403,9 @@ class Bot:
             # Attack: circle opens the targeting sphere (the weapon's range),
             # circle confirms. An attack that hurts nobody means the target
             # was outside that sphere: close in further next time.
+            if self.art_job is not None or (frame >= self.next_attack and self.attack_step == 0
+                                            and self.art_wanted(s, target)):
+                return self.art_attack(s, frame, target)
             if frame >= self.next_attack:
                 self.attack_step += 1
                 if self.attack_step == 1:
@@ -1489,6 +1517,63 @@ class Bot:
             self.keep_start_dist, self.keep_since = dist, frame
         return buttons(*DIRECTIONS[self.keep_dir[want]])
 
+    def art_wanted(self, s, target):
+        """A break art on a caster (the 50/19 Goblin Leaders heal their
+        goblins and paralyse Ashley: they go first, and fast): the highest
+        learned art of the weapon's category whose HP cost leaves Ashley
+        above ART_HP_KEEP. Returns its index in the art list, or None."""
+        arts, hp = s.get("arts"), s.get("hp")
+        if (target[0] not in self.casters or not arts or not hp or s.get("ui") != UI_FREE
+                or s.get("delay", 1) != 0 or s.get("status", 0) & PARALYSIS):
+            return None
+        learned = set(s.get("learned") or [])
+        known = [a for a in ART_IDS[arts[0] % 10] if a in learned]
+        ok = [k for k in range(len(known)) if hp[0] - ART_COST[k] > hp[1] * ART_HP_KEEP]
+        return ok[-1] if ok else None
+
+    def art_attack(self, s, frame, target):
+        """Runs a break art (exp/artsall.py): L2+Down opens the art list,
+        the cursor goes to the art (state rows 20+), Circle picks it, then
+        the target sphere is aimed like an attack (aim)."""
+        if self.art_job is None:
+            self.art_job = [frame, self.art_wanted(s, target), None, target[0]]
+            self.stats["arts"] = self.stats.get("arts", 0) + 1
+            self.log(frame, "break art level %d on slot %d (HP %s)" % (
+                self.art_job[1] + 1, target[0], s.get("hp")))
+        start, want, picked = self.art_job[:3]
+        t = frame - start
+        if picked is None:
+            if t < 12:
+                return buttons("l2", "down") if 4 <= t < 8 else buttons("l2")
+            lst = sorted(r for r in s.get("rows") or [] if r[0] >= 20)
+            if t > 300:
+                self.art_job = None
+                self.next_attack = frame + ATTACK_PERIOD
+                return buttons("cross")
+            if t < 40 or len(lst) <= want:
+                return 0
+            cur = next((k for k, r in enumerate(lst) if r[2]), None)
+            if cur is None:
+                return 0
+            if cur != want:
+                return buttons("down" if cur < want else "up") if t % 20 < 3 else 0
+            self.art_job[2] = frame
+            self.attack_step, self.attack_aimed, self.aim_down = 0, False, 0
+            self.attack_hp = sum(e[1] for e in s.get("enemies", []))
+            return buttons("circle")
+        self.attack_step += 1
+        sphere = s.get("sphere")
+        pad = self.aim(s, sphere, target, frame) if sphere is not None else (
+            buttons("circle") if self.attack_step == 40 else (0 if self.attack_step < 40 else None))
+        if pad is not None:
+            return pad
+        if frame - picked < ART_WAIT:
+            return 0  # the art plays out
+        self.art_job = None
+        self.attack_step = 0
+        self.next_attack = frame + ATTACK_PERIOD
+        return 0
+
     def aim(self, s, sphere, target, frame):
         """Attack steps after the sphere opened: wait for its target list
         (state "sphere": [chosen, [[actor, limb, hit %] ...], cursor],
@@ -1503,6 +1588,9 @@ class Bot:
         entries = sphere[1]
         sel = sphere[2] if len(sphere) > 2 else sphere[0]  # the live cursor (unk298D)
         parts = [(i, e) for i, e in enumerate(entries) if e[1] >= 0 and 0 < e[0] < 16]
+        if not parts and self.art_job is not None:
+            # A break art targets whole enemies (limb -1, its own hit %).
+            parts = [(i, e) for i, e in enumerate(entries) if 0 < e[0] < 16]
         if s.get("ui") != UI_TARGET or not parts or self.attack_step < SPHERE_OPEN:
             if self.attack_step < SPHERE_WAIT:
                 return 0
@@ -1519,6 +1607,8 @@ class Bot:
         # 9 HP part, 8-12 on its 110 HP head at the same 80%).
         limbs = {e[0]: e[3] for e in s.get("evasion") or []}
         def score(p):
+            if p[1][1] < 0:
+                return p[1][2] * PART_HP_CAP
             hp = limbs.get(p[1][0], [[PART_HP_CAP]] * 6)[p[1][1]][0] if p[1][1] < 6 else 0
             return p[1][2] * min(hp, PART_HP_CAP)
         best = max(mine, key=score)[0]

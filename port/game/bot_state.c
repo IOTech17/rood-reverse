@@ -426,7 +426,8 @@ int pc_bot_state(char* buf, int cap, long frame)
         first = 0;
     }
     /* Hit roll inputs (146C.c doesAttackHit and its hit functions):
-     * [slot, agility, risk, [[limb hp, agilityDefenseBonus, chainEvasion] x6]],
+     * [slot, agility, risk, [[limb hp, agilityDefenseBonus, chainEvasion,
+     * defense vs Blunt, Edged, Piercing (limb types[1..3], indexed by damage type)] x6]],
      * slot 0 = Ashley. */
     len = put(buf, len, cap, "],\"evasion\":[");
     first = 1;
@@ -441,8 +442,10 @@ int pc_bot_state(char* buf, int cap, long frame)
             a->stats->risk);
         len = put(buf, len, cap, item);
         for (k = 0; k < 6; ++k) {
-            snprintf(item, sizeof item, "%s[%d,%d,%d]", k ? "," : "", a->stats->limbs[k].hp,
-                a->stats->limbs[k].agilityDefenseBonus, a->stats->limbs[k].chainEvasion);
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d]", k ? "," : "",
+                a->stats->limbs[k].hp, a->stats->limbs[k].agilityDefenseBonus,
+                a->stats->limbs[k].chainEvasion, a->stats->limbs[k].types[1],
+                a->stats->limbs[k].types[2], a->stats->limbs[k].types[3]);
             len = put(buf, len, cap, item);
         }
         len = put(buf, len, cap, "]]");
@@ -562,7 +565,7 @@ int pc_bot_state(char* buf, int cap, long frame)
     len = put(buf, len, cap, "]");
     /* Every blade in bag order (loose and assembled; the combine lists):
      * [index, id, category, material, assembled weapon (0 loose), STR,
-     * INT, AGI, max DP, max PP]. */
+     * INT, AGI, max DP, max PP, damage type (1 Blunt, 2 Edged, 3 Piercing)]. */
     len = put(buf, len, cap, ",\"blades\":[");
     first = 1;
     for (i = 0; i < 16; ++i) {
@@ -572,9 +575,9 @@ int pc_bot_state(char* buf, int cap, long frame)
             continue;
         }
         b = &vs_main_inventory.blades[index - 1];
-        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",", index,
-            b->id, b->category, b->material, b->assembledWeaponIndex, b->strength,
-            b->intelligence, b->agility, b->maxDp, b->maxPp);
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",",
+            index, b->id, b->category, b->material, b->assembledWeaponIndex, b->strength,
+            b->intelligence, b->agility, b->maxDp, b->maxPp, b->damageType);
         len = put(buf, len, cap, item);
         first = 0;
     }
