@@ -276,8 +276,9 @@ static int flags_state(char* buf, int len, int cap)
  * type one below its next break art, so the next kill that counts (146C.c
  * func_80085390: a normal attack, chain ability or art as the killing
  * blow, flag 0x82 >= 10) teaches that art. Lets a test reach every art
- * level without hundreds of kills; the emulator bridge does the same. */
-int pc_qa_arts_ready;
+ * level without hundreds of kills; the emulator bridge does the same.
+ * PC_HOST: an option of this run, not restored by a save state. */
+PC_HOST int pc_qa_arts_ready;
 
 static void qa_arts_ready(int cat)
 {
@@ -295,8 +296,9 @@ static void qa_arts_ready(int cat)
  * falls below N / 4 (long fights: no death; hits up to 3N/4 are measured
  * whole), so the
  * whole damage of an attack that would kill him can be measured (the 17/0
- * dragon's breath took all of 258 HP at once). The bridge does the same. */
-int pc_qa_hp;
+ * dragon's breath took all of 258 HP at once). The bridge does the same.
+ * PC_HOST: from a state saved without it, --qa-hp was lost on load. */
+PC_HOST int pc_qa_hp;
 int pc_loot_list(int* out, int max, int* cursor); /* src/MENU/MENUB.PRG/260.c */
 
 int pc_bot_state(char* buf, int cap, long frame)
