@@ -826,6 +826,18 @@ void func_800AE47C(D_800F4538_t* arg0)
     int var_v1;
 
     u_char** v0 = func_800AD494(arg0, arg0->animationId, &sp10);
+#ifdef PLATFORM_PC
+    /* Entering Lea Monde (zone 32) the zone script unloads event animation
+     * set 0, then warps: Ashley's current animation (222) was in that set,
+     * so the lookup gives NULL. The PS1 reads on from RAM address 0 (seen
+     * in PCSX-Redux: same actor, animation and frame count): the undo pass
+     * below finds no vertex op there and stops at a 0xFF byte, writing only
+     * the scratch fields of unk704, which are copied over before any use.
+     * The PC has no memory there: do nothing, as the PS1 does in effect. */
+    if (v0 == NULL || sp10 == NULL) {
+        return;
+    }
+#endif
     u_char* temp_a3 = *v0;
     temp_a3 += sp10[2];
 
