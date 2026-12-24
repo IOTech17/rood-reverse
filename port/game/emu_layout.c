@@ -109,6 +109,30 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("weapon.isEquipped", vs_InventoryWeapon, isEquipped);
     FIELD("blade.id", vs_InventoryBlade, id);
     FIELD("blade.category", vs_InventoryBlade, category);
+    /* All blades (bot_state.c "blades") */
+    FIELD("indices.blades", vs_InventoryIndices, blades[0]);
+    FIELD("blade.material", vs_InventoryBlade, material);
+    FIELD("blade.assembled", vs_InventoryBlade, assembledWeaponIndex);
+    FIELD("blade.strength", vs_InventoryBlade, strength);
+    FIELD("blade.intelligence", vs_InventoryBlade, intelligence);
+    FIELD("blade.agility", vs_InventoryBlade, agility);
+    FIELD("blade.maxDp", vs_InventoryBlade, maxDp);
+    FIELD("blade.maxPp", vs_InventoryBlade, maxPp);
+    /* Armour and shields (bot_state.c "armor", "shields") */
+    FIELD("indices.armor", vs_InventoryIndices, armor[0]);
+    FIELD("indices.shields", vs_InventoryIndices, shields[0]);
+    len += snprintf(buf + len, cap - len, ",\"inventory.armor\":[%u,%u],\"inventory.shields\":[%u,%u]",
+        OFFSET(__typeof__(vs_main_inventory), armor), (unsigned)sizeof vs_main_inventory.armor[0],
+        OFFSET(__typeof__(vs_main_inventory), shields), (unsigned)sizeof vs_main_inventory.shields[0]);
+    FIELD("armor.id", vs_InventoryArmor, id);
+    FIELD("armor.category", vs_InventoryArmor, category);
+    FIELD("armor.limb", vs_InventoryArmor, limb);
+    FIELD("armor.strength", vs_InventoryArmor, strength);
+    FIELD("armor.intelligence", vs_InventoryArmor, intelligence);
+    FIELD("armor.material", vs_InventoryArmor, material);
+    FIELD("shield.isEquipped", vs_InventoryShield, isEquipped);
+    len += snprintf(buf + len, cap - len, ",\"shield.base\":[%u,%u,0]",
+        OFFSET(vs_InventoryShield, base), (unsigned)sizeof(vs_InventoryArmor));
     FIELD("grip.id", vs_InventoryGrip, id);
     FIELD("menuItem.state", vs_MenuItem, state);
     FIELD("menuItem.highlighted", vs_MenuItem, highlighted);
@@ -148,6 +172,8 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("room.section13", MpdRoomSection, section13);
     FIELD("room.sectionALen", MpdRoomSection, header.sectionALen);
     FIELD("room.sectionA", MpdRoomSection, sectionA);
+    FIELD("room.sectionB", MpdRoomSection, sectionB);
+    FIELD("sectionB.isWorkshop", MpdRoomSectionB, isWorkshop);
     FIELD("lockdoor.x", MpdRoomSectionA, unk0.unk0);
     FIELD("lockdoor.z", MpdRoomSectionA, unk0.unk2);
     FIELD("lockdoor.state", MpdRoomSectionA, unk0.unk8.lock.state);

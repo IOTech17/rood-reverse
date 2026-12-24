@@ -329,6 +329,51 @@ local function state(frame)
         end
     end
     parts[#parts + 1] = ',"weapons":[' .. table.concat(ws, ",") .. "]"
+    -- As bot_state.c blades: [index, id, category, material, assembled,
+    -- STR, INT, AGI, max DP, max PP] in bag order.
+    local bl = {}
+    for i = 0, 15 do
+        local isz = L["indices.blades"][2]
+        local index = rd(A.vs_main_inventoryIndices + L["indices.blades"][1] + isz * i, isz, false)
+        if index >= 1 and index <= 16 then
+            local b = inv + L["inventory.blades"][1] + (index - 1) * bsz
+            bl[#bl + 1] = string.format("[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", index,
+                field(b, "blade.id"), field(b, "blade.category"), field(b, "blade.material"),
+                field(b, "blade.assembled"), field(b, "blade.strength"),
+                field(b, "blade.intelligence"), field(b, "blade.agility"),
+                field(b, "blade.maxDp"), field(b, "blade.maxPp"))
+        end
+    end
+    parts[#parts + 1] = ',"blades":[' .. table.concat(bl, ",") .. "]"
+    -- As bot_state.c armor [index, id, category, limb, STR, INT, material]
+    -- and shields [index, id, equipped, STR, INT, material], bag order.
+    local function armor_row(a)
+        return field(a, "armor.id"), field(a, "armor.category"), field(a, "armor.limb"),
+            field(a, "armor.strength"), field(a, "armor.intelligence"), field(a, "armor.material")
+    end
+    local ar, sh = {}, {}
+    local asz, ssz = L["inventory.armor"][2], L["inventory.shields"][2]
+    for i = 0, 15 do
+        local index = rd(A.vs_main_inventoryIndices + L["indices.armor"][1] + i, 1, false)
+        if index >= 1 and index <= 16 then
+            local id, cat, limb, str, int, mat = armor_row(inv + L["inventory.armor"][1] + (index - 1) * asz)
+            ar[#ar + 1] = string.format("[%d,%d,%d,%d,%d,%d,%d]", index, id, cat, limb, str, int, mat)
+        end
+    end
+    for i = 0, 7 do
+        local index = rd(A.vs_main_inventoryIndices + L["indices.shields"][1] + i, 1, false)
+        if index >= 1 and index <= 8 then
+            local s = inv + L["inventory.shields"][1] + (index - 1) * ssz
+            local id, _, _, str, int, mat = armor_row(s + L["shield.base"][1])
+            sh[#sh + 1] = string.format("[%d,%d,%d,%d,%d,%d]", index, id,
+                field(s, "shield.isEquipped"), str, int, mat)
+        end
+    end
+    parts[#parts + 1] = ',"armor":[' .. table.concat(ar, ",") .. '],"shields":[' .. table.concat(sh, ",") .. "]"
+    local sb = field(A.vs_battle_roomData, "room.sectionB")
+    if in_ram(sb, 4) and field(sb, "sectionB.isWorkshop") ~= 0 then
+        parts[#parts + 1] = string.format(',"workshop":%d', field(sb, "sectionB.isWorkshop"))
+    end
     -- As bot_state.c rows: the menu rows on screen.
     local items = rd(A.vs_battle_menuItems, 4, false)
     if in_ram(items, 40 * L["menuItem.size"]) then

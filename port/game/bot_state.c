@@ -479,8 +479,10 @@ int pc_bot_state(char* buf, int cap, long frame)
     /* Armour and shields in bag order (MENU3 16C.c equip lists: row 0 the
      * one worn on the slot, then the unworn ones of the slot's category in
      * this order): [inventory index, id, category, limb worn on (0 none,
-     * 7 accessory), defense/STR, defense/INT]; shields [index, id,
-     * equipped, STR, INT]. */
+     * 7 accessory), defense/STR, defense/INT, material]; shields [index,
+     * id, equipped, STR, INT, material]. Materials (workshops, MENUC
+     * 168.c workshopMaterials bit numbers): 1 Wood, 2 Leather, 3 Bronze,
+     * 4 Iron, 5 Hagane, 6 Silver, 7 Damascus. */
     len = put(buf, len, cap, ",\"armor\":[");
     first = 1;
     for (i = 0; i < 16; ++i) {
@@ -490,8 +492,8 @@ int pc_bot_state(char* buf, int cap, long frame)
             continue;
         }
         a = &vs_main_inventory.armor[index - 1];
-        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d]", first ? "" : ",", index, a->id,
-            a->category, a->limb, a->strength, a->intelligence);
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",", index, a->id,
+            a->category, a->limb, a->strength, a->intelligence, a->material);
         len = put(buf, len, cap, item);
         first = 0;
     }
@@ -504,12 +506,37 @@ int pc_bot_state(char* buf, int cap, long frame)
             continue;
         }
         sh = &vs_main_inventory.shields[index - 1];
-        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d]", first ? "" : ",", index, sh->base.id,
-            sh->isEquipped, sh->base.strength, sh->base.intelligence);
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d]", first ? "" : ",", index, sh->base.id,
+            sh->isEquipped, sh->base.strength, sh->base.intelligence, sh->base.material);
         len = put(buf, len, cap, item);
         first = 0;
     }
     len = put(buf, len, cap, "]");
+    /* Every blade in bag order (loose and assembled; the combine lists):
+     * [index, id, category, material, assembled weapon (0 loose), STR,
+     * INT, AGI, max DP, max PP]. */
+    len = put(buf, len, cap, ",\"blades\":[");
+    first = 1;
+    for (i = 0; i < 16; ++i) {
+        int index = vs_main_inventoryIndices.blades[i];
+        vs_InventoryBlade* b;
+        if (index == 0 || index > 16) {
+            continue;
+        }
+        b = &vs_main_inventory.blades[index - 1];
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",", index,
+            b->id, b->category, b->material, b->assembledWeaponIndex, b->strength,
+            b->intelligence, b->agility, b->maxDp, b->maxPp);
+        len = put(buf, len, cap, item);
+        first = 0;
+    }
+    len = put(buf, len, cap, "]");
+    if (in_ram(vs_battle_roomData.sectionB, sizeof *vs_battle_roomData.sectionB)
+        && vs_battle_roomData.sectionB->isWorkshop) {
+        /* MPD section B (mpd.h): 1 Work of Art ... (MENUC workshopMaterials) */
+        snprintf(item, sizeof item, ",\"workshop\":%d", vs_battle_roomData.sectionB->isWorkshop);
+        len = put(buf, len, cap, item);
+    }
     if (vs_battle_menuState.currentMenu == 12) {
         /* The loot list (MENUB 260.c pc_loot_list): [category, taken,
          * fits, blade category or -1] per item, and the cursor. */
