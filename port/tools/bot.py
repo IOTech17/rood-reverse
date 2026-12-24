@@ -936,8 +936,14 @@ class Bot:
         tx, tz = int(target[3]) // 128, int(target[5]) // 128
         goals = [(tx + dx, tz + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
         goals = [g for g in goals if room.walkable(*g)]
-        path = (self.nav.safe_path(room, here, goals) if room.traps
-                else self.nav.find_path(room, here, goals))
+        # With the weapon drawn Ashley cannot jump: no jump steps (15/4: the
+        # chase pushed into a 384 block for 2000 frames, a way round existed).
+        self.nav.max_up = navigator.CLIMB
+        try:
+            path = (self.nav.safe_path(room, here, goals) if room.traps
+                    else self.nav.find_path(room, here, goals))
+        finally:
+            self.nav.max_up = navigator.JUMP
         if not path:
             return None
         return self.nav.move_toward(s, frame, path[0][0] * 128 + 64, path[0][1] * 128 + 64)

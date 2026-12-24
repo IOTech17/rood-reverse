@@ -68,6 +68,11 @@ RECIPES = {
               ("carry", (7, 0), (7, 1), (6, 0), (6, 1)),
               ("carry", (7, 0), (7, 3), (6, 0), (6, 3)),
               ("carry", (7, 1), (7, 3), (7, 2), (7, 2))],
+    # 15/8 Passage of the Refugees (after the Golem): the carry crate at
+    # (4, 0) is under a push crate. Break the top one, put the carry crate
+    # by the platform wall (5, 3) and jump-grab from it (384 up) to reach
+    # the cloudstone across the torrent.
+    (15, 8): [("break", (4, 0), (4, 1)), ("carry", (4, 0), (5, 3), (4, 1), (5, 2))],
 }
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
@@ -175,6 +180,7 @@ class Navigator:
         self.hidden = False       # the room has enemies not targetable yet
         self.route_want = None    # door of a known room on the route, out of reach
         self.bounce = None        # room left only to reset its crates: go straight back
+        self.max_up = JUMP        # highest step a path may take (CLIMB: no jumps)
         self.items = set()        # ids of the misc items carried (keys, sigils)
         self.flags = b""          # vs_main_stateFlags (the state sends them on change)
         self.no_plan = None       # situation in which plan_crate found nothing
@@ -431,10 +437,10 @@ class Navigator:
             up = room.height(x, z) - room.height(*nxt)  # > 0: nxt is higher
             if carrying and up > CARRY_CLIMB:
                 continue  # with a crate in his arms Ashley neither climbs nor jumps
-            if up > JUMP or (up > CLIMB and (dx and dz)):
+            if up > self.max_up or (up > CLIMB and (dx and dz)):
                 continue  # jumps only straight
             yield nxt
-        if not carrying:
+        if not carrying and self.max_up > CLIMB:
             for g in self.gaps(room, cur):
                 yield g
         for i, k, (tx, tz), ph in self.docks(room):
@@ -825,6 +831,11 @@ class Navigator:
         left to do from here (no reachable door)."""
         key = self.update(s)
         room = self.rooms[key]
+        # Frames spent elsewhere (a heal or RISK menu, a fight) do not count
+        # against a step's timeout (15/4 in the emulator: a RISK menu right
+        # after the door step began used up its time; the door was dropped).
+        if self.step_start is not None and frame - self.frame > 2:
+            self.step_start = (self.step_start[0], self.step_start[1] + frame - self.frame - 1)
         self.frame = frame
         if room.w == 0 or frame - self.entered < SETTLE_FRAMES:
             return 0 if room.w else None
@@ -900,6 +911,14 @@ class Navigator:
             self.goal, self.path, self.step_start = None, [], None
             return 0
         pad = self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
+        if door and self.camera() is not None and frame - self.step_start[1] >= 60:
+            # Cross works only facing the door squarely: with the camera
+            # estimate a little off, Ashley slid along the wall facing 45
+            # degrees away (15/4 in the emulator). Turn between presses
+            # through the directions around the door's.
+            a = math.atan2(nxt[1] * TILE + TILE // 2 - s["pos"][2], nxt[0] * TILE + TILE // 2 - s["pos"][0])
+            a += (0, math.pi / 4, -math.pi / 4)[(frame - self.step_start[1]) // 20 % 3]
+            pad = self.pad_toward(math.cos(a), math.sin(a))
         if door and (frame - self.step_start[1]) % 20 == 10:
             # A closed door: Cross opens it when Ashley faces it (146C.c
             # func_80073AFC; a locked one only got here if open_doors found
