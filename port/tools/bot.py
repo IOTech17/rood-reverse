@@ -252,6 +252,8 @@ class Bot:
         self.keep = None           # --keep-distance: hold this distance, no attacks
         self.keep_zone = None      # --keep-zone: only in this zone (fight normally elsewhere)
         self.keep_min_hp = 0       # --keep-min-hp: only from enemies with this max HP
+        self.rest_risk = None      # --rest-risk: wait for RISK to fall to this
+        self.resting = None
         self.keep_frames = None    # --keep-frames: then fight normally
         self.keep_started = {}     # enemy slot -> frame keeping distance began
         self.keep_dir = {1: 0, -1: 0}  # learned direction to move away / closer
@@ -519,6 +521,24 @@ class Bot:
             self.log(frame, "equip failed for the %s (equip %s)" % (name, e))
             self.equip_given_up.add(i)
             self.equip_job = None
+        return 0
+
+    def rest(self, s, frame):
+        """--rest-risk N: free, no enemy around, RISK above N: stand still
+        until it falls (about 10 per 300 frames). Damage taken grows with
+        RISK: the 50/6 Wyvern's Fire Breath (effect 95) did 321-356 at RISK
+        36-45, on the PS1 as in the port, more than Ashley's 260 HP."""
+        if self.rest_risk is None or s.get("ui") != UI_FREE or "risk" not in s:
+            self.resting = None
+            return None
+        if s["risk"] <= self.rest_risk or self.hostile(s, frame) or s.get("carrying"):
+            if self.resting is not None:
+                self.log(frame, "rested: RISK %d" % s["risk"])
+            self.resting = None
+            return None
+        if self.resting is None:
+            self.resting = frame
+            self.log(frame, "resting: RISK %d > %d" % (s["risk"], self.rest_risk))
         return 0
 
     def make_room(self, s, frame):
@@ -886,6 +906,9 @@ class Bot:
             mapping = self.map_abilities(s, frame)
             if mapping is not None:
                 return mapping
+            resting = self.rest(s, frame)
+            if resting is not None:
+                return resting
         if self.load_card is not None:
             if not s.get("in_game"):
                 # --load: Continue is preselected on the title when the card
@@ -1351,6 +1374,9 @@ def main():
     p.add_argument("--keep-min-hp", type=int, default=0, metavar="HP",
                    help="--keep-distance only from enemies with at least this max HP (a "
                         "boss: zone 17's first room has 100 HP enemies, its dragon 477)")
+    p.add_argument("--rest-risk", type=int, metavar="N",
+                   help="out of fights, stand still until RISK is at most N (damage "
+                        "taken grows with RISK: the Wyvern's breath)")
     p.add_argument("--keep-frames", type=int, metavar="N",
                    help="--keep-distance for N frames per enemy, then fight it normally "
                         "(watch a boss's specials, then go on)")
@@ -1434,6 +1460,7 @@ def main():
     bot.keep = args.keep_distance
     bot.keep_zone = args.keep_zone
     bot.keep_min_hp = args.keep_min_hp
+    bot.rest_risk = args.rest_risk
     bot.keep_frames = args.keep_frames
     bot.save_card = args.save
     if args.save:
