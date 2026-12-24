@@ -103,6 +103,8 @@ CURE_ITEMS = (323, 324, 325, 326)
 # 214 HP in one go): out of fights, lower it with a Vera item.
 RISK_ITEMS = (331, 332, 333, 334)
 RISK_ABOVE = 60
+HEAL_CALM_BELOW = 0.8   # out of fights, heal below this share of max HP...
+HEAL_CALM_CURES = 4     # ...while carrying at least this many cure items
 # Poison (Poison Slime's sneeze, actor.h vsBattleStatusPoison in the stats'
 # statuses): HP drains every second until it wears off; cure it with a
 # Faerie Chortle.
@@ -334,7 +336,13 @@ class Bot:
             ids = [it[0] for it in s["items"]]
             risk = s.get("risk", 0)
             self.heal_poison = False
-            if hp[0] < hp[1] * HEAL_BELOW:
+            cures_held = sum(it[1] for it in s["items"] if it[0] in CURE_ITEMS)
+            if hp[0] < hp[1] * HEAL_BELOW or (
+                    # Out of fights with cures to spare, top up: a boss
+                    # special can take more than half (the 17/0 dragon's
+                    # breath took 148 of 254, Ashley entered at 147).
+                    hp[0] < hp[1] * HEAL_CALM_BELOW and cures_held >= HEAL_CALM_CURES
+                    and not self.hostile(s, frame)):
                 self.heal_items, self.heal_risk = CURE_ITEMS, None
             elif s.get("status", 0) & POISON and any(i in POISON_ITEMS for i in ids):
                 self.heal_items, self.heal_risk, self.heal_poison = POISON_ITEMS, None, True
