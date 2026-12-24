@@ -196,6 +196,7 @@ class Navigator:
         self.last_room = None
         self.last_door = None     # (room, door index) last taken
         self.idle_until = 0       # nothing to do: frame of the next look
+        self.falling = False      # Ashley below every floor (a fall) last frame
 
     # -- memory across runs ------------------------------------------------
     ROOM_FIELDS = ("w", "h", "tiles", "heights", "doors", "lockdoors", "chests", "cloudstones",
@@ -268,7 +269,15 @@ class Navigator:
         # A pit: Ashley falls (y grows downward far below any floor; 13/17:
         # y 3000, then -20 HP and back at the room entrance). x and z stay
         # put while falling, so that tile is the hole's: avoid it as a trap.
-        if "pos" in s and s["pos"][1] > PIT_FALL_Y and key == self.last_room:
+        falling = "pos" in s and s["pos"][1] > PIT_FALL_Y and key == self.last_room
+        if falling and not self.falling:
+            # Every fall puts Ashley back at the door and the room's crates
+            # back in place: its recipe starts over (the pit itself is
+            # learnt once, below; 15/8 fell twice in the torrent).
+            room.recipe_step = 0
+            self.plan = None
+        self.falling = falling
+        if falling:
             tile = self.tile_of(s["pos"])
             if tile not in room.traps:
                 # The hole is the floor around it at the same height (13/17:
@@ -286,11 +295,6 @@ class Navigator:
                 room.traps |= pit
                 room.pits |= pit
                 self.path, self.goal = [], None
-                # The fall puts Ashley back at the door and the room's
-                # crates back in place (15/8: after a fall in the torrent
-                # the carried crate was gone): its recipe starts over.
-                room.recipe_step = 0
-                self.plan = None
                 self.log(s["frame"], "pit at %s in zone %d room %d (%d tiles)"
                          % ((tile,) + key + (len(pit),)))
         # A trap panel: HP drops while no enemy is alive. Avoid that tile.
@@ -460,6 +464,10 @@ class Navigator:
                 continue  # with a crate in his arms Ashley neither climbs nor jumps
             if up > self.max_up or (up > CLIMB and (dx and dz)):
                 continue  # jumps only straight
+            if up > 0 and dx and dz and nxt in room.objects:
+                # Nor up onto a crate diagonally: Ashley slid back off its
+                # corner for 1500 frames (15/8, (6,1) -> (5,0), 128 up).
+                continue
             if self.max_up <= CLIMB and up == CLIMB and nxt in room.objects:
                 # A full 256 onto crates also needs the jump (see walk_step):
                 # not in a no-jump path (15/4: a chase into two crates).

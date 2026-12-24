@@ -241,6 +241,8 @@ class Bot:
         self.keep = None           # --keep-distance: hold this distance, no attacks
         self.keep_zone = None      # --keep-zone: only in this zone (fight normally elsewhere)
         self.keep_min_hp = 0       # --keep-min-hp: only from enemies with this max HP
+        self.keep_frames = None    # --keep-frames: then fight normally
+        self.keep_started = {}     # enemy slot -> frame keeping distance began
         self.keep_dir = {1: 0, -1: 0}  # learned direction to move away / closer
         self.keep_since = 0
         self.keep_start_dist = None
@@ -895,7 +897,9 @@ class Bot:
         self.last_dist = dist
         if self.keep is not None and (self.keep_zone is None
                                       or (s.get("room") or [None])[0] == self.keep_zone) \
-                and target[2] >= self.keep_min_hp:
+                and target[2] >= self.keep_min_hp \
+                and (self.keep_frames is None
+                     or frame - self.keep_started.setdefault(target[0], frame) < self.keep_frames):
             self.attack_step = 0
             return self.hold_distance(dist, frame)
 
@@ -1203,6 +1207,9 @@ def main():
     p.add_argument("--keep-min-hp", type=int, default=0, metavar="HP",
                    help="--keep-distance only from enemies with at least this max HP (a "
                         "boss: zone 17's first room has 100 HP enemies, its dragon 477)")
+    p.add_argument("--keep-frames", type=int, metavar="N",
+                   help="--keep-distance for N frames per enemy, then fight it normally "
+                        "(watch a boss's specials, then go on)")
     p.add_argument("--nav-memory", metavar="FILE",
                    help="load what the navigator knows (rooms, door links) from FILE if it "
                         "exists, and save it there at the end (for runs from a save state)")
@@ -1283,6 +1290,7 @@ def main():
     bot.keep = args.keep_distance
     bot.keep_zone = args.keep_zone
     bot.keep_min_hp = args.keep_min_hp
+    bot.keep_frames = args.keep_frames
     bot.save_card = args.save
     if args.save:
         bot.save_card_before = bot.card_bytes()
