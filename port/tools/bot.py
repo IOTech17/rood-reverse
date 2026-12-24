@@ -178,7 +178,10 @@ CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the
 # roll (146C.c: agility * (100 - risk) / 100 against the target's): at RISK
 # 60+ agile enemies dodge every strike (50/19 goblins, and the same in
 # PCSX-Redux in 50/17: a goblin left at 1 HP for 3000 frames).
-CHAIN_RISK_MAX = 20     # no attack chains from this RISK (defenses still)
+CHAIN_RISK_MAX = 20     # no attack chains from this RISK (one link adds ~14;
+                        # 50/19 goblins dodge everything from RISK ~25; with
+                        # no chains at all RISK still drifts there, slower kills)
+DEFENSE_RISK_MAX = 30   # no defense abilities from this RISK (they raise it too)
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
 DEFENSE_IDS = tuple(range(0x28, 0x36))
 DEFENSE_PREFER = (46, 43, 40)  # Impact Guard, Reflect Damage, Ward: first mapped one is used
@@ -867,6 +870,8 @@ class Bot:
         if not c or not c[2] or c[3]:
             return None
         defend = len(c) > 6 and c[6] != 0
+        if defend and (s.get("risk") or 0) >= DEFENSE_RISK_MAX:
+            return None
         if defend:
             # A defense window (an enemy hit on Ashley): one press of the
             # button of the preferred mapped defense ability.
@@ -1306,13 +1311,15 @@ class Bot:
                 # part): a limb's chain evasion (146C.c
                 # getChainEvasionModifier) can make every strike at it miss
                 # (50/19: a Goblin's R.ARM, dozens of MISS in a row).
+                # (The sphere takes ~14 frames to open: a press before that
+                # is dropped.)
                 shift = (self.miss_run // 3) % 5
-                confirm = 12 + 4 * shift
+                confirm = 12 if not shift else 22 + 6 * shift
                 if self.attack_step == 1:
                     self.stats["attacks"] += 1
                     self.attack_hp = enemy_hp
                     return buttons("circle")
-                if any(self.attack_step == 10 + 4 * k for k in range(shift)):
+                if any(self.attack_step == 18 + 6 * k for k in range(shift)):
                     return buttons("down")
                 if self.attack_step < confirm:
                     return 0
