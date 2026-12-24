@@ -155,6 +155,8 @@ GRIMOIRES = tuple(range(386, 396)) + tuple(range(399, 423, 4)) + tuple(range(423
 HEAL_GRIMOIRE = 425     # Grimoire Guerir: reading it teaches Heal
 HEAL_SPELL = 96         # Heal (Shaman list, first spell)
 HEAL_SPELL_MP = 6       # its MP cost (exp/spells.py)
+DEGENERATE_STR = 120    # also on any enemy this strong (STR is its defense: the 50/22 Ogre took 1-9 a hit)
+DEGENERATE_TRIES = 2    # casts per enemy and fight (32/3: 5 casts, StrDown never seen)
 HEAL_RESERVE = 3        # Heals' worth of MP that Degenerate leaves
 HEAL_SPELL_WAIT = 450   # frames for a cast to show on HP
 HEAL_SPELL_OFF = 6000   # after a failed cast, use items for this long
@@ -271,6 +273,16 @@ def card_has_save(path):
         return False
 
 
+def gear_score(strength, intelligence, dp, max_dp):
+    """Armour and shields: the defense a hit meets is STR * (100 + types -
+    DP loss % / 4) (146C.c armorStatFactor, shieldStatFactor); INT only
+    counts against spells. So STR with its wear first, INT to break ties
+    (STR + INT put a Wizard Robe, 3/25, over a Cuirass, 7/13, and
+    Bandages, 1/13, over Knuckles, 7/6: the Ogre then hit for ~100)."""
+    loss = (max_dp - dp) * 100 // max_dp if max_dp > 0 else 0
+    return (strength * (400 - loss), intelligence)
+
+
 def buttons(*names):
     mask = 0
     for n in names:
@@ -343,6 +355,7 @@ class Bot:
         self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
         self.fight_target = None   # slot of the enemy the fight aims at
+        self.degenerate_casts = {}  # enemy slot -> Degenerate casts this fight
         self.qa_hp = None          # --qa-hp N, and --qa-hp-room (zone, room) or None
         self.qa_hp_room = None
         self.fight_swap_at = -TARGET_SWAP_GAP
@@ -455,6 +468,7 @@ class Bot:
                 self.log(self.fight_start, "fight started: %d enemies" % self.fight_enemies)
                 self.log(frame, "fight over after %d frames" % (frame - self.fight_start))
                 self.casters.clear()
+                self.degenerate_casts.clear()
                 self.art_job = None
                 self.nav.fight_over()
         self.in_fight = fight
@@ -934,7 +948,7 @@ class Bot:
     def gear_slots(self, s):
         """Equip jobs from the state's "armor" and "shields" (bag order):
         per slot, the unworn item of the slot's category with the best
-        defense STR + INT, when it beats the one worn. MENU3 16C.c lists
+        gear_score, when it beats the one worn. MENU3 16C.c lists
         row 0 = worn, then the unworn ones of that category in bag order,
         so the pick is 1 + its place among them. None without the lists."""
         armor, shields = s.get("armor"), s.get("shields")
@@ -952,8 +966,10 @@ class Bot:
         if swap is not None:
             hands = [next((w[1] for w in s.get("weapons") or [] if w[0] == swap[5]), 0)]
         if free and not any(c in TWO_HANDED for c in hands):
-            best = max(free, key=lambda x: x[3] + x[4])
-            if not worn or best[3] + best[4] > worn[0][3] + worn[0][4]:
+            def score(x):
+                return gear_score(x[3], x[4], x[6], x[7])
+            best = max(free, key=score)
+            if not worn or score(best) > score(worn[0]):
                 index = best[0]
                 slots.append(("shield %d" % best[1], 1, lambda e: True,
                               lambda e, index=index: any(x[0] == index and x[2] for x in self.cur.get("shields") or []),
@@ -963,8 +979,10 @@ class Bot:
             free = [x for x in armor if x[3] == 0 and x[2] == cat]
             if not free:
                 continue
-            best = max(free, key=lambda x: x[4] + x[5])
-            if worn and best[4] + best[5] <= worn[0][4] + worn[0][5]:
+            def score(x):
+                return gear_score(x[4], x[5], x[7], x[8])
+            best = max(free, key=score)
+            if worn and score(best) <= score(worn[0]):
                 continue
             index = best[0]
             slots.append(("%s %d" % (name, best[1]), row, lambda e: True,
@@ -1606,6 +1624,7 @@ class Bot:
                 row = self.spell_wanted(s, target)
                 if row is not None:
                     self.art_job = [frame, row, None, target[0], "square"]
+                    self.degenerate_casts[target[0]] = self.degenerate_casts.get(target[0], 0) + 1
                     self.log(frame, "casting Degenerate on slot %d (MP %s)" % (target[0], s.get("mp")))
                 elif self.art_wanted(s, target) is not None:
                     self.art_job = [frame, self.art_wanted(s, target), None, target[0], "down"]
@@ -1740,7 +1759,8 @@ class Bot:
         return ok[-1] if ok else None
 
     def spell_wanted(self, s, target):
-        """Degenerate (StrDown) on a caster without it: the target's STR is
+        """Degenerate (StrDown) on a caster or a strong enemy (STR >=
+        DEGENERATE_STR) without it: the target's STR is
         its defending stat (146C.c mediatingStat = targetStats->strength):
         the 50/19 Goblin Leaders took 1-5 a hit from every weapon type.
         Returns its row in the Sorcerer list (learned ones in
@@ -1751,7 +1771,9 @@ class Bot:
         e = ev.get(target[0])
         # MP for HEAL_RESERVE Heals stays: in 50/19 five recasts (StrDown
         # wears off) took 35 MP and Ashley died with no HP item and no MP.
-        if (target[0] not in self.casters or DEGENERATE not in learned
+        strong = e is not None and len(e) > 5 and e[5] >= DEGENERATE_STR
+        if ((target[0] not in self.casters and not strong) or DEGENERATE not in learned
+                or self.degenerate_casts.get(target[0], 0) >= DEGENERATE_TRIES
                 or mp[0] < DEGENERATE_MP + HEAL_SPELL_MP * HEAL_RESERVE
                 or s.get("ui") != UI_FREE or s.get("delay", 1) != 0 or e is None or len(e) < 5
                 or e[4] & STR_DOWN or s.get("status", 0) & SILENT):
