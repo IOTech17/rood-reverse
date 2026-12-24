@@ -532,8 +532,8 @@ int pc_bot_state(char* buf, int cap, long frame)
     /* Armour and shields in bag order (MENU3 16C.c equip lists: row 0 the
      * one worn on the slot, then the unworn ones of the slot's category in
      * this order): [inventory index, id, category, limb worn on (0 none,
-     * 7 accessory), defense/STR, defense/INT, material]; shields [index,
-     * id, equipped, STR, INT, material]. Materials (workshops, MENUC
+     * 7 accessory), defense/STR, defense/INT, material, DP, max DP];
+     * shields [index, id, equipped, STR, INT, material, DP, max DP]. Materials (workshops, MENUC
      * 168.c workshopMaterials bit numbers): 1 Wood, 2 Leather, 3 Bronze,
      * 4 Iron, 5 Hagane, 6 Silver, 7 Damascus. */
     len = put(buf, len, cap, ",\"armor\":[");
@@ -545,8 +545,9 @@ int pc_bot_state(char* buf, int cap, long frame)
             continue;
         }
         a = &vs_main_inventory.armor[index - 1];
-        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",", index, a->id,
-            a->category, a->limb, a->strength, a->intelligence, a->material);
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",", index,
+            a->id, a->category, a->limb, a->strength, a->intelligence, a->material,
+            a->currentDp, a->maxDp);
         len = put(buf, len, cap, item);
         first = 0;
     }
@@ -559,15 +560,17 @@ int pc_bot_state(char* buf, int cap, long frame)
             continue;
         }
         sh = &vs_main_inventory.shields[index - 1];
-        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d]", first ? "" : ",", index, sh->base.id,
-            sh->isEquipped, sh->base.strength, sh->base.intelligence, sh->base.material);
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",", index,
+            sh->base.id, sh->isEquipped, sh->base.strength, sh->base.intelligence,
+            sh->base.material, sh->base.currentDp, sh->base.maxDp);
         len = put(buf, len, cap, item);
         first = 0;
     }
     len = put(buf, len, cap, "]");
     /* Every blade in bag order (loose and assembled; the combine lists):
      * [index, id, category, material, assembled weapon (0 loose), STR,
-     * INT, AGI, max DP, max PP, damage type (1 Blunt, 2 Edged, 3 Piercing)]. */
+     * INT, AGI, max DP, max PP, damage type (1 Blunt, 2 Edged, 3 Piercing),
+     * DP, PP]. Damage loses (maxDp - DP) * 100 / maxDp / 4 % (146C.c). */
     len = put(buf, len, cap, ",\"blades\":[");
     first = 1;
     for (i = 0; i < 16; ++i) {
@@ -577,9 +580,10 @@ int pc_bot_state(char* buf, int cap, long frame)
             continue;
         }
         b = &vs_main_inventory.blades[index - 1];
-        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",",
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",",
             index, b->id, b->category, b->material, b->assembledWeaponIndex, b->strength,
-            b->intelligence, b->agility, b->maxDp, b->maxPp, b->damageType);
+            b->intelligence, b->agility, b->maxDp, b->maxPp, b->damageType, b->currentDp,
+            b->currentPp);
         len = put(buf, len, cap, item);
         first = 0;
     }

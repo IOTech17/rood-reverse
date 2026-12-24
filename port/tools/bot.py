@@ -197,7 +197,19 @@ CHAIN_BUTTONS = ("circle", "triangle", "square")
 # (146C.c hpLostFactor), whatever the target's defense; Heavy Shot is 70% of
 # the hit before it (previousHitFactor0): 1-3 on the 50/19 Goblin Leaders,
 # whose defense (120-148) is above Ashley's attack (93-111).
-CHAIN_PREFER = (26, 22, 23)  # Raging Ache, Heavy Shot, Gain Life
+# Temper (28) gives back 2x the previous hit in weapon DP (effect 65,
+# previousHitFactor2): about the wear of one hit (~18 DP), so it keeps a
+# blade from wearing out between workshops.
+CHAIN_PREFER = (26, 28, 22)  # Raging Ache, Temper, Heavy Shot
+# Durability (worn_weapon_swap, repair): score = (STR + blade STR) *
+# (100 + (base - DP loss %) / 4); swap when another weapon beats the one
+# worn by this factor. Staff and crossbow kept for their own uses.
+ASHLEY_STR, WEAPON_BASE = 105, 15
+WORN_SWAP_GAIN = 1.08
+WORN_SWAP_SKIP = (6, 9)  # Staff, Crossbow
+TWO_HANDED = (3, 5, 7, 8, 9)  # 2D10.c vs_mainMenu_weaponHands
+REPAIR_BELOW = 0.9
+WORN_CHECK = 600         # frames between durability checks
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
 # Each chain link raises RISK, and RISK scales Ashley's agility in the hit
@@ -297,6 +309,8 @@ class Bot:
         self.aim_press = 0
         self.aim_down = 0
         self.art_job = None        # [start, list row, frame picked, target slot, L2 + this opens the list]
+        self.repair_job = None
+        self.repaired_in = set()   # workshop rooms repaired in (one try per run)
         self.casters = set()       # enemy slots seen casting spells (until the fight ends)
         self.confirm_frame = 0     # frame of the last attack's confirming Circle
         self.attack_hp = None      # enemy HP total when an attack started
@@ -452,7 +466,8 @@ class Bot:
             self.big_hit = max(self.big_hit, self.big_hit_hp - hp[0])
         self.big_hit_hp = hp[0] if hp else None
         if self.heal_start is None:
-            if self.room_job is not None or self.equip_job is not None or self.map_job is not None:
+            if (self.room_job is not None or self.equip_job is not None or self.map_job is not None
+                    or self.repair_job is not None):
                 return None  # another menu job is under way (its menu may still be opening)
             if (not hp or hp[1] <= 0 or hp[0] <= 0
                     or frame < self.heal_retry or not s.get("items")
@@ -681,6 +696,9 @@ class Bot:
         e = s.get("equip")
         self.cur = s
         if self.equip_job is None:
+            if (not self.equip_wanted and frame % WORN_CHECK == 0 and EQUIP_SLOTS is DEFAULT_EQUIP_SLOTS
+                    and self.worn_weapon_swap(s) is not None):
+                self.equip_wanted = True  # the worn blade lost its edge
             if not self.equip_wanted or e is None or s.get("ui") != UI_FREE or "pos" not in s:
                 return None
             if self.hostile(s, frame):
@@ -765,6 +783,87 @@ class Bot:
             self.equip_job = None
         return 0
 
+    def worn_weapon_swap(self, s):
+        """Durability: a worn blade loses (maxDp - DP) * 100 / maxDp points of
+        weapon damage (146C.c; Fandango at 26% DP lost 73 and hit the 50/19
+        Goblin Leaders for the random 1-5 only). When the worn weapon's
+        score (blade STR, DP loss) is beaten by WORN_SWAP_GAIN by another
+        weapon, equip that one (weapon list row 0 = the one worn, then the
+        others in bag order). Repair in a workshop puts DP back (repair)."""
+        weapons, blades = s.get("weapons"), s.get("blades")
+        if not weapons or not blades or len(blades[0]) < 13:
+            return None
+        def blade(w):
+            return next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
+        def score(w):
+            b = blade(w)
+            if b is None or b[8] <= 0:
+                return 0
+            loss = (b[8] - b[11]) * 100 // b[8]
+            return (ASHLEY_STR + b[5]) * (100 + (WEAPON_BASE - loss) // 4)
+        worn = [w for w in weapons if w[3]]
+        free = [w for w in weapons if not w[3] and w[1] not in WORN_SWAP_SKIP]
+        if not worn or not free:
+            return None
+        best = max(free, key=score)
+        if score(best) <= score(worn[0]) * WORN_SWAP_GAIN:
+            return None
+        bid = best[0]
+        return ("weapon %d" % bid, 0,
+                lambda e: True,
+                lambda e, bid=bid: any(w[0] == bid and w[3] for w in self.cur.get("weapons") or []),
+                1 + free.index(best) + sum(1 for w in weapons if not w[3] and w[1] in WORN_SWAP_SKIP
+                                           and weapons.index(w) < weapons.index(best)), bid)
+
+    def repair(self, s, frame):
+        """In a workshop, when any blade, shield or armour is below
+        REPAIR_BELOW of its max DP: Items > SETUP > REPAIR (14) > YES (29).
+        The game repairs everything at once (MENUC 168.c repairMenu; costs
+        1 PP per 100 DP). Returns the buttons to hold, or None when idle."""
+        def worn():
+            gear = ([(b[11], b[8]) for b in s.get("blades") or [] if len(b) > 12 and b[4]]
+                    + [(a[7], a[8]) for a in s.get("armor") or [] if len(a) > 8 and a[3]]
+                    + [(x[6], x[7]) for x in s.get("shields") or [] if len(x) > 7 and x[2]])
+            return [g for g in gear if g[1] and g[0] < g[1] * REPAIR_BELOW]
+        if self.repair_job is None:
+            room = tuple(s.get("room") or ())
+            if (not s.get("workshop") or room in self.repaired_in or s.get("ui") != UI_FREE
+                    or "pos" not in s or s.get("delay", 1) != 0 or self.hostile(s, frame)):
+                return None
+            if not worn():
+                return None
+            self.repaired_in.add(room)  # one try per visit
+            self.repair_job = {"plan": [("items", 21), ("setup", 14), ("yes", 29)], "k": 0,
+                               "start": None, "press": None, "t0": frame, "before": len(worn())}
+            self.log(frame, "repairing: %d items below %d%% DP" % (len(worn()), REPAIR_BELOW * 100))
+        job = self.repair_job
+        if frame - job["t0"] > ROOM_TIMEOUT or (job["k"] >= len(job["plan"]) and not worn()):
+            if s.get("ui") != UI_FREE:
+                return buttons("cross") if frame % 30 == 0 else 0
+            self.log(frame, "repair %s" % ("done" if not worn() else "failed"))
+            self.repair_job = None
+            return 0
+        if job["start"] is None:
+            there = self.command_row(s, frame, "items")
+            if there is not True:
+                return there
+            job["start"] = job["press"] = frame
+            return buttons("circle")
+        if frame - job["press"] < ROOM_STEP:
+            return 0
+        rows = {r[0]: r[2] for r in s.get("rows") or []}
+        if job["k"] < len(job["plan"]):
+            _, item = job["plan"][job["k"]]
+            if item not in rows:
+                return 0
+            job["press"] = frame
+            if rows[item]:
+                job["k"] += 1
+                return buttons("circle")
+            lit = [r for r in rows if rows[r] and abs(r - item) <= 7 and r != 31]
+            return buttons("down" if not lit or lit[0] < item else "up")
+        return buttons("circle") if frame % 30 == 0 else 0  # "repair complete": close it
+
     def gear_slots(self, s):
         """Equip jobs from the state's "armor" and "shields" (bag order):
         per slot, the unworn item of the slot's category with the best
@@ -775,9 +874,17 @@ class Bot:
         if armor is None or shields is None:
             return None
         slots = []
+        swap = self.worn_weapon_swap(s)
+        if swap is not None:
+            slots.append(swap)
         worn = [x for x in shields if x[2]]
         free = [x for x in shields if not x[2]]
-        if free:
+        # A shield takes a two-handed weapon off (MENU3 16C.c; 2D10.c
+        # vs_mainMenu_weaponHands): none with one in hand, or one coming.
+        hands = [w[1] for w in s.get("weapons") or [] if w[3]]
+        if swap is not None:
+            hands = [next((w[1] for w in s.get("weapons") or [] if w[0] == swap[5]), 0)]
+        if free and not any(c in TWO_HANDED for c in hands):
             best = max(free, key=lambda x: x[3] + x[4])
             if not worn or best[3] + best[4] > worn[0][3] + worn[0][4]:
                 index = best[0]
@@ -1231,6 +1338,9 @@ class Bot:
             equipping = self.equip(s, frame)
             if equipping is not None:
                 return equipping
+            repairing = self.repair(s, frame)
+            if repairing is not None:
+                return repairing
             freeing = self.make_room(s, frame)
             if freeing is not None:
                 return freeing
