@@ -814,7 +814,9 @@ class Bot:
         enemies = self.hostile(s, frame)
         ui = s.get("ui")
         attacking = self.attack_step > 0  # the targeting sphere changes ui
-        if ui == UI_CHEST and s.get("menu") == MENU_LOOT:
+        if s.get("menu") == MENU_LOOT:
+            # (MENUB, wherever it opens: chests (ui 9), a drop in a fight
+            # with the sphere still up (50/4, ui 2), a boss drop (32/3, ui 3).)
             # A chest's item list: take everything, then close it.
             # Closed loop: the PS1 list takes input later than the port's (in
             # PCSX-Redux a Square 30 frames in was ignored), so Square is
@@ -863,7 +865,7 @@ class Bot:
             return buttons("circle") if t >= CHEST_MSG_WAIT and t % 30 == 0 else 0
         if ui != UI_CHEST or s.get("menu") != MENU_NONE:
             self.chest_wait = None
-        if self.loot_start is not None and ui != UI_CHEST:
+        if self.loot_start is not None and s.get("menu") != MENU_LOOT and ui != UI_CHEST:
             self.loot_start = None
             self.equip_wanted = True
             self.log(frame, "chest closed; items now %s" % s.get("items"))
