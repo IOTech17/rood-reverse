@@ -142,6 +142,8 @@ HEAL_MENU_SETTLE = 20   # frames after the item list opens before the first tap
 # 331-334 Vera (Root: "Lowers RISK by 25 points"), seen in the item menu.
 CURE_ITEMS = (323, 324, 325, 326)
 CURE_ITEMS_BEST = (326, 325, 324, 323)  # Cure Potion, Tonic, Bulb, Root
+REST_MP, REST_HP = 40, 0.9  # with no HP item, rest up to this MP and share of HP
+HEAL_BOSS_BELOW = 0.9   # with a boss (SHIELD_FOE_HP) alive, heal below this share
 HEAL_HIT_MARGIN = 10    # heal below the biggest hit seen in the room + this
 HEAL_CRITICAL = 0.3     # in a fight below this share of max HP: a strong item before the Heal spell
 # High RISK raises the damage Ashley takes (a fire breath at RISK 98 took
@@ -617,6 +619,10 @@ class Bot:
                 and room == self.fight_room and frame - self.last_kill < 120:
             self.nav.fights_open.discard(room)  # won after all
             self.log(frame, "the fight of zone %d room %d is won" % room)
+        if (not fight and self.in_fight and room in navigator.BOSS_ROOMS and room not in self.nav.bosses_done
+                and alive == 0 and self.last_hp and frame - self.last_kill < 120):
+            self.nav.bosses_done.add(room)
+            self.log(frame, "boss of zone %d room %d (%s) beaten" % (room + (navigator.BOSS_ROOMS[room],)))
         if fight:
             self.fight_room = room
         self.in_fight = fight
@@ -666,8 +672,11 @@ class Bot:
             self.heal_boost = None
             cures_held = sum(it[1] for it in s["items"] if it[0] in CURE_ITEMS)
             learned = s.get("learned") or []
+            # After a failed cast items come first for a while; with none
+            # held the spell stays (15/6: a cast at 249/269 "did not rise",
+            # then 6000 frames with no Heal and no item; Ashley died at MP 36).
             spell = (HEAL_SPELL in learned and (s.get("mp") or [0])[0] >= HEAL_SPELL_MP
-                     and frame >= self.heal_spell_off)
+                     and (frame >= self.heal_spell_off or not cures_held))
             calm = not self.hostile(s, frame)
             poisoned = s.get("status", 0) & POISON
             if poisoned and not calm and hp[0] >= hp[1] * POISON_FIGHT_ABOVE:
@@ -679,6 +688,13 @@ class Bot:
             # (the Wyvern's breath took 222-239 of 260 at RISK 0: at 199 HP
             # after a bite, the next breath killed Ashley).
             danger = max(hp[1] * HEAL_BELOW, min(self.big_hit + HEAL_HIT_MARGIN, hp[1] * 0.95))
+            if any(e[1] > 0 and e[2] >= SHIELD_FOE_HP for e in s.get("enemies") or []):
+                # A boss: its special can take most of the HP before any hit
+                # was seen here (50/6 from a new game: in at 211/265, the
+                # Wyvern's breath does 222-239; Ashley died in 236 frames).
+                danger = max(danger, hp[1] * HEAL_BOSS_BELOW)
+            elif self.nav.next_to_boss(s.get("room") or ()) is not None and not self.hostile(s, frame):
+                danger = max(danger, hp[1] * HEAL_BOSS_BELOW)  # before the boss's door
             if hp[0] < danger:
                 # Heal (~65 for 6 MP, MP comes back) while MP lasts; items,
                 # strongest first, without it or when HP is critical and a
@@ -693,6 +709,16 @@ class Bot:
                         and (s.get("mp") or [0])[0] < HEAL_SPELL_MP
                         and any(i in MANA_ITEMS for i in ids)):
                     self.heal_items, self.heal_mana = MANA_ITEMS, True
+            elif (DEGENERATE in learned and any(i in MANA_ITEMS for i in ids)
+                    and (s.get("mp") or [0])[0] < DEGENERATE_MP + HEAL_SPELL_MP * HEAL_RESERVE
+                    and any(e[1] > 0 and e[2] >= SHIELD_FOE_HP and len(ev_e) > 5
+                            and ev_e[5] >= DEGENERATE_STR and not ev_e[4] & STR_DOWN
+                            for e in s.get("enemies") or []
+                            for ev_e in [next((x for x in s.get("evasion") or [] if x[0] == e[0]), [])])):
+                # A strong boss without StrDown and too little MP for
+                # Degenerate (50/6: MP 11, the Wyvern killed Ashley; with
+                # Degenerate at once he won): a mana item first.
+                self.heal_items, self.heal_risk, self.heal_mana = MANA_ITEMS, None, True
             elif (poisoned and ANTIDOTE_SPELL in learned and frame >= self.heal_spell_off
                     and (s.get("mp") or [0])[0] >= ANTIDOTE_MP):
                 # Antidote (MP comes back by itself) before the items.
@@ -727,7 +753,10 @@ class Bot:
                 # at RISK 99; left alone, the Lizardman killed Ashley at
                 # the locked door).
                 self.heal_items, self.heal_risk = RISK_ITEMS, risk
-            elif not poisoned and self.boost_items(ids, calm, s.get("mp")):
+            elif (not poisoned and self.boost_items(ids, calm, s.get("mp"))
+                    and not any(e[1] > 0 and e[2] >= SHIELD_FOE_HP for e in s.get("enemies") or [])):
+                # Not with a boss alive (50/6: a grimoire read at 700 away,
+                # in the Wyvern's breath range, ~300 frames for nothing).
                 item = self.boost_items(ids, calm, s.get("mp"))[0]
                 self.heal_items, self.heal_risk = (item,), None
                 self.heal_boost = (item, sum(it[1] for it in s["items"] if it[0] == item), calm)
@@ -1010,6 +1039,7 @@ class Bot:
             return None
         def blade(w):
             return next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
+        boss_next = self.nav.next_to_boss(s.get("room") or ()) is not None
         # A one-handed weapon leaves the hand for the shield, whose STR
         # meets every hit while the weapon is drawn (146C.c shieldStat):
         # count the best shield's STR (with its wear) with it.
@@ -1021,6 +1051,8 @@ class Bot:
                 return 0
             loss = (b[8] - b[11]) * 100 // b[8]
             hand = 0 if w[1] in TWO_HANDED else shield
+            if w[1] in TWO_HANDED and boss_next and s.get("shields"):
+                return 0  # a boss behind the door: the shield on (navigator.BOSS_ROOMS)
             return (ASHLEY_STR + b[5] + hand) * (100 + (WEAPON_BASE - loss) // 4)
         worn = [w for w in weapons if w[3]]
         free = [w for w in weapons if not w[3] and w[1] not in WORN_SWAP_SKIP]
@@ -1070,6 +1102,9 @@ class Bot:
         pick = [w for w in free if w[1] not in TARGET_SWAP_SKIP]
         hp = s.get("hp") or [0, 1]
         boss = any(e[2] >= SHIELD_FOE_HP for e in s.get("enemies") or [] if e[1])
+        tgt = next((e for e in s.get("enemies") or [] if e[0] == self.fight_target), None)
+        if boss and tgt is not None and self.spell_wanted(s, tgt) is not None:
+            return None  # Degenerate first (the swap's menu takes ~600 frames)
         if (s.get("equip") or [0])[0] and (self.big_hit * 2 >= hp[1] or (
                 boss and frame - self.fight_start < SHIELD_PROBE)):
             # No dropping the shield where a hit took half Ashley's HP, nor
@@ -1404,7 +1439,14 @@ class Bot:
         if self.rest_risk is None or s.get("ui") != UI_FREE or "risk" not in s:
             self.resting = None
             return None
-        if (s["risk"] <= self.rest_risk or self.hostile(s, frame) or s.get("carrying")
+        mp, hp = s.get("mp") or [0, 0], s.get("hp") or [0, 1]
+        ids = {i[0] for i in s.get("items") or []}
+        # No HP item left: MP (Heal, 6 a cast) and HP come back while he
+        # stands still, ~1 MP per 90 frames. 50/14: in at MP 11 with no
+        # cure against 3 enemies, Ashley died.
+        weak = (not ids & set(CURE_ITEMS) and "risk" in s
+                and (mp[0] < min(mp[1], REST_MP) or hp[0] < hp[1] * REST_HP))
+        if ((s["risk"] <= self.rest_risk and not weak) or self.hostile(s, frame) or s.get("carrying")
                 or tuple(s.get("room") or ()) in self.left_rooms  # still attacked there
                 # Nor with an enemy alive that the fight ignores (40/13: a
                 # Fire Elemental "out of reach" cast at Ashley while he rested).
@@ -1415,7 +1457,8 @@ class Bot:
             return None
         if self.resting is None:
             self.resting = frame
-            self.log(frame, "resting: RISK %d > %d" % (s["risk"], self.rest_risk))
+            self.log(frame, "resting: RISK %d > %d" % (s["risk"], self.rest_risk) if not weak
+                     else "resting: no HP item, MP %d HP %d" % (mp[0], hp[0]))
         return 0
 
     def time_challenge(self, s, frame):
@@ -2085,6 +2128,11 @@ class Bot:
                 return chaining
             if s.get("event") == 4:
                 self.event_end = frame
+            elif (self.nav.gap is not None and self.nav.gap.get("jumped") is not None
+                  and frame - self.nav.gap["jumped"] < navigator.GAP_AIR):
+                # In the air: no menu (50/18: a RISK item opened mid-jump
+                # stopped Ashley short of the cloudstone, 8 falls in a row).
+                return self.explore(s, frame)
             elif (frame - self.event_end < POST_EVENT and s.get("ui") == UI_FREE and "pos" in s
                     and not self.hostile(s, frame) and not self.room_jobs_due(s)
                     and (s.get("hp") or [1, 1])[0] >= (s.get("hp") or [1, 1])[1] * HEAL_BELOW):
@@ -2381,6 +2429,17 @@ class Bot:
                 self.log(frame, "the weapon hardly hits slot %d and no MP for a spell: leaving the "
                          "enemies of zone %d room %d" % ((target[0],) + tuple(s["room"])))
         if self.art_job is not None and self.art_job[4] in ("circle", "triangle"):
+            return self.art_attack(s, frame, target)
+        if (self.art_job is None and target[2] >= SHIELD_FOE_HP and dist <= SPELL_RANGE
+                and frame >= self.next_attack and self.attack_step == 0
+                and self.spell_wanted(s, target) is not None):
+            # A boss: Degenerate from where Ashley stands, first (50/6: the
+            # Wyvern's breath killed him while he walked in and swapped
+            # weapons; cast at once, he won).
+            self.art_job = [frame, self.spell_wanted(s, target), None, target[0], "square"]
+            self.degenerate_casts[target[0]] = self.degenerate_casts.get(target[0], 0) + 1
+            self.log(frame, "casting Degenerate on the boss in slot %d (distance %d, MP %s)"
+                     % (target[0], dist, s.get("mp")))
             return self.art_attack(s, frame, target)
         if dist <= self.reach or stalled:
             # Attack: circle opens the targeting sphere (the weapon's range),

@@ -21,6 +21,18 @@ STALE_MAX = 120         # frames after a room change the old room's data may sti
 STEP_WALK = 12          # frames a plain walk to the next tile takes at most
 TILE_GIVE_UP = 2        # step timeouts of tries (any start) before a tile counts as out of reach
 PIT_FLOOD_MAX = 120     # a pit flood fill larger than this marks only the tile fallen through (15/8 torrent: 79, 15/6 floor: 209)
+# Rooms to enter before the other new rooms from a room, from the
+# walkthroughs: what lies beyond the others has no way back. 50/9: the
+# Fern Sigil in 50/10 before 50/11 (from 50/11 on the door back to 50/9
+# opens one way only; 50/20 needs the Sigil).
+DOORS_FIRST = {(50, 9): ((50, 10),)}
+# Boss rooms from the walkthroughs: bot.py readies Ashley in the rooms
+# next to them (shield on, HP up) until the boss there is beaten.
+# 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
+# his 265 HP before the first hit.
+BOSS_ROOMS = {(50, 6): "Wyvern"}
+BOARD_FALLS = 8         # falls into the pit from a jump onto a cloudstone before that step is blocked
+RETRY_EVERY = 20000     # frames between retries of failed doors when no work is left
 PLAN_MISS_MAX = 12      # failed crate searches per room and crate layout before giving up
 STEP_TIMEOUT = 40      # frames without reaching the next tile: that step is blocked
 DOOR_PUSH_FRAMES = 90  # frames pushing out of a door tile before giving up on it
@@ -149,7 +161,10 @@ GAP_PAD_TRIES = (1, -1, 2, -2, 0)  # D-pad neighbours to try when facing off the
 # 50/18 Clash of Hyaenas: the platform runs east-west on row 5, the south
 # floor ends at row 9; from the floor edge a jump lands 44 short of it
 # (measured, exp/jump18b.py), from a crate it reaches.
-BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1))]}
+# The 4th field: a crate needed on the tile. Back from the north side
+# (50/19 is a dead end without the Fern Sigil): from (3, 3) south onto the
+# platform at its east stop, the reverse of the gap jump (3, 5) -> (3, 3).
+BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)]}
 BOARD_FLIGHT = 24       # frames from the press to the platform's edge
 BOARD_WINDOW = 28       # platform centre this close to the jump line at landing
 BOARD_TRIES = 3         # falls before the jump is given up
@@ -197,6 +212,7 @@ class Room:
         self.levers_done = set()     # lever tiles already pulled
         self.key = None              # (zone, room)
         self.board_fails = 0         # BOARD_JUMPS falls
+        self.board_falls = 0         # falls into the pit from a BOARD_JUMPS jump (BOARD_FALLS)
 
     def walkable(self, x, z):
         if not (0 <= x < self.w and 0 <= z < self.h):
@@ -251,6 +267,8 @@ class Navigator:
         self.idle_until = 0       # nothing to do: frame of the next look
         self.fights_open = set()  # rooms whose fight bot.py gave up (kept in the memory)
         self.plan_failed = set()  # rooms where no crate plan reached the way on (this run)
+        self.bosses_done = set()  # BOSS_ROOMS whose boss is beaten (bot.py)
+        self.retry_frame = -10 ** 9  # last time failed doors and blocked steps were cleared
         self.plan_misses = {}     # crate layout -> failed plan searches (PLAN_MISS_MAX)
         self.fights_skip = set()  # ... given up in this run (not worth going back yet)
         self.falling = False      # Ashley below every floor (a fall) last frame
@@ -273,7 +291,8 @@ class Navigator:
                 "chests_done": [[list(k), f] for k, f in self.chests_done],
                 "save_tiles": [[list(k), list(v)] for k, v in self.save_tiles.items()],
                 "big_hits": [[sorted(k), v] for k, v in self.big_hits.items()],
-                "fights_open": [list(k) for k in sorted(self.fights_open)]}
+                "fights_open": [list(k) for k in sorted(self.fights_open)],
+                "bosses_done": [list(k) for k in sorted(self.bosses_done)]}
 
     def load(self, data):
         for k, fields in data.get("rooms", []):
@@ -289,6 +308,7 @@ class Navigator:
         for k, f in data.get("chests_done", []):
             self.chests_done.add((tuple(k), f))
         self.fights_open |= {tuple(k) for k in data.get("fights_open", [])}
+        self.bosses_done |= {tuple(k) for k in data.get("bosses_done", [])}
         for k, v in data.get("save_tiles", []):
             self.save_tiles[tuple(k)] = tuple(v)
         for k, v in data.get("big_hits", []):
@@ -361,6 +381,15 @@ class Navigator:
         # y 3000, then -20 HP and back at the room entrance). x and z stay
         # put while falling, so that tile is the hole's: avoid it as a trap.
         falling = "pos" in s and s["pos"][1] > PIT_FALL_Y and key == self.last_room
+        if falling and not self.falling and self.gap is not None and self.gap.get("board"):
+            # A jump onto the cloudstone that fell into the pit (50/18 from
+            # the north: 20 HP a fall, again and again until Ashley died).
+            room.board_falls += 1
+            self.log(s["frame"], "jump onto the cloudstone from %s fell in (%d)"
+                     % (self.gap["start"], room.board_falls))
+            if room.board_falls >= BOARD_FALLS:
+                room.blocked_steps |= {(self.gap["start"], ("cs", self.gap["board"][1], k)) for k in (0, 1)}
+            self.gap = None
         if falling and not self.falling:
             # Every fall puts Ashley back at the door and the room's crates
             # back in place: its recipe starts over (the pit itself is
@@ -573,8 +602,8 @@ class Navigator:
                                 yield g
             return
         x, z = cur
-        for bt, i, _ in BOARD_JUMPS.get(room.key, ()):
-            if cur == bt and cur in room.objects and i < len(room.cloudstones):
+        for bt, i, _, crate in BOARD_JUMPS.get(room.key, ()):
+            if cur == bt and (cur in room.objects or not crate) and i < len(room.cloudstones):
                 yield ("cs", i, 0)
                 yield ("cs", i, 1)
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
@@ -1047,11 +1076,14 @@ class Navigator:
             if self.try_plan(key, room, here):
                 return ("plan",), []
         unknown = [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))]
+        first = DOORS_FIRST.get(tuple(key), ())
         best = None
         for i, d in unknown:
             path = self.find_path(room, here, [(d[0], d[1])])
-            if path is not None and (best is None or len(path) < len(best[1])):
-                best = (i, path)
+            # A room DOORS_FIRST names before the nearest one.
+            rank = (self.dest(key, i, d) not in first, len(path) if path is not None else 0)
+            if path is not None and (best is None or rank < best[2]):
+                best = (i, path, rank)
         if best is not None:
             return ("door", best[0]), best[1]
         room.unreachable |= {i for i, d in unknown}
@@ -1066,6 +1098,18 @@ class Navigator:
         target = self.route_to_unfinished(key, here)
         if target is None:
             target = self.route_to_unfinished(key, here, loose=True)
+        if target is None and self.frame - self.retry_frame > RETRY_EVERY and any(
+                r.failed_doors or r.blocked_steps for r in self.rooms.values()):
+            # Nothing left with doors and steps that once failed: try them
+            # again (50/11's door back to 50/9 "did not open" once; the rest
+            # of Mines B1 beyond it was a dead end without the Fern Sigil).
+            self.retry_frame = self.frame
+            self.log(self.frame, "no work left: retrying failed doors and blocked steps")
+            for r in self.rooms.values():
+                r.failed_doors.clear()
+                r.blocked_steps.clear()
+                r.board_fails = r.board_falls = 0
+            target = self.route_to_unfinished(key, here)
         if target is not None:
             d = room.doors[target]
             path = self.find_path(room, here, [(d[0], d[1])])
@@ -1393,7 +1437,7 @@ class Navigator:
         """Boards, rides or leaves a cloudstone: only while it is docked."""
         nxt = self.path[0]
         if nxt[0] == "cs" and here[0] != "cs":
-            for bt, i, d in BOARD_JUMPS.get(room.key, ()):
+            for bt, i, d, _ in BOARD_JUMPS.get(room.key, ()):
                 if here == bt and nxt[1] == i:
                     return self.board_step(s, frame, room, here, nxt, d)
         target = nxt if nxt[0] == "cs" else here
@@ -1873,6 +1917,14 @@ class Navigator:
         if frame - p["start"] > PLAN_TIMEOUT:
             self.log(frame, "crate plan failed in phase %s" % p["phase"])
             room.failed_plans.add((p["src"], p["dst"]))
+            if p.get("recipe"):
+                # 50/18 entered again from above (the crates reset, Ashley on
+                # the upper level): its first step cannot be done from there
+                # and was tried for 350000 frames. Twice: drop the recipe.
+                room.recipe_fails = getattr(room, "recipe_fails", 0) + 1
+                if room.recipe_fails >= 2:
+                    self.log(frame, "crate recipe of zone %d room %d given up" % tuple(key))
+                    room.recipe_step = len(RECIPES.get(tuple(key), ()))
             self.plan, self.path, self.goal = None, [], None
             return 0
         ph = p["phase"]
@@ -2014,6 +2066,17 @@ class Navigator:
                 return CROSS
             return 0
         return 0
+
+    def next_to_boss(self, key):
+        """A BOSS_ROOMS room not beaten yet behind a door of room key, or None."""
+        room = self.rooms.get(tuple(key))
+        if room is None:
+            return None
+        for i, d in enumerate(room.doors):
+            dest = self.dest(tuple(key), i, d)
+            if dest in BOSS_ROOMS and dest not in self.bosses_done:
+                return dest
+        return None
 
     def outward(self, room, door):
         """World direction from the room into the door tile and beyond."""
