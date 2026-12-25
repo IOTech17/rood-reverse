@@ -272,6 +272,12 @@ CHAIN_RISK_MAX = 20     # no attack chains from this RISK (one link adds ~14;
                         # 50/19 goblins dodge everything from RISK ~25; with
                         # no chains at all RISK still drifts there, slower kills)
 DEFENSE_RISK_MAX = 30   # no defense abilities from this RISK (they raise it too)
+# Fallback: a fight with no kill for this long chains at any RISK (14/0
+# Beast's Domain from New Game: two Lizardmen hit ~100, Heal gives ~65,
+# capped chains did ~12 a hit and the fight went on for 200000 frames;
+# uncapped, an older run killed one in 900 frames).
+CHAIN_UNCAP_AFTER = 5000
+UNTOUCH_RISK_DROP = 40  # RISK fall that makes an "untouchable" enemy worth trying again
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
 DEFENSE_IDS = tuple(range(0x28, 0x36))
 DEFENSE_PREFER = (46, 43, 40)  # Impact Guard, Reflect Damage, Ward: first mapped one is used
@@ -387,6 +393,8 @@ class Bot:
         self.save_menu_seen = None
         self.save_room = None      # --save-room: (zone, room) to save in
         self.save_after = 0        # --save-after: no saving before this frame
+        self.save_every = None     # --save-every: folder for a card copy per room saved in
+        self.saved_rooms = set()   # rooms saved in (--save-every)
         self.zero_hp_since = None  # frame Ashley's HP first read 0 (-1: death counted)
         self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
         self.map_tries = [0, 0]    # chain, defense
@@ -402,6 +410,7 @@ class Bot:
         self.degenerate_casts = {}  # enemy slot -> Degenerate casts this fight
         self.hits_on = {}          # enemy slot -> [HP drops, damage] this fight
         self.untouchable = set()   # enemy slots the weapon almost never hits (LOW_HIT)
+        self.untouch_risk = None   # RISK when the last slot was found untouchable
         self.last_kill = 0
         self.left_rooms = set()    # rooms whose fight was given up
         self.enemy_hp_was = {}
@@ -559,6 +568,16 @@ class Bot:
                 self.reach_floor = MIN_REACH
                 self.art_job = None
                 self.nav.fight_over()
+        if (self.untouchable and self.untouch_risk is not None
+                and (s.get("risk") or 0) <= self.untouch_risk - UNTOUCH_RISK_DROP):
+            # The hit chance was that low at that RISK (14/0: 6% at RISK
+            # 99); with RISK down (Vera items, rest) fight again, else the
+            # enemy left alone hits Ashley while he heals for good.
+            self.log(frame, "RISK down from %d to %s: fighting slots %s again" % (
+                self.untouch_risk, s.get("risk"), sorted(self.untouchable)))
+            self.untouchable.clear()
+            self.untouch_risk = None
+            self.left_rooms.discard(room)
         self.in_fight = fight
         self.stats["frames_in_fight"] += fight
 
@@ -1532,6 +1551,8 @@ class Bot:
         taking them: uncapped, it died in 2939 frames, capped it healed
         through 90000. Unknown counts as agile."""
         ev = {e[0]: e[1] for e in s.get("evasion") or [] if len(e) > 1}
+        if s.get("frame", 0) - max(self.fight_start, self.last_kill) > CHAIN_UNCAP_AFTER:
+            return False
         foe = next((e for e in s.get("enemies") or [] if e[0] == self.fight_target), None)
         if sum(1 for e in s.get("enemies") or [] if e[1] > 0) > 1:
             # Others still to fight: the RISK stays for them (48/5: one chain
@@ -1835,12 +1856,22 @@ class Bot:
     def save(self, s, frame):
         """--save: on the first save point, saves to file 1 of slot 1.
         Returns the buttons to hold, or None when not saving."""
-        if self.save_card is None or self.save_done:
+        if self.save_card is None:
             return None
+        if self.save_done:
+            # --save-every: again on the save point of each new room (a long
+            # run from New Game keeps a card per stage to go back to).
+            room = tuple(s.get("room") or ())
+            if (self.save_every is None or room in self.saved_rooms
+                    or not (s.get("save_point") or room in self.save_tiles)):
+                return None
+            self.save_done, self.save_start, self.save_downs = False, None, 0
+            self.save_step, self.save_menu_seen = 0, None
+            self.save_card_before = self.card_bytes()
         if self.save_start is None:
             if frame < self.save_after:
                 return None
-            if self.stats["deaths"]:
+            if self.stats["deaths"] and self.save_every is None:
                 # A death reloads the last save: saving now would write the
                 # old game (a "post-Wyvern" card held the pre-Wyvern game).
                 if not self.save_done:
@@ -1855,13 +1886,28 @@ class Bot:
             if s.get("workshop") and (self.equip_wanted or self.equip_job is not None):
                 return None  # and wear it (a combined worn piece comes off)
             if not (s.get("save_point") and s.get("ui") == UI_FREE and s.get("delay") == 0):
-                return self.seek_save_point(s, frame) if self.save_room is not None else None
+                if self.save_room is not None:
+                    return self.seek_save_point(s, frame)
+                room = tuple(s.get("room") or ())
+                if (self.save_every is not None and room not in self.saved_rooms
+                        and room in self.save_tiles):
+                    # --save-every: back to this room's save point once seen
+                    # (42/0: Ashley stood on it, the workshop jobs came
+                    # first, then he walked on and never saved).
+                    return self.seek_save_point(s, frame)
+                return None
             self.save_start, self.save_step = frame, 0
             self.log(frame, "saving: opening the menu on save point %d" % s["save_point"])
         t = frame - self.save_start
         if card_has_save(self.save_card) and self.card_bytes() != self.save_card_before:
             self.save_done = True
             self.log(frame, "saved: %s is on the card" % SAVE_NAME.decode())
+            if self.save_every is not None:
+                room = tuple(s.get("room") or ())
+                self.saved_rooms.add(room)
+                copy = os.path.join(self.save_every, "card-%d-%d.mcd" % room)
+                shutil.copyfile(self.save_card, copy)
+                self.log(frame, "card copy: %s" % copy)
             self.backing_out = HEAL_BACK_OUT * 10
             return 0
         if t > SAVE_TIMEOUT or self.save_downs > SAVE_MAX_DOWNS:
@@ -2486,6 +2532,7 @@ class Bot:
             # 48/8: 0-7% on every part (RISK 68); the bot swung and healed
             # through ~150 a hit until it died. Spells (or leave) instead.
             self.untouchable.add(target[0])
+            self.untouch_risk = s.get("risk") or 0
             self.log(frame, "slot %d: weapon hit chance %d%% at best (RISK %s): spells only"
                      % (target[0], max(e[2] for e in mine), s.get("risk")))
         if not parts and self.art_job is not None:
@@ -2693,6 +2740,9 @@ def main():
     p.add_argument("--save-room", metavar="ZONE/ROOM",
                    help="with --save: save only on the save point of this room "
                         "(e.g. 9/17), found by walking the room")
+    p.add_argument("--save-every", action="store_true",
+                   help="with --save: save again on the save point of each new room, "
+                        "and keep a copy of the card per room (OUT/card-ZONE-ROOM.mcd)")
     p.add_argument("--save-after", type=int, default=0, metavar="FRAME",
                    help="with --save: save only from this frame on (e.g. on the way back "
                         "from a boss)")
@@ -2839,6 +2889,8 @@ def main():
     if args.save_room:
         bot.save_room = tuple(int(v) for v in args.save_room.split("/"))
     bot.save_after = args.save_after
+    if args.save_every:
+        bot.save_every = args.out
     bot.load_card = args.load
     if args.nav_memory and os.path.exists(args.nav_memory):
         with open(args.nav_memory) as f:
