@@ -248,6 +248,7 @@ class Navigator:
         self.last_door = None     # (room, door index) last taken
         self.idle_until = 0       # nothing to do: frame of the next look
         self.fights_open = set()  # rooms whose fight bot.py gave up (kept in the memory)
+        self.plan_failed = set()  # rooms where no crate plan reached the way on (this run)
         self.fights_skip = set()  # ... given up in this run (not worth going back yet)
         self.falling = False      # Ashley below every floor (a fall) last frame
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
@@ -1051,6 +1052,8 @@ class Navigator:
             return ("plan",), []
         # Head for the nearest room with work left.
         target = self.route_to_unfinished(key, here)
+        if target is None:
+            target = self.route_to_unfinished(key, here, loose=True)
         if target is not None:
             d = room.doors[target]
             path = self.find_path(room, here, [(d[0], d[1])])
@@ -1062,6 +1065,7 @@ class Navigator:
             if self.try_plan(key, room, here):
                 return ("plan",), []
             room.unreachable.add(target)
+            self.plan_failed.add(tuple(key))
         return None, None
 
     def route_to_room(self, key, goal):
@@ -1085,7 +1089,7 @@ class Navigator:
                     queue.append(dest)
         return None
 
-    def route_to_unfinished(self, key, here=None):
+    def route_to_unfinished(self, key, here=None, loose=False):
         """First door to take from `key` toward the nearest known room that
         still has a reachable-looking door to an unvisited room
         (breadth-first over the doors' destinations). Inside each room only
@@ -1098,6 +1102,12 @@ class Navigator:
             # is done (15/8: the cloudstone across the torrent is reached
             # from a crate): count its doors as reachable.
             if r.recipe_step < len(RECIPES.get(tuple(cur), ())):
+                return True
+            # loose (nothing found otherwise): a room with crates may be
+            # joined by a crate plan (13/15 from 13/16: the door to 13/13 is
+            # 640 up, a stack of crates there reaches it), unless a plan
+            # there failed in this run.
+            if loose and r.objects and tuple(cur) not in self.plan_failed:
                 return True
             return entry == door or self.find_path(r, entry, [door]) is not None
         start = (key, here)

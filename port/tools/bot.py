@@ -686,8 +686,11 @@ class Bot:
                 # can take more than half (the 17/0 dragon's breath took
                 # 148 of 254, Ashley entered at 147).
                 self.heal_items, self.heal_risk = CURE_ITEMS, None
-            elif (risk > RISK_ABOVE and not self.hostile(s, frame)
+            elif (risk > RISK_ABOVE and (not self.hostile(s, frame) or self.risk_blocks_hits(s))
                     and any(i in RISK_ITEMS for i in ids)):
+                # In a fight too when RISK is what stops the hits (14/0: 6%
+                # at RISK 99; left alone, the Lizardman killed Ashley at
+                # the locked door).
                 self.heal_items, self.heal_risk = RISK_ITEMS, risk
             elif not poisoned and self.boost_items(ids, calm, s.get("mp")):
                 item = self.boost_items(ids, calm, s.get("mp"))[0]
@@ -1658,6 +1661,11 @@ class Bot:
         except OSError:
             return None
 
+    def risk_blocks_hits(self, s):
+        """An untouchable enemy at a RISK that Vera items can bring down."""
+        return (bool(self.untouchable) and (s.get("risk") or 0) >= UNTOUCH_RISK_DROP + 20
+                and any(it[0] in RISK_ITEMS for it in s.get("items") or []))
+
     def seek_save_point(self, s, frame):
         """In the --save-room room: walk to the nearest tile not walked yet
         until Ashley stands on the save point. None while fighting or when
@@ -2285,7 +2293,8 @@ class Bot:
                 self.log(frame, "casting an attack spell on slot %d (distance %d, MP %s)"
                          % (target[0], dist, s.get("mp")))
             elif (target[0] in self.untouchable and self.art_job is None and all(e[0] in self.untouchable for e in enemies)
-                    and tuple(s.get("room") or ()) not in self.left_rooms):
+                    and tuple(s.get("room") or ()) not in self.left_rooms
+                    and not self.risk_blocks_hits(s)):
                 # Only enemies the weapon almost never hits and no MP for a
                 # spell (48/8: ~150 a hit on Ashley while he healed until he died):
                 # leave them.
