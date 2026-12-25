@@ -243,6 +243,7 @@ HIT_LANDS = 60          # frames after an attack in which its damage shows
 CASTER_PROBE, CASTER_MIN_HIT = 4, 15  # hits to judge a caster by, least mean damage  # an enemy this low is finished before the casters
 TARGET_SWAP_GAIN = 8     # estimated damage a hit to gain before swapping
 TARGET_SWAP_GAP = 900    # frames between mid-fight swaps
+NO_WEAPON_ROW = 1       # equip list row of the first weapon when none is worn (row 0: the empty hand)
 TARGET_SWAP_SKIP = (9,)  # crossbow: its reach is not the bot's
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
 CHAIN_LATEST = 4        # ... up to window + this (margin 2-10, shrinks with the chain)
@@ -930,17 +931,18 @@ class Bot:
             return (ASHLEY_STR + b[5] + hand) * (100 + (WEAPON_BASE - loss) // 4)
         worn = [w for w in weapons if w[3]]
         free = [w for w in weapons if not w[3] and w[1] not in WORN_SWAP_SKIP]
-        if not worn or not free:
+        if not free:
             return None
         best = max(free, key=score)
-        if score(best) <= score(worn[0]) * WORN_SWAP_GAIN:
+        if worn and score(best) <= score(worn[0]) * WORN_SWAP_GAIN:
             return None
         bid = best[0]
         return ("weapon %d" % bid, 0,
                 lambda e: True,
                 lambda e, bid=bid: any(w[0] == bid and w[3] for w in self.cur.get("weapons") or []),
-                1 + free.index(best) + sum(1 for w in weapons if not w[3] and w[1] in WORN_SWAP_SKIP
-                                           and weapons.index(w) < weapons.index(best)), bid)
+                (1 if worn else NO_WEAPON_ROW) + free.index(best)
+                + sum(1 for w in weapons if not w[3] and w[1] in WORN_SWAP_SKIP
+                      and weapons.index(w) < weapons.index(best)), bid)
 
     def blade_damage(self, b, foe):
         """Estimated damage a hit of blade b (state blades) on foe (state
@@ -985,17 +987,18 @@ class Bot:
             # be worth it (50/10 Leaders, 50/17 Fire Elemental: hits of
             # 45-62, and only Blunt gets through, the mace).
             pick = [w for w in pick if w[1] not in TWO_HANDED]
-        if not worn or not pick:
+        if not pick:
             return None
         best = max(pick, key=damage)
-        if damage(best) < damage(worn[0]) + TARGET_SWAP_GAIN:
+        if worn and damage(best) < damage(worn[0]) + TARGET_SWAP_GAIN:
             return None
         bid = best[0]
         return ("weapon %d" % bid, 0, lambda e: True,
                 lambda e, bid=bid: any(w[0] == bid and w[3] for w in self.cur.get("weapons") or []),
-                1 + free.index(best), bid,
-                "%d (about %d a hit) instead of %d (about %d)" % (
-                    bid, damage(best), worn[0][0], damage(worn[0])))
+                (1 if worn else NO_WEAPON_ROW) + free.index(best), bid,
+                "%d (about %d a hit) instead of %s" % (
+                    bid, damage(best), "%d (about %d)" % (worn[0][0], damage(worn[0])) if worn
+                    else "bare hands (40/13: a shield had taken the two-handed one off)"))
 
     def repair(self, s, frame):
         """In a workshop, when any blade, shield or armour is below
