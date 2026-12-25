@@ -82,6 +82,8 @@ ATTACK_SPELLS = {0x66: 28}  # Spirit Surge
 SPELL_RANGE = 700        # cast at a target this near (spells have a long reach)
 STR_DOWN, SILENT = 0x20, 0x1000  # actor.h statuses       # no art that leaves Ashley below this share of his HP
 ART_WAIT = 300          # frames for an art to play out after it is picked
+POST_EVENT = 240        # frames after a scripted event spent walking on (no menus)
+SWAP_AFTER_FIGHT = 3000  # frames after a fight before the out-of-fight weapon comes back
 LOW_HIT = 10            # a target whose best body part has a lower hit chance: spells
 SPHERE_WAIT = 40        # attack steps for the sphere to list a target
 SPHERE_OPEN = 16        # attack steps before the sphere takes the D-pad
@@ -417,6 +419,9 @@ class Bot:
         self.last_effect = None
         self.nav = navigator.Navigator(self.log)
         self.save_tiles = self.nav.save_tiles  # (zone, room) -> tile of its save point (nav memory)
+        self.big_hits = self.nav.big_hits      # enemy model ids present -> biggest hit seen (nav memory)
+        self.fight_end = -10 ** 9              # frame the last fight ended
+        self.event_end = -10 ** 9              # last frame a scripted event (event 4) ran
         self.held = 0              # buttons sent for the previous frame
         self.chase = None          # [enemy slot, frame, best distance] while approaching
         self.loot_start = None     # frame a chest's item list appeared
@@ -524,6 +529,7 @@ class Bot:
                 self.stats["fights"] += 1
                 self.log(self.fight_start, "fight started: %d enemies" % self.fight_enemies)
                 self.log(frame, "fight over after %d frames" % (frame - self.fight_start))
+                self.fight_end = frame
                 self.casters.clear()
                 self.degenerate_casts.clear()
                 self.hits_on.clear()
@@ -552,8 +558,17 @@ class Bot:
             return None
         if room != self.big_hit_room:
             self.big_hit_room, self.big_hit = room, 0
+        # The same enemies elsewhere hit as hard (40/9-40/10: a Basilisk's
+        # Acid Breath, 213, first seen as the hit that killed Ashley at 213
+        # HP: the room's own record had been reset by the door between).
+        kinds = frozenset(a[1] for a in s.get("actors") or [] if a[0] > 0 and len(a) > 1
+                          and any(e[0] == a[0] and e[1] > 0 for e in s.get("enemies") or []))
         if hp and self.big_hit_hp is not None and hp[0] < self.big_hit_hp:
             self.big_hit = max(self.big_hit, self.big_hit_hp - hp[0])
+            if kinds:
+                self.big_hits[kinds] = max(self.big_hits.get(kinds, 0), self.big_hit)
+        if kinds:
+            self.big_hit = max(self.big_hit, self.big_hits.get(kinds, 0))
         self.big_hit_hp = hp[0] if hp else None
         if self.heal_start is None:
             if (self.room_job is not None or self.equip_job is not None or self.map_job is not None
@@ -786,7 +801,12 @@ class Bot:
         e = s.get("equip")
         self.cur = s
         if self.equip_job is None:
+            # Not with enemies alive in the room (40/9-40/10: each fight put
+            # the spear on and each pause the sword back, ~900 frames of
+            # menus a swap, every few hundred frames).
             if (not self.equip_wanted and frame % WORN_CHECK == 0 and EQUIP_SLOTS is DEFAULT_EQUIP_SLOTS
+                    and not any(e[1] > 0 for e in s.get("enemies") or [])
+                    and frame - self.fight_end > SWAP_AFTER_FIGHT
                     and self.worn_weapon_swap(s) is not None):
                 self.equip_wanted = True  # the worn blade lost its edge
             fight = self.hostile(s, frame)
@@ -1730,6 +1750,15 @@ class Bot:
             chaining = self.chain(s, frame)
             if chaining is not None:
                 return chaining
+            if s.get("event") == 4:
+                self.event_end = frame
+            elif (frame - self.event_end < POST_EVENT and s.get("ui") == UI_FREE and "pos" in s
+                    and not self.hostile(s, frame)):
+                # Just after a scripted event: walk on before any menu job.
+                # 40/9 Snowfly Forest: "This tree looks familiar..." fires
+                # while Ashley stands on its tile; the free frames between
+                # went to equip menus and it fired again for 120000 frames.
+                return self.explore(s, frame)
             saving = self.save(s, frame)
             if saving is not None:
                 return saving

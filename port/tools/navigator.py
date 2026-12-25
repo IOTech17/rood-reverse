@@ -225,6 +225,7 @@ class Navigator:
         self.last_hp = None
         self.chests_done = set()  # (room, chest flag) given up on
         self.save_tiles = {}      # room -> tile of its save point, once stood on
+        self.big_hits = {}        # bot.py: enemy model ids present -> biggest hit on Ashley
         self.path = []
         self.goal = None          # ("door", index) or ("tile", (x, z))
         self.step_start = None    # (tile, frame) the current step began
@@ -251,7 +252,8 @@ class Navigator:
                           for k, r in self.rooms.items()],
                 "links": [[list(k[0]), k[1], list(v)] for k, v in self.links.items()],
                 "chests_done": [[list(k), f] for k, f in self.chests_done],
-                "save_tiles": [[list(k), list(v)] for k, v in self.save_tiles.items()]}
+                "save_tiles": [[list(k), list(v)] for k, v in self.save_tiles.items()],
+                "big_hits": [[sorted(k), v] for k, v in self.big_hits.items()]}
 
     def load(self, data):
         for k, fields in data.get("rooms", []):
@@ -268,6 +270,8 @@ class Navigator:
             self.chests_done.add((tuple(k), f))
         for k, v in data.get("save_tiles", []):
             self.save_tiles[tuple(k)] = tuple(v)
+        for k, v in data.get("big_hits", []):
+            self.big_hits[frozenset(k)] = v
 
     # -- state -------------------------------------------------------------
     def update(self, s):

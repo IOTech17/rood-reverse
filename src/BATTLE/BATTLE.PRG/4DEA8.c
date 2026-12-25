@@ -657,6 +657,14 @@ int vs_battle_script_13_initTextBoxNearActor(u_char* script, UNUSED short slot)
     int speakerActor;
     short i;
 
+#ifdef PLATFORM_PC
+    // The PS1 code takes it from s6, untouched since vs_battle_exec set it
+    // to 2 before calling updateEvent -> runScript -> here. Left as stack
+    // garbage, the PC got 24 (Snowfly Forest "This tree looks familiar...")
+    // and func_800AAD4C read past D_800F4538[17]: a crash, or a text box
+    // that never closed.
+    speakerActor = 2;
+#endif
     getActorScreenPositionAndUpAngle(resolveActorId(getShort(script + 2)), &origin);
 
     origin.vz = ((origin.vz - ONE / 4) & 0xC00) >> 10;
