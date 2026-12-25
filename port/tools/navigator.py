@@ -566,7 +566,11 @@ class Navigator:
                         # A gap jump off the docked platform (50/8: its north
                         # stop is two tiles short of the ledge, over the pit).
                         for g in self.gaps(room, (tx, tz), ph):
-                            yield g
+                            # Straight only: a diagonal jump backs up for a
+                            # run-up, off the platform's far side (50/8: into
+                            # the pit, again and again, until Ashley died).
+                            if g[0] == tx or g[1] == tz:
+                                yield g
             return
         x, z = cur
         for bt, i, _ in BOARD_JUMPS.get(room.key, ()):
@@ -1206,9 +1210,12 @@ class Navigator:
                         if self.path and self.path[0] == self.riding:
                             self.path.pop(0)  # (else ride on to the path's stop)
                         break
-        elif self.riding is not None and "pos" in s and self.riding[1] < len(room.cloudstones):
+        elif (self.riding is not None and "pos" in s and self.riding[1] < len(room.cloudstones)
+              and self.gap is None):
             c = room.cloudstones[self.riding[1]]
-            if max(abs(s["pos"][0] - c[0]), abs(s["pos"][2] - c[2])) > TILE + 32:
+            # (Not during a gap jump: 50/8's jump off the north stop starts
+            # from the platform's edge.)
+            if max(abs(s["pos"][0] - c[0]), abs(s["pos"][2] - c[2])) > 2 * TILE:
                 # Off the platform (15/8: stepped onto the north bank in a
                 # fight; still "riding", the path to the door started from
                 # the platform's far stop and walked Ashley into the torrent).
@@ -1579,6 +1586,17 @@ class Navigator:
         if room.recipe_step >= len(steps):
             return None
         st = steps[room.recipe_step]
+        if st[1] not in room.objects:
+            # Done already (a fall restarts the recipe, but 50/8's fall
+            # leaves the crates as they were): go on from the first later
+            # step whose crate is in place.
+            later = next((j for j in range(room.recipe_step + 1, len(steps))
+                          if steps[j][1] in room.objects), None)
+            if later is not None:
+                self.log(self.frame, "crate recipe of zone %d room %d: resuming at step %d"
+                         % (tuple(key) + (later,)))
+                room.recipe_step = later
+                return self.recipe_plan(key, room)
         if st[1] not in room.objects:
             # A crate the recipe needs is gone (15/0: a strike at an enemy
             # broke one). The game puts a room's crates back when Ashley
