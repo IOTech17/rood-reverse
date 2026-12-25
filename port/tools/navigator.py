@@ -124,13 +124,17 @@ GAP_LONG = 4            # this far only to a tile no higher than the start, and
                         # Walk, 3 holes: Square at the edge, still moving, flies
                         # ~360 and grabs the far edge (exp/walk34.py)
 GAP_UP = 256            # highest target above the start
+GAP_DIAG_RUN = 24       # a diagonal gap jump: pressed this far past the tile's centre
+GAP_DIAG_BACK = 40      # ...after a run-up from this far behind it
+GAP_DOWN = 256          # deepest target below the start (40/23: onto a rock 128 down)
 GAP_DROP = 128          # the tiles crossed are at least this much lower
 GAP_STILL = 3           # frames standing still at the edge before the jump
 GAP_AIR = 60            # frames from the jump to standing on the target (27 measured)
 GAP_RETRY = 10          # frames after the press still on the start tile: not jumped
 # Ashley's facing for a straight jump along each world axis (measured in
 # 9/13: west 1024, east 3072; 38C1C.c facing, 0-4095).
-GAP_FACING = {(-1, 0): 1024, (1, 0): 3072, (0, -1): 0, (0, 1): 2048}
+GAP_FACING = {(-1, 0): 1024, (1, 0): 3072, (0, -1): 0, (0, 1): 2048,
+              (-1, -1): 512, (-1, 1): 1536, (1, 1): 2560, (1, -1): 3584}
 GAP_FACING_ERR = 128    # facing error that still jumps straight enough
 GAP_PAD_TRIES = (1, -1, 2, -2, 0)  # D-pad neighbours to try when facing off the line
 
@@ -566,9 +570,22 @@ class Navigator:
                 t = (x + dx * n, z + dz * n)
                 if not all(room.walkable(*m) and room.height(*m) - h >= GAP_DROP for m in mids):
                     break  # a higher tile in between: no longer gap either
-                if (room.walkable(*t) and 0 <= h - room.height(*t) <= (0 if n >= GAP_LONG else GAP_UP)
-                        and (free or room.height(*mids[-1]) - room.height(*t) > JUMP)):
+                # (Over a pit the tiles in between are never stood on either.)
+                if (room.walkable(*t) and (-GAP_DOWN if n < GAP_LONG else 0) <= h - room.height(*t)
+                        <= (0 if n >= GAP_LONG else GAP_UP)
+                        and (free or all(m in room.pits for m in mids)
+                             or room.height(*mids[-1]) - room.height(*t) > JUMP)):
                     yield t
+        # Diagonal, two tiles (40/23 Forest River: rock to rock over the
+        # river): the three tiles in between all lower.
+        for dx, dz in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            mids = [(x + dx, z + dz), (x + dx, z), (x, z + dz)]
+            t = (x + 2 * dx, z + 2 * dz)
+            if (all(room.walkable(*m) and room.height(*m) - h >= GAP_DROP for m in mids)
+                    and room.walkable(*t) and -GAP_DOWN <= h - room.height(*t) <= GAP_UP
+                    and (free or all(m in room.pits for m in mids)
+                         or room.height(*mids[0]) - room.height(*t) > JUMP)):
+                yield t
 
     def gap_step(self, s, frame, room, here, nxt, ready=None):
         """One frame of a gap jump to nxt: line up on the tile's centre
@@ -577,6 +594,11 @@ class Navigator:
         gap_air holds it until he lands."""
         dx = (nxt[0] > here[0]) - (nxt[0] < here[0])
         dz = (nxt[1] > here[1]) - (nxt[1] < here[1])
+        if s.get("drawn"):
+            # Sheathe first: in battle mode Ashley cannot catch a ledge he
+            # falls short of (40/23: into the river on every try, drawn
+            # because of the enemies across it).
+            return CROSS if frame % 20 < 3 else 0
         if self.camera() is None:  # not known (yet, or again): walk to learn it
             self.gap = None
             return self.move_toward(s, frame, here[0] * TILE + TILE // 2, here[1] * TILE + TILE // 2)
@@ -590,11 +612,34 @@ class Navigator:
         if g["back"] and abs(x - cx) + abs(z - cz) > 24:
             return self.move_toward(s, frame, cx, cz)  # away from the edge before turning
         g["back"] = False
-        if abs((z - cz) if dx else (x - cx)) > 24:
+        if dx and dz:
+            # Diagonal: onto the diagonal line through the tile's centre.
+            if abs((x - cx) * dz - (z - cz) * dx) > 34:
+                g["still"], g["last"] = 0, None
+                return self.move_toward(s, frame, cx, cz)
+        elif abs((z - cz) if dx else (x - cx)) > 24:
             g["still"], g["last"] = 0, None
             return self.move_toward(s, frame, cx if dz else x, cz if dx else z)
         ring = list(PAD_ANGLE)
         g["pad"] = ring[(ring.index(self.pad_toward(dx * 100, dz * 100)) + g["off"]) % len(ring)]
+        if dx and dz:
+            # Diagonal: Ashley does not stop at a corner, he walks off it
+            # (40/23: caught the ledge and climbed back). On the ground,
+            # back up GAP_DIAG_BACK for a run-up, then jump on the way just
+            # past the centre (pressed while still landing from the hop
+            # before, it was lost and he walked off the rock).
+            along = ((x - cx) * dx + (z - cz) * dz) / 1.414
+            if abs(s["pos"][1] - room.height(*here)) > 4:
+                return 0
+            if not g.get("backed"):
+                if along > -GAP_DIAG_BACK:
+                    return self.move_toward(s, frame, cx - dx * GAP_DIAG_BACK * 0.707,
+                                            cz - dz * GAP_DIAG_BACK * 0.707)
+                g["backed"] = True
+            if along < GAP_DIAG_RUN:
+                return g["pad"]
+            g["jumped"] = frame
+            return g["pad"] | SQUARE
         cur = (x, z, s.get("facing"))
         g["still"] = g["still"] + 1 if g["last"] == cur else 0
         g["last"] = cur

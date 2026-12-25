@@ -133,6 +133,8 @@ RISK_ITEMS = (331, 332, 333, 334)
 RISK_ABOVE = 60
 DEATH_FRAMES = 60       # HP at 0 this long is a death (a fall reads 0 a moment)
 HEAL_CALM_BELOW = 0.8   # out of fights, heal below this share of max HP...
+HEAL_CALM_SPELL_BELOW = 0.95  # with the Heal spell (MP comes back): the Earth Dragon's
+                        # first breath (~250 of 279) killed Ashley who came in at ~80%
 HEAL_CALM_CURES = 4     # ...while carrying at least this many cure items
 # Poison (Poison Slime's sneeze, actor.h vsBattleStatusPoison in the stats'
 # statuses): HP drains every second until it wears off; cure it with a
@@ -618,7 +620,7 @@ class Bot:
                 # which comes back by itself, instead of cure items).
                 self.heal_items, self.heal_risk = (HEAL_GRIMOIRE,), None
                 self.log(frame, "reading Grimoire Guerir (Heal)")
-            elif calm and hp[0] < hp[1] * HEAL_CALM_BELOW and spell:
+            elif calm and hp[0] < hp[1] * HEAL_CALM_SPELL_BELOW and spell:
                 self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS, None, True
             elif (hp[0] < hp[1] * HEAL_CALM_BELOW and cures_held >= HEAL_CALM_CURES
                     and calm and not poisoned):
@@ -1307,7 +1309,10 @@ class Bot:
             self.resting = None
             return None
         if (s["risk"] <= self.rest_risk or self.hostile(s, frame) or s.get("carrying")
-                or tuple(s.get("room") or ()) in self.left_rooms):  # still attacked there
+                or tuple(s.get("room") or ()) in self.left_rooms  # still attacked there
+                # Nor with an enemy alive that the fight ignores (40/13: a
+                # Fire Elemental "out of reach" cast at Ashley while he rested).
+                or any(e[1] > 0 for e in s.get("enemies") or [])):
             if self.resting is not None:
                 self.log(frame, "rested: RISK %d" % s["risk"])
             self.resting = None
