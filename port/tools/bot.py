@@ -648,7 +648,11 @@ class Bot:
                 self.untouchable.clear()
                 self.reach_floor = MIN_REACH
                 self.art_job = None
-                self.nav.fight_over()
+                if room not in self.left_rooms:
+                    # (Not for enemies left alone: 51/4's Imps came and went
+                    # every ~100 frames, and each reset wiped the walk to the
+                    # door and its give-up timer for 260000 frames.)
+                    self.nav.fight_over()
         if (self.untouchable and self.untouch_risk is not None
                 and (s.get("risk") or 0) <= self.untouch_risk - UNTOUCH_RISK_DROP):
             # The hit chance was that low at that RISK (14/0: 6% at RISK
