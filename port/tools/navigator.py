@@ -30,7 +30,7 @@ DOORS_FIRST = {(50, 9): ((50, 10),)}
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
 # his 265 HP before the first hit.
-BOSS_ROOMS = {(50, 6): "Wyvern"}
+BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon"}
 BOARD_FALLS = 8         # falls into the pit from a jump onto a cloudstone before that step is blocked
 RETRY_EVERY = 20000     # frames between retries of failed doors when no work is left
 PLAN_MISS_MAX = 12      # failed crate searches per room and crate layout before giving up
@@ -147,6 +147,7 @@ GAP_DOWN = 256          # deepest target below the start (40/23: onto a rock 128
 GAP_DROP = 128          # the tiles crossed are at least this much lower
 GAP_STILL = 3           # frames standing still at the edge before the jump
 GAP_AIR = 60            # frames from the jump to standing on the target (27 measured)
+GAP_FAILS = 3           # falls off one gap jump before it is blocked
 GAP_RETRY = 10          # frames after the press still on the start tile: not jumped
 # Ashley's facing for a straight jump along each world axis (measured in
 # 9/13: west 1024, east 3072; 38C1C.c facing, 0-4095).
@@ -213,6 +214,7 @@ class Room:
         self.key = None              # (zone, room)
         self.board_fails = 0         # BOARD_JUMPS falls
         self.board_falls = 0         # falls into the pit from a BOARD_JUMPS jump (BOARD_FALLS)
+        self.gap_fails = {}          # (start, target) of a gap jump -> falls short of it (GAP_FAILS)
 
     def walkable(self, x, z):
         if not (0 <= x < self.w and 0 <= z < self.h):
@@ -740,10 +742,14 @@ class Navigator:
             g["jumped"] = frame
             return g["pad"] | SQUARE
         cur = (x, z, s.get("facing"))
+        stopped = g["last"] is not None and g["last"][:2] == cur[:2]
         g["still"] = g["still"] + 1 if g["last"] == cur else 0
         g["last"] = cur
         if g["still"] < GAP_STILL:
-            return g["pad"]
+            # Stopped at the edge: let go while the facing settles (held
+            # for ~6 frames there, Ashley stepped off the bank into the
+            # river, 40/23, before the jump was pressed).
+            return 0 if stopped else g["pad"]
         err = ((s.get("facing", 0) - GAP_FACING[(dx, dz)] + 2048) & 0xFFF) - 2048
         if abs(err) > GAP_FACING_ERR:
             # Settled at the edge off the jump line: the camera estimate
@@ -1115,6 +1121,7 @@ class Navigator:
                 r.failed_doors.clear()
                 r.blocked_steps.clear()
                 r.board_fails = r.board_falls = 0
+                r.gap_fails.clear()
             target = self.route_to_unfinished(key, here)
         if target is not None:
             d = room.doors[target]
@@ -1351,8 +1358,15 @@ class Navigator:
                 self.long_gaps = False
             if not ok:
                 # Fell short onto a tile in between: not a gap from here.
+                # Blocked after GAP_FAILS such falls (40/23: one fall into
+                # the river blocked the only way over it for the whole run).
                 if self.gap is not None:
-                    room.blocked_steps.add((self.gap["start"], nxt))
+                    step = (self.gap["start"], nxt)
+                    room.gap_fails[step] = room.gap_fails.get(step, 0) + 1
+                    self.log(frame, "gap jump from %s to %s: landed on %s (%d)"
+                             % (step[0], nxt, here, room.gap_fails[step]))
+                    if room.gap_fails[step] >= GAP_FAILS:
+                        room.blocked_steps.add(step)
                 self.goal, self.path, self.step_start, self.gap = None, [], None, None
                 return 0
             if self.step_start is None or self.step_start[0] != here:

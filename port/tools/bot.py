@@ -142,6 +142,8 @@ HEAL_MENU_SETTLE = 20   # frames after the item list opens before the first tap
 # 331-334 Vera (Root: "Lowers RISK by 25 points"), seen in the item menu.
 CURE_ITEMS = (323, 324, 325, 326)
 CURE_ITEMS_BEST = (326, 325, 324, 323)  # Cure Potion, Tonic, Bulb, Root
+ROOM_SETTLE = 60        # frames after a room change before its fight state counts
+FLEE_BELOW = 0.6        # with no HP item and no MP for Heal, leave a fight below this share of HP
 REST_MP, REST_HP = 40, 0.9  # with no HP item, rest up to this MP and share of HP
 HEAL_BOSS_BELOW = 0.9   # with a boss (SHIELD_FOE_HP) alive, heal below this share
 HEAL_HIT_MARGIN = 10    # heal below the biggest hit seen in the room + this
@@ -433,6 +435,8 @@ class Bot:
         self.last_kill = 0
         self.last_damage = 0       # frame an enemy last lost HP
         self.left_rooms = set()    # rooms whose fight was given up
+        self.came_from = None      # the room before room_now
+        self.flee = None           # (room fled, navigator goal_room and goal_rooms before)
         self.enemy_hp_was = {}
         self.reach_floor = MIN_REACH  # longest distance a hit landed from, this fight
         self.attack_from = None       # (frame, distance) of the last attack started
@@ -500,7 +504,7 @@ class Bot:
             self.stats["rooms"] = len(self.rooms)
             self.log(frame, "entered zone %d room %d" % room)
         if room != self.room_now:
-            self.room_now, self.room_frame = room, frame
+            self.came_from, self.room_now, self.room_frame = self.room_now, room, frame
         sp = s.get("save_point", 0)
         if sp and room and s.get("pos"):
             self.save_tiles[room] = self.nav.tile_of(s["pos"])
@@ -572,6 +576,26 @@ class Bot:
             self.nav.fights_skip.add(room)
             self.log(frame, "no damage dealt for %d frames: leaving the enemies of zone %d room %d"
                      % (FIGHT_NO_DAMAGE, room[0], room[1]))
+        hp = s.get("hp") or [1, 1]
+        if (fight and self.in_fight and room not in self.left_rooms and hp[0] > 0
+                and frame - self.room_frame > ROOM_SETTLE and self.flee is None
+                and hp[0] < hp[1] * FLEE_BELOW
+                and not any(it[0] in CURE_ITEMS for it in s.get("items") or [])
+                and (s.get("mp") or [0])[0] < HEAL_SPELL_MP):
+            # No HP item, no MP for Heal, and hurt: get out and rest (MP and
+            # HP come back in the field; 40/2, 48/8: Ashley fought on with
+            # nothing left and died). Back to the room he came from (its
+            # enemies are dead) until rested (48/8: left alone, the
+            # navigator took him on into the next room's enemies).
+            self.left_rooms.add(room)
+            self.nav.fights_open.add(room)
+            self.nav.fights_skip.add(room)
+            self.log(frame, "nothing left to heal with at %d/%d HP: leaving the enemies of zone %d room %d"
+                     % (hp[0], hp[1], room[0], room[1]))
+            if self.came_from and self.came_from in self.nav.rooms:
+                self.flee = (room, self.nav.goal_room, list(self.nav.goal_rooms))
+                self.nav.goal_room, self.nav.goal_rooms = self.came_from, []
+                self.log(frame, "back to zone %d room %d to rest" % self.came_from)
         if (fight and self.in_fight and room not in self.left_rooms
                 and frame - max(self.fight_start, self.last_kill) > FIGHT_GIVE_UP):
             # No kill for that long (50/10: a Goblin Leader on a 384 ledge
@@ -636,6 +660,14 @@ class Bot:
                 and alive == 0 and self.last_hp and frame - self.last_kill < 120):
             self.nav.bosses_done.add(room)
             self.log(frame, "boss of zone %d room %d (%s) beaten" % (room + (navigator.BOSS_ROOMS[room],)))
+            # A boss's death opens ways (40/22 Earth Dragon: the Snowflies
+            # leave 40/11's door to 40/13; tried before the fight, its
+            # tiles stayed "out of reach" and the forest was left for good).
+            for r in self.nav.rooms.values():
+                r.blocked_steps.clear()
+                r.unreachable.clear()
+                r.failed_doors.clear()
+                r.gap_fails.clear()
         if fight:
             self.fight_room = room
         self.in_fight = fight
@@ -1473,6 +1505,13 @@ class Bot:
                 or any(e[1] > 0 for e in s.get("enemies") or [])):
             if self.resting is not None:
                 self.log(frame, "rested: RISK %d" % s["risk"])
+                if self.flee is not None and not weak:
+                    # Rested after fleeing: the old goal again, and that
+                    # room's enemies may be fought.
+                    fled, self.nav.goal_room, self.nav.goal_rooms = self.flee
+                    self.flee = None
+                    self.left_rooms.discard(fled)
+                    self.nav.fights_skip.discard(fled)
             self.resting = None
             return None
         if self.resting is None:
@@ -1591,6 +1630,14 @@ class Bot:
         if cursor[0] == want:
             return True
         return buttons("down" if want > cursor[0] else "up") if frame % MENU_TAP < 3 else 0
+
+    def next_to_chest(self, s):
+        """A chest (or container) on a tile next to Ashley's."""
+        room = self.nav.rooms.get(tuple(s.get("room") or ()))
+        if room is None or "pos" not in s:
+            return False
+        x, z = self.nav.tile_of(s["pos"])
+        return any(abs(c[0] - x) <= 1 and abs(c[1] - z) <= 1 for c in room.chests)
 
     def hostile(self, s, frame):
         """Enemies to fight (none in a room given up, FIGHT_GIVE_UP): alive, placed, not a lever, not ignored as out
@@ -2379,7 +2426,9 @@ class Bot:
             # swing the weapon, not advance anything.) Put the weapon away
             # first: in battle mode Ashley cannot climb.
             self.attack_step = 0
-            if s.get("drawn") and not self.nav.wants_weapon():
+            if s.get("drawn") and not self.nav.wants_weapon() and not self.next_to_chest(s):
+                # (Not next to a chest: there Cross opens it; 40/23, the
+                # container, opened and closed for 130000 frames.)
                 return buttons("cross") if frame % 20 < 3 else 0
             return self.explore(s, frame)
         if not s.get("drawn"):
