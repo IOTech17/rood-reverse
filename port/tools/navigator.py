@@ -779,6 +779,10 @@ class Navigator:
         # the 40/18 door crossed the 40/8 door's tile; stepping on it left
         # the room, and 40/8 sent Ashley back, 250000 frames).
         avoid = set(avoid) | ({(d[0], d[1]) for d in room.doors} - set(goals) - {start})
+        if start[0] != "cs" and not (0 <= start[0] < room.w and 0 <= start[1] < room.h):
+            # Off the map (40/24: the boss scene moved Ashley before the
+            # room's map came; height() read past the list and crashed).
+            return None
         prev = {start: None}
         queue = collections.deque([start])
         while queue:
@@ -998,6 +1002,9 @@ class Navigator:
         if self.hidden:
             # Enemies hidden until Ashley walks somewhere (14/0 The Beast's
             # Domain: the raised far corner): walk every tile not seen yet.
+            # (Its own search, so the steps given up count here too: 40/24,
+            # a ridge tile tried 14 frames, given up, tried again for good.)
+            doors = {(d[0], d[1]) for d in room.doors}
             prev = {here: None}
             queue = collections.deque([here])
             while queue:
@@ -1009,7 +1016,8 @@ class Navigator:
                         cur = prev[cur]
                     return ("tile",), path[::-1]
                 for nxt in self.neighbours(room, cur, False):
-                    if nxt[0] in ("wall", "cs") or nxt in prev or nxt in room.traps:
+                    if (nxt[0] in ("wall", "cs") or nxt in prev or nxt in room.traps
+                            or nxt in doors or (cur, nxt) in room.blocked_steps):
                         continue
                     prev[nxt] = cur
                     queue.append(nxt)

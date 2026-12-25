@@ -116,6 +116,21 @@ UI_TARGET = 2             # the target sphere (also an enemy spell banner)
 # (Circle get, Square all, Cross end); menus 7 then 14 are the storage
 # container ("Check the container?", then Remove/Store), nothing to loot.
 UI_CHEST, MENU_LOOT, MENU_CONTAINER, MENU_NONE = 9, 12, (7, 14), 63
+# Storing in the container (MENUD 234.c func_80107490): STORE, then per
+# category tab (Left/Right; bot state transfer_cat: 0 weapons, 3 shields,
+# 4 armour) the list in bag order: Circle picks a row, Circle on it again
+# opens STORE/DISCARD/SORT, Circle stores it (the row leaves the list).
+# Cross ends ("Are these the items you want to store?" YES), OK ends the
+# transfer and saves to the card (MENU7 260.c: a cancelled save puts the
+# bag back, so nothing is lost on a failure). Kept: what is worn, plus per
+# armour category the best by gear_score (STORE_ARMOR_KEEP, worn included;
+# one spare to combine), the best shields, the best weapon per damage type.
+STORE_ARMOR_KEEP = {2: 2, 3: 2, 4: 2, 5: 3, 7: 2}  # head, body, legs, arms, accessory
+STORE_SHIELDS_KEEP = 2
+STORE_WEAPONS_KEEP = 5
+STORE_CATS = {"weapons": 0, "shields": 3, "armor": 4}
+STORE_STEP = 30        # frames between presses
+STORE_TIMEOUT = 6000   # give the whole job up after this long (Cross out: nothing moves)
 CHEST_MSG_WAIT = 100   # frames a chest may show no list (a lid opens in 64; 50/1 magic lock: 155)
 HEAL_OPEN_FRAMES = 60   # give up if the menu has not opened by then
 HEAL_PRESS_GAP = 30     # frames between circle presses inside the menu
@@ -127,6 +142,7 @@ HEAL_MENU_SETTLE = 20   # frames after the item list opens before the first tap
 CURE_ITEMS = (323, 324, 325, 326)
 CURE_ITEMS_BEST = (326, 325, 324, 323)  # Cure Potion, Tonic, Bulb, Root
 HEAL_HIT_MARGIN = 10    # heal below the biggest hit seen in the room + this
+HEAL_CRITICAL = 0.3     # in a fight below this share of max HP: a strong item before the Heal spell
 # High RISK raises the damage Ashley takes (a fire breath at RISK 98 took
 # 214 HP in one go): out of fights, lower it with a Vera item.
 RISK_ITEMS = (331, 332, 333, 334)
@@ -236,6 +252,7 @@ WORN_CHECK = 600         # frames between durability checks
 # -7, Edged +35, Piercing +20; the great axe (Edged) did 1-5 a hit).
 FINISH_HP, FINISH_SHARE = 40, 0.2
 TARGET_STICK = 0.7      # a new nearest target must be this much nearer than the one fought
+CASTER_STICK = 15      # HP %: stay on the caster fought unless another is this much lower
 FIGHT_GIVE_UP = 20000   # frames of a fight without a kill before leaving its enemies
 SHIELD_PROBE = 3000      # frames of a boss fight with the shield kept on
 SHIELD_FOE_HP = 300     # an enemy with this max HP: keep the shield on
@@ -428,6 +445,8 @@ class Bot:
         self.held = 0              # buttons sent for the previous frame
         self.chase = None          # [enemy slot, frame, best distance] while approaching
         self.loot_start = None     # frame a chest's item list appeared
+        self.store_job = None      # container storing: dict (store_step)
+        self.store_done = set()    # rooms whose container was tidied
         self.loot_discard_logged = False
         self.chest_wait = None     # frame a chest showed no list yet (ui 9, menu 63)
         self.loot_items = None     # the items when it appeared
@@ -596,9 +615,15 @@ class Bot:
             # after a bite, the next breath killed Ashley).
             danger = max(hp[1] * HEAL_BELOW, min(self.big_hit + HEAL_HIT_MARGIN, hp[1] * 0.95))
             if hp[0] < danger:
-                # Items first, strongest first; Heal (+12-28) only without.
+                # Heal (~65 for 6 MP, MP comes back) while MP lasts; items,
+                # strongest first, without it or when HP is critical and a
+                # Bulb or better is held. (Items first used every cure on the
+                # way: Ashley reached the 40/24 bosses with none, and their
+                # spell drained his MP to 0, so he died with nothing.)
                 have = any(i in CURE_ITEMS for i in ids)
-                self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS_BEST, None, spell and not have
+                strong = any(i in CURE_ITEMS_BEST[:3] for i in ids)
+                item = have and (not spell or (hp[0] < hp[1] * HEAL_CRITICAL and strong))
+                self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS_BEST, None, spell and not item
                 if (not have and not spell and HEAL_SPELL in learned
                         and (s.get("mp") or [0])[0] < HEAL_SPELL_MP
                         and any(i in MANA_ITEMS for i in ids)):
@@ -1508,13 +1533,15 @@ class Bot:
         through 90000. Unknown counts as agile."""
         ev = {e[0]: e[1] for e in s.get("evasion") or [] if len(e) > 1}
         foe = next((e for e in s.get("enemies") or [] if e[0] == self.fight_target), None)
-        if foe is not None and foe[2] >= SHIELD_FOE_HP:
-            return False  # a boss: chains are the damage (50/17 Fire Elemental, agility 108)
         if sum(1 for e in s.get("enemies") or [] if e[1] > 0) > 1:
             # Others still to fight: the RISK stays for them (48/5: one chain
             # on a Zombie Mage took RISK 16 -> 60; the Ghast then showed 25%
-            # and hit for 80-150, and Ashley healed until he died).
+            # and hit for 80-150, and Ashley healed until he died). Bosses
+            # too (40/24: a 14-link chain took RISK 13 -> 100, then Grissom
+            # and the Dark Crusader showed 0% and the bot gave the fight up).
             return True
+        if foe is not None and foe[2] >= SHIELD_FOE_HP:
+            return False  # a lone boss: chains are the damage (50/17 Fire Elemental, agility 108)
         return (self.fight_target is None or self.fight_target not in ev or 0 not in ev
                 or ev[self.fight_target] > ev[0])
 
@@ -1636,6 +1663,175 @@ class Bot:
             self.save_seek.add(t)  # unreachable: do not try it again
         return None
 
+    def store_plan(self, s):
+        """What to put in the container: [(category tab, [list rows,
+        highest first])] (rows highest first: a stored row leaves the list
+        and the ones above keep their place). See STORE_*."""
+        plan = []
+        armor = s.get("armor") or []
+        if armor and all(len(a) > 8 for a in armor):
+            rows = []
+            for cat, keep in STORE_ARMOR_KEEP.items():
+                mine = [i for i, a in enumerate(armor) if a[2] == cat]
+                best = sorted(mine, key=lambda i: gear_score(armor[i][4], armor[i][5],
+                                                             armor[i][7], armor[i][8]), reverse=True)
+                kept = {i for i in mine if armor[i][3]} | set(best[:keep])
+                rows += [i for i in mine if i not in kept]
+            if rows:
+                plan.append((STORE_CATS["armor"], sorted(rows, reverse=True)))
+        shields = s.get("shields") or []
+        if len(shields) > STORE_SHIELDS_KEEP and all(len(x) > 7 for x in shields):
+            best = sorted(range(len(shields)), key=lambda i: gear_score(
+                shields[i][3], shields[i][4], shields[i][6], shields[i][7]), reverse=True)
+            kept = {i for i, x in enumerate(shields) if x[2]} | set(best[:STORE_SHIELDS_KEEP])
+            rows = [i for i in range(len(shields)) if i not in kept]
+            if rows:
+                plan.append((STORE_CATS["shields"], sorted(rows, reverse=True)))
+        weapons, blades = s.get("weapons") or [], s.get("blades") or []
+        if len(weapons) > STORE_WEAPONS_KEEP and blades and len(blades[0]) > 12:
+            def score(w):
+                b = next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
+                if b is None or b[8] <= 0:
+                    return 0
+                loss = (b[8] - b[11]) * 100 // b[8]
+                return (ASHLEY_STR + b[5]) * (100 + (WEAPON_BASE - loss) // 4)
+            def dtype(w):
+                b = next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
+                return b[10] if b else 0
+            order = sorted(range(len(weapons)), key=lambda i: score(weapons[i]), reverse=True)
+            kept = {i for i, w in enumerate(weapons) if w[3]}
+            for d in (1, 2, 3):  # Blunt, Edged, Piercing
+                kept |= set([i for i in order if dtype(weapons[i]) == d][:1])
+            for i in order:
+                if len(kept) >= STORE_WEAPONS_KEEP:
+                    break
+                kept.add(i)
+            rows = [i for i in range(len(weapons)) if i not in kept]
+            if rows:
+                plan.append((STORE_CATS["weapons"], sorted(rows, reverse=True)))
+        return sorted(plan)
+
+    def store_wanted(self, s):
+        """A container is open and something should go in it (only with a
+        card the bot may write: the transfer ends with a save)."""
+        room = tuple(s.get("room") or ())
+        return self.save_card is not None and room not in self.store_done and bool(self.store_plan(s))
+
+    def store_step(self, s, frame):
+        """Runs the container job (store_plan) from the "Check the
+        container?" prompt to the save. Returns buttons, or None when
+        there is no job."""
+        rows = {r[0]: r[2] for r in s.get("rows") or []}
+        room = tuple(s.get("room") or ())
+        j = self.store_job
+        if j is None:
+            plan = self.store_plan(s)
+            j = self.store_job = {"phase": "ask", "t": frame, "plan": plan, "press": frame,
+                                  "card": self.card_bytes(), "bag": self.bag_sizes(s), "saves": 0}
+            self.log(frame, "container: storing %s (bag %s)" % (
+                ", ".join("%s rows %s" % ({0: "weapons", 3: "shields", 4: "armour"}[c], r)
+                          for c, r in plan), j["bag"]))
+        def finish(ok, why):
+            self.store_job = None
+            self.store_done.add(room)
+            self.nav.give_up_chest(s, frame, "a storage container (%s)" % why)
+            self.log(frame, "container: %s; bag %s -> %s" % (why, j["bag"], self.bag_sizes(s)))
+            if not ok:
+                self.backing_out = HEAL_BACK_OUT * 10
+            return 0
+        if frame - j["t"] > STORE_TIMEOUT:
+            return finish(False, "given up in phase %s" % j["phase"])
+        if j["phase"] == "saved":
+            if s.get("ui") == UI_FREE:
+                return finish(True, "stored and saved")
+            return buttons("cross") if frame % 20 == 0 else 0
+        if frame - j["press"] < STORE_STEP:
+            return 0
+        def press(*b):
+            j["press"] = frame
+            return buttons(*b)
+        ph = j["phase"]
+        if ph == "ask":                      # "Check the container?" YES
+            if rows.get(30):
+                j["phase"] = "top"
+                return press("circle")
+            return press("up") if 31 in rows else 0
+        if ph == "top":                      # REMOVE / STORE / OK
+            if rows.get(11):
+                j["phase"] = "tab"
+                return press("circle")
+            return press("down") if 10 in rows else 0
+        if ph == "tab":
+            if not j["plan"]:
+                j["phase"] = "end"
+                return 0
+            cat = j["plan"][0][0]
+            cur = s.get("transfer_cat")
+            if cur is None:
+                return 0
+            if cur != cat:
+                return press("right" if (cat - cur) % 8 <= 4 else "left")
+            j["phase"], j["press"] = "row", frame + 30  # let the list come in
+            return 0
+        if ph == "row":
+            cat, todo = j["plan"][0]
+            if not todo:
+                j["plan"].pop(0)
+                j["phase"] = "tab"
+                return 0
+            cur = (s.get("misc_list") or [None])[0]
+            if cur is None:
+                return 0
+            if cur != todo[0]:
+                return press("down" if cur < todo[0] else "up")
+            j["phase"] = "open"
+            return press("circle")           # pick the row
+        if ph == "open":
+            j["phase"] = "store"
+            return press("circle")           # the same row again: STORE/DISCARD/SORT
+        if ph == "store":
+            if rows.get(32):                 # STORE (first row of the actions)
+                j["plan"][0][1].pop(0)
+                j["phase"] = "row"
+                j["press"] = frame + 30
+                return buttons("circle")
+            # No actions menu (an equipped item says so instead): leave it.
+            self.log(frame, "container: row %d of tab %d not stored" % (j["plan"][0][1][0], j["plan"][0][0]))
+            j["plan"][0][1].pop(0)
+            j["phase"] = "row"
+            return press("cross")
+        if ph == "end":                      # END, then YES
+            j["phase"] = "yes"
+            return press("cross")
+        if ph == "yes":                      # "Are these the items you want to store?"
+            if 32 in rows and 33 in rows:    # YES / NO (the prompt takes ~40 frames)
+                if not rows.get(32):
+                    return press("up")
+                j["phase"] = "ok"
+                j["press"] = frame + 60
+                return buttons("circle")
+            return 0
+        if ph == "ok":                       # back on the top menu, cursor on STORE
+            if 32 in rows or 33 in rows:
+                return 0                     # (the prompt still closing)
+            j["phase"] = "ok2"               # (row 11 stays lit: no check)
+            return press("down")
+        if ph == "ok2":                      # OK: "End item transfer", then the save
+            j["phase"] = "save"
+            return press("circle")
+        if ph == "save":                     # slot 1, file 1, "Overwrite?" YES
+            if self.card_bytes() != j["card"]:
+                j["phase"] = "saved"
+                self.log(frame, "container: saved to the card")
+                return 0
+            j["saves"] += 1
+            return press("up" if j["saves"] > 3 and j["saves"] % 2 == 0 else "circle")
+        return 0
+
+    @staticmethod
+    def bag_sizes(s):
+        return {k: len(s.get(k) or []) for k in ("weapons", "shields", "armor")}
+
     def save(self, s, frame):
         """--save: on the first save point, saves to file 1 of slot 1.
         Returns the buttons to hold, or None when not saving."""
@@ -1727,7 +1923,10 @@ class Bot:
         to the art list after the target screen, with the fight paused).
         Back out with Cross (the heal routine's backing_out)."""
         sig = (tuple(s.get("hp") or ()), tuple(e[1] for e in s.get("enemies", [])))
-        if s.get("ui") == UI_FREE or sig != self.stuck_sig or not s.get("enemies"):
+        if (s.get("ui") == UI_FREE or sig != self.stuck_sig or not s.get("enemies")
+                or self.store_job is not None):
+            # (The container job takes ~3000 frames of menus; 40/23 has
+            # enemies alive across the river, so it looked stuck.)
             self.stuck_sig, self.stuck_since = sig, frame
         elif frame - self.stuck_since > STUCK_FRAMES:
             self.log(frame, "stuck for %d frames in ui %s menu %s: backing out"
@@ -1863,6 +2062,11 @@ class Bot:
             if not taken:
                 return buttons("square") if t >= LOOT_WAIT and (t - LOOT_WAIT) % 30 == 0 else 0
             return buttons("cross") if t % 40 == 0 else 0
+        if self.store_job is not None or (ui == UI_CHEST and s.get("menu") in MENU_CONTAINER
+                                          and self.loot_start is None and self.store_wanted(s)):
+            pad = self.store_step(s, frame)
+            if pad is not None:
+                return pad
         if ui == UI_CHEST and s.get("menu") in MENU_CONTAINER:
             if self.loot_start is None:
                 self.loot_start = frame
@@ -1938,7 +2142,14 @@ class Bot:
         if low:
             target = min(low, key=dist3)
         elif casters:
-            target = min(casters, key=lambda e: (e[1] * 100 // max(1, e[2]), dist3(e)))
+            share = lambda e: e[1] * 100 // max(1, e[2])
+            target = min(casters, key=lambda e: (share(e), dist3(e)))
+            # Sticky too (40/24: Grissom, the Dark Crusader and a third all
+            # cast, all at full HP; the nearest changed every few hundred
+            # frames and each change swapped weapons, ~900 frames a swap).
+            cur = next((e for e in casters if e[0] == self.fight_target), None)
+            if cur is not None and share(cur) <= share(target) + CASTER_STICK:
+                target = cur
         else:
             pool = [e for e in enemies if not weak(e)] or enemies
             target = min(pool, key=dist3)

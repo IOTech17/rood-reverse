@@ -218,6 +218,8 @@ static int room_state(char* buf, int len, int cap)
  *   items     [[id, count], ...] misc (consumable) items carried
  *   misc_list [cursor row, [id, ...]] while an item list is open: the misc
  *             items in list order (only meaningful for the MISC list)
+ *   transfer_cat storage container category tab (0-6 weapons .. misc, 7 the
+ *             transfer list), only while the container menu is open
  *   rows      [[id, y, highlighted], ...] menu rows on screen (the COMMAND
  *             menu is rows 2-9; highlighted marks its cursor)
  *   effect    id of the last action effect requested (D_800F5230.effectId:
@@ -693,6 +695,14 @@ int pc_bot_state(char* buf, int cap, long frame)
             }
             len = put(buf, len, cap, "]]");
         }
+    }
+    if ((vs_battle_menuState.currentMenu & 0x3F) == 14) {
+        /* Storage container (MENUD 234.c func_80107490): the category tab,
+         * (menuCursorRow(vsSubmenuTransferCategory) - 1) & 7: 0-6 weapons,
+         * blades, grips, shields, armor, gems, misc; 7 the transfer list.
+         * vsSubmenuTransferCategory (MAINMENU 58EC.h) is 80. */
+        snprintf(item, sizeof item, ",\"transfer_cat\":%d", (menuCursorRow(80) - 1) & 7);
+        len = put(buf, len, cap, item);
     }
     if (vs_battle_menuItems != NULL) {
         /* Menu rows on screen: [[id, y, highlighted], ...] (vs_battle_menuItems;
