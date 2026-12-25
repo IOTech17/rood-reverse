@@ -487,7 +487,10 @@ int pc_bot_state(char* buf, int cap, long frame)
                 a->stats->limbs[k].types[2], a->stats->limbs[k].types[3]);
             len = put(buf, len, cap, item);
         }
-        snprintf(item, sizeof item, "],%d,%d]", a->stats->statuses, a->stats->strength);
+        /* ... statuses, STR, class (0 Human 1 Beast 2 Undead 3 Phantom 4
+         * Dragon 5 Evil; 7399C.c: Heal, action 96, hurts Undead). */
+        snprintf(item, sizeof item, "],%d,%d,%d]", a->stats->statuses, a->stats->strength,
+            a->stats->enemyClass);
         len = put(buf, len, cap, item);
         first = 0;
     }

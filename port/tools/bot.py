@@ -1482,6 +1482,11 @@ class Bot:
         foe = next((e for e in s.get("enemies") or [] if e[0] == self.fight_target), None)
         if foe is not None and foe[2] >= SHIELD_FOE_HP:
             return False  # a boss: chains are the damage (50/17 Fire Elemental, agility 108)
+        if sum(1 for e in s.get("enemies") or [] if e[1] > 0) > 1:
+            # Others still to fight: the RISK stays for them (48/5: one chain
+            # on a Zombie Mage took RISK 16 -> 60; the Ghast then showed 25%
+            # and hit for 80-150, and Ashley healed until he died).
+            return True
         return (self.fight_target is None or self.fight_target not in ev or 0 not in ev
                 or ev[self.fight_target] > ev[0])
 
@@ -1953,6 +1958,19 @@ class Bot:
         # Leader on a 384 ledge, 5-14 a hit, healing and paralysing Ashley
         # for 54000 frames): an attack spell, from where Ashley stands.
         if (self.art_job is None and self.attack_step == 0 and frame >= self.next_attack
+                and dist <= SPELL_RANGE and self.undead(s, target[0])
+                and HEAL_SPELL in set(s.get("learned") or [])
+                and (s.get("mp") or [0])[0] >= HEAL_SPELL_MP * (1 + HEAL_RESERVE)
+                and s.get("ui") == UI_FREE and s.get("delay", 1) == 0
+                and not s.get("status", 0) & SILENT):
+            # Heal hurts Undead (7399C.c func_800DC484, action 96): ~100 for
+            # 6 MP (48/5: a Ghast, 125 HP, hit Ashley for 52-102 while the
+            # spear found it at 25-57%).
+            self.art_job = [frame, 0, None, target[0], "triangle"]
+            self.stats["spells"] = self.stats.get("spells", 0) + 1
+            self.log(frame, "casting Heal on the Undead in slot %d (distance %d, MP %s)"
+                     % (target[0], dist, s.get("mp")))
+        if (self.art_job is None and self.attack_step == 0 and frame >= self.next_attack
                 and dist <= SPELL_RANGE
                 and (weak(target) or (dist > self.reach and frame - self.chase[1] > CHASE_GIVE_UP))):
             row = self.attack_spell(s)
@@ -1969,7 +1987,7 @@ class Bot:
                 self.left_rooms.add(tuple(s.get("room") or ()))
                 self.log(frame, "the weapon hardly hits slot %d and no MP for a spell: leaving the "
                          "enemies of zone %d room %d" % ((target[0],) + tuple(s["room"])))
-        if self.art_job is not None and self.art_job[4] == "circle":
+        if self.art_job is not None and self.art_job[4] in ("circle", "triangle"):
             return self.art_attack(s, frame, target)
         if dist <= self.reach or stalled:
             # Attack: circle opens the targeting sphere (the weapon's range),
@@ -2113,6 +2131,12 @@ class Bot:
         known = [a for a in ART_IDS[arts[0] % 10] if a in learned]
         ok = [k for k in range(len(known)) if hp[0] - ART_COST[k] > hp[1] * ART_HP_KEEP]
         return ok[-1] if ok else None
+
+    @staticmethod
+    def undead(s, slot):
+        """State evasion entry [..., statuses, STR, class]: class 2 = Undead."""
+        e = next((e for e in s.get("evasion") or [] if e[0] == slot), None)
+        return e is not None and len(e) > 6 and e[6] == 2
 
     def attack_spell(self, s):
         """Row in the Warlock list (learned ones in WARLOCK_SPELLS order) of

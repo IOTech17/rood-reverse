@@ -118,6 +118,9 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("blade.agility", vs_InventoryBlade, agility);
     FIELD("blade.maxDp", vs_InventoryBlade, maxDp);
     FIELD("blade.maxPp", vs_InventoryBlade, maxPp);
+    BITS("blade.damageType", vs_InventoryBlade, damageType);
+    FIELD("blade.currentDp", vs_InventoryBlade, currentDp);
+    FIELD("blade.currentPp", vs_InventoryBlade, currentPp);
     /* Armour and shields (bot_state.c "armor", "shields") */
     FIELD("indices.armor", vs_InventoryIndices, armor[0]);
     FIELD("indices.shields", vs_InventoryIndices, shields[0]);
@@ -130,6 +133,8 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("armor.strength", vs_InventoryArmor, strength);
     FIELD("armor.intelligence", vs_InventoryArmor, intelligence);
     FIELD("armor.material", vs_InventoryArmor, material);
+    FIELD("armor.currentDp", vs_InventoryArmor, currentDp);
+    FIELD("armor.maxDp", vs_InventoryArmor, maxDp);
     FIELD("shield.isEquipped", vs_InventoryShield, isEquipped);
     len += snprintf(buf + len, cap - len, ",\"shield.base\":[%u,%u,0]",
         OFFSET(vs_InventoryShield, base), (unsigned)sizeof(vs_InventoryArmor));
