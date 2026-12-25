@@ -1630,7 +1630,7 @@ class Bot:
             path = self.nav.find_path(room, here, [t])
             if path:
                 if self.nav.camera() is None:
-                    return navigator.PROBE_ORDER[(frame // 20) % 4]
+                    return self.nav.probe(s, frame)
                 return self.nav.move_toward(s, frame, path[0][0] * 128 + 64,
                                             path[0][1] * 128 + 64)
             self.save_seek.add(t)  # unreachable: do not try it again

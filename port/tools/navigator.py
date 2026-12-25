@@ -17,6 +17,8 @@ import math
 
 TILE = 128
 PROBE_FRAMES = 10      # frames a probe direction is held
+STEP_WALK = 12          # frames a plain walk to the next tile takes at most
+TILE_GIVE_UP = 2        # step timeouts of tries (any start) before a tile counts as out of reach
 STEP_TIMEOUT = 40      # frames without reaching the next tile: that step is blocked
 DOOR_PUSH_FRAMES = 90  # frames pushing out of a door tile before giving up on it
 BLOCKED = "5"
@@ -210,6 +212,10 @@ class Navigator:
     def __init__(self, log):
         self.log = log
         self.rooms = collections.defaultdict(Room)
+        self.update_key = None    # room key of the last update (room-change frame: stale data)
+        self.probe_last, self.probe_flip, self.probe_flip_at = None, 0, -10 ** 9  # probe()
+        self.step_from = set()    # tiles the current step was tried from
+        self.step_tries = collections.Counter()  # tile -> frames of tries past STEP_WALK (this room)
         self.links = {}           # (room, door index) -> room it leads to
         self.acc = {1: (0.0, 0.0, 0.0), -1: (0.0, 0.0, 0.0)}  # camera samples per sign
         self.sign = None
@@ -286,6 +292,14 @@ class Navigator:
         key = tuple(s.get("room", (0, 0)))
         room = self.rooms[key]
         room.key = key
+        # The frame the room id changes still carries the old room's map and
+        # doors (40/16 -> 40/8: each pass through the door wrote one room's
+        # doors into the other, and the planner kept picking that door).
+        stale = self.update_key is not None and key != self.update_key
+        self.update_key = key
+        if stale:
+            s = {k: v for k, v in s.items()
+                 if k not in ("map", "doors", "lockdoors", "chests", "cloudstones", "actors")}
         if "map" in s:
             room.w, room.h, room.tiles = s["map"]["w"], s["map"]["h"], s["map"]["tiles"]
             room.heights = s["map"].get("heights", [])
@@ -392,6 +406,8 @@ class Navigator:
             # The camera may differ here: keep the estimate, but let new
             # samples outweigh it quickly.
             self.acc = {g: (a[0] * 0.2, a[1] * 0.2, a[2] * 0.2) for g, a in self.acc.items()}
+            self.probe_last = None
+            self.step_tries.clear()
         elif "map" in s:
             # The map changed (the room's data finished loading, a crate
             # moved, a door opened): plan again.
@@ -468,9 +484,28 @@ class Navigator:
         """Buttons to walk toward a world point. While the camera is not
         known, walks in turn in different directions to learn it."""
         if self.camera() is None:
-            probe = PROBE_ORDER[(frame // PROBE_FRAMES) % len(PROBE_ORDER)]
-            return probe
+            return self.probe(s, frame)
         return self.pad_toward(target_x - s["pos"][0], target_z - s["pos"][2])
+
+    def probe(self, s, frame):
+        """A D-pad direction to learn the camera, in turn. Just in through
+        a door Ashley stands on its tile: a probe that heads back to a door
+        (under 1.5 tiles away, getting nearer) skips to the next direction
+        (40/16 <-> 40/8: the probe walked him back out at once in both rooms,
+        250000 frames). (Not a flip: then one direction never came, and
+        left/right alone never settle the camera's sign.)"""
+        room = self.rooms.get(tuple(s.get("room") or ()))
+        prev, pos = self.probe_last, (s["pos"][0], s["pos"][2]) if "pos" in s else None
+        self.probe_last = pos
+        if room is not None and prev is not None and pos is not None and frame >= self.probe_flip_at + 8:
+            for d in room.doors:
+                cx, cz = d[0] * TILE + TILE // 2, d[1] * TILE + TILE // 2
+                now, before = math.hypot(cx - pos[0], cz - pos[1]), math.hypot(cx - prev[0], cz - prev[1])
+                if now < TILE * 1.5 and now < before - 1:
+                    self.probe_flip += 1
+                    self.probe_flip_at = frame
+                    break
+        return PROBE_ORDER[(frame // PROBE_FRAMES + self.probe_flip) % len(PROBE_ORDER)]
 
     # -- paths ---------------------------------------------------------------
     @staticmethod
@@ -1211,12 +1246,31 @@ class Navigator:
         # A door step is timed by the door: turning to face it may move
         # Ashley to the next tile, and the clock must not start again (a
         # door latched from the other side, 15/12 -> 15/3, was tried forever).
-        step_key = ("door", nxt) if door else here
+        # Timed by the target too: drifting between tiles while trying it
+        # must not restart the clock (40/16: the climb from (11,6) onto
+        # (10,7) failed for 250000 frames, Ashley going (11,6) <-> (10,6)).
+        step_key = ("door", nxt) if door else ("step", nxt)
         if self.step_start is None or self.step_start[0] != step_key:
             self.step_start = (step_key, frame)
-        elif frame - self.step_start[1] > timeout:
-            # Cannot get there from here (a ledge, an object): avoid the step.
-            room.blocked_steps.add((here, nxt))
+            self.step_from = set()
+        self.step_from.add(here)
+        if not door and frame - self.step_start[1] > STEP_WALK:
+            # Time on a tile beyond a plain walk there adds up over tries
+            # from anywhere: past TILE_GIVE_UP step timeouts the tile is out
+            # of reach (40/16: the ridge, tried from tile after tile, and
+            # two first steps taking turns restarted each clock).
+            self.step_tries[nxt] += 1
+            if self.step_tries[nxt] > timeout * TILE_GIVE_UP:
+                room.blocked_steps |= {((nxt[0] + dx, nxt[1] + dz), nxt)
+                                       for dx in (-1, 0, 1) for dz in (-1, 0, 1)}
+                self.log(frame, "tile %s of zone %d room %d out of reach (%d frames of tries)"
+                         % ((nxt,) + room.key + (self.step_tries[nxt],)))
+                self.goal, self.path, self.step_start = None, [], None
+                return 0
+        if frame - self.step_start[1] > timeout:
+            # Cannot get there from here (a ledge, an object): avoid the step
+            # (from every tile it was tried from).
+            room.blocked_steps |= {(t, nxt) for t in self.step_from}
             if door:
                 room.failed_doors |= {i for i, d in enumerate(room.doors) if (d[0], d[1]) == nxt}
                 self.log(frame, "door object at %s does not open" % (nxt,))
@@ -1701,7 +1755,7 @@ class Navigator:
         if quadrant(s.get("facing", 0)) == target_quad:
             return None
         if self.camera() is None:  # walk around first: the D-pad mapping is not known yet
-            return PROBE_ORDER[(frame // PROBE_FRAMES) % len(PROBE_ORDER)]
+            return self.probe(s, frame)
         return self.pad_toward(*QUAD_STEP[target_quad]) if frame % 4 == 0 else 0
 
     def jump_line_up(self, s, frame, here, nxt):
