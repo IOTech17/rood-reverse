@@ -326,6 +326,18 @@ def card_has_save(path):
         return False
 
 
+def weapon_points(b, enemy_class):
+    """What a blade's use adds to weaponDamage (146C.c, ~line 11445): its
+    class points against the target's class (state evasion[6]; None:
+    unknown), its Physical affinity, and PP * factor / max PP (D_800E82F4:
+    100, 50 for crossbows). weaponDamage / 4 + 100 is the attack's %."""
+    if len(b) < 15:
+        return 0
+    pp = b[12] * (50 if b[2] == 9 else 100) // b[9] if b[9] > 0 else 0
+    klass = b[13][enemy_class] if enemy_class is not None and 0 <= enemy_class < 6 else 0
+    return klass + b[14][0] + pp
+
+
 def gear_score(strength, intelligence, dp, max_dp):
     """Armour and shields: the defense a hit meets is STR * (100 + types -
     DP loss % / 4) (146C.c armorStatFactor, shieldStatFactor); INT only
@@ -464,6 +476,7 @@ class Bot:
         self.loot_start = None     # frame a chest's item list appeared
         self.store_job = None      # container storing: dict (store_step)
         self.store_done = set()    # rooms whose container was tidied
+        self.removed_in = set()    # workshops whose container was checked for forge partners
         self.loot_discard_logged = False
         self.chest_wait = None     # frame a chest showed no list yet (ui 9, menu 63)
         self.loot_items = None     # the items when it appeared
@@ -1049,7 +1062,7 @@ class Bot:
             b = blade(w)
             if b is None or b[8] <= 0:
                 return 0
-            loss = (b[8] - b[11]) * 100 // b[8]
+            loss = (b[8] - b[11]) * 100 // b[8] - weapon_points(b, None)
             hand = 0 if w[1] in TWO_HANDED else shield
             if w[1] in TWO_HANDED and boss_next and s.get("shields"):
                 return 0  # a boss behind the door: the shield on (navigator.BOSS_ROOMS)
@@ -1076,7 +1089,8 @@ class Bot:
         weaponDamage = 100 + (base - DP loss %) / 4; defense = (target STR
         - 20) * (100 + its limbs' mean defense vs the blade's damage type)."""
         loss = (b[8] - b[11]) * 100 // b[8] if b[8] > 0 else 100
-        attack = (ASHLEY_STR + b[5]) * (100 + (WEAPON_BASE - loss) // 4) / 100
+        klass = foe[6] if len(foe) > 6 else None
+        attack = (ASHLEY_STR + b[5]) * (100 + (WEAPON_BASE + weapon_points(b, klass) - loss) // 4) / 100
         limbs = [l for l in foe[3] if l[0] > 0] or foe[3]
         resist = sum(l[2 + b[10]] for l in limbs) / len(limbs)  # l[3..5]: Blunt, Edged, Piercing
         strength = foe[5] if len(foe) > 5 else 100
@@ -1308,6 +1322,12 @@ class Bot:
             if (not s.get("workshop") or room in self.forged_in or self.repair_job is not None
                     or s.get("ui") != UI_FREE or "pos" not in s or s.get("delay", 1) != 0
                     or self.hostile(s, frame) or self.equip_job is not None):
+                return None
+            if self.remove_due(s):
+                # The workshop's container first: blades stored there may
+                # pair with the bag's (Bronze + Iron of one type = Hagane).
+                self.nav.chests_done -= {(room, c[5]) for c in self.nav.rooms[room].chests
+                                         if len(c) > 5}
                 return None
             plan = self.forge_plan(s)
             if plan is None or self.forge_count >= FORGE_MAX:
@@ -1832,7 +1852,7 @@ class Bot:
                 b = next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
                 if b is None or b[8] <= 0:
                     return 0
-                loss = (b[8] - b[11]) * 100 // b[8]
+                loss = (b[8] - b[11]) * 100 // b[8] - weapon_points(b, None)
                 return (ASHLEY_STR + b[5]) * (100 + (WEAPON_BASE - loss) // 4)
             def dtype(w):
                 b = next((b for b in blades if b[4] and b[1] == w[0] and b[2] == w[1]), None)
@@ -1851,10 +1871,44 @@ class Bot:
         return sorted(plan)
 
     def store_wanted(self, s):
-        """A container is open and something should go in it (only with a
-        card the bot may write: the transfer ends with a save)."""
+        """A container is open and something should go in it, or out of it
+        for the forge (remove_due) (only with a card the bot may write: the
+        transfer ends with a save)."""
         room = tuple(s.get("room") or ())
-        return self.save_card is not None and room not in self.store_done and bool(self.store_plan(s))
+        return self.save_card is not None and (
+            self.remove_due(s) or (room not in self.store_done and bool(self.store_plan(s))))
+
+    def remove_due(self, s):
+        """In a workshop not checked yet: look in its container for forge
+        partners (remove_plan), once per run, with a card to save to."""
+        room = tuple(s.get("room") or ())
+        return (self.save_card is not None and bool(s.get("workshop")) and forge.available()
+                and room not in self.removed_in and room in self.nav.rooms
+                and bool(self.nav.rooms[room].chests))
+
+    def remove_plan(self, s):
+        """Container weapons (state store_weapons, REMOVE list rows) whose
+        blade, combined here with a bag blade of the same category, gives a
+        better material (Bronze + Iron = Hagane; MENUC 168.c combine,
+        forge.py), while weapon slots are free. Rows highest first."""
+        ws = s.get("workshop") or 0
+        bag = [b for b in s.get("blades") or [] if len(b) > 12]
+        free = 8 - len(s.get("weapons") or [])
+        rows = []
+        for c in s.get("store_weapons") or []:
+            if len(rows) >= free:
+                break
+            cb = [0, c[2], c[3], c[4], 1, c[5], 0, 0, c[8], 0, c[6], c[7], 0]
+            if not forge.works(ws, cb[3]):
+                continue
+            for b in bag:
+                if b[2] != cb[2] or not forge.works(ws, b[3]):
+                    continue
+                if any(forge.combine_blades(x, y)["material"] > max(b[3], cb[3])
+                       for x, y in ((b, cb), (cb, b))):
+                    rows.append(c[0])
+                    break
+        return sorted(rows, reverse=True)
 
     def store_step(self, s, frame):
         """Runs the container job (store_plan) from the "Check the
@@ -1864,12 +1918,18 @@ class Bot:
         room = tuple(s.get("room") or ())
         j = self.store_job
         if j is None:
-            plan = self.store_plan(s)
+            remove = self.remove_due(s)
+            plan = [(STORE_CATS["weapons"], None)] if remove else self.store_plan(s)
             j = self.store_job = {"phase": "ask", "t": frame, "plan": plan, "press": frame,
-                                  "card": self.card_bytes(), "bag": self.bag_sizes(s), "saves": 0}
-            self.log(frame, "container: storing %s (bag %s)" % (
-                ", ".join("%s rows %s" % ({0: "weapons", 3: "shields", 4: "armour"}[c], r)
-                          for c, r in plan), j["bag"]))
+                                  "card": self.card_bytes(), "bag": self.bag_sizes(s), "saves": 0,
+                                  "remove": remove}
+            if remove:
+                self.removed_in.add(room)
+                self.log(frame, "container: looking for forge partners (bag %s)" % j["bag"])
+            else:
+                self.log(frame, "container: storing %s (bag %s)" % (
+                    ", ".join("%s rows %s" % ({0: "weapons", 3: "shields", 4: "armour"}[c], r)
+                              for c, r in plan), j["bag"]))
         def finish(ok, why):
             self.store_job = None
             self.store_done.add(room)
@@ -1882,7 +1942,7 @@ class Bot:
             return finish(False, "given up in phase %s" % j["phase"])
         if j["phase"] == "saved":
             if s.get("ui") == UI_FREE:
-                return finish(True, "stored and saved")
+                return finish(True, "taken out and saved" if j["remove"] else "stored and saved")
             return buttons("cross") if frame % 20 == 0 else 0
         if frame - j["press"] < STORE_STEP:
             return 0
@@ -1896,10 +1956,13 @@ class Bot:
                 return press("circle")
             return press("up") if 31 in rows else 0
         if ph == "top":                      # REMOVE / STORE / OK
-            if rows.get(11):
+            want = 10 if j["remove"] else 11
+            if rows.get(want):
                 j["phase"] = "tab"
                 return press("circle")
-            return press("down") if 10 in rows else 0
+            if 10 in rows:
+                return press("up" if j["remove"] else "down")
+            return 0
         if ph == "tab":
             if not j["plan"]:
                 j["phase"] = "end"
@@ -1912,6 +1975,17 @@ class Bot:
                 return press("right" if (cat - cur) % 8 <= 4 else "left")
             j["phase"], j["press"] = "row", frame + 30  # let the list come in
             return 0
+        if ph == "row" and j["remove"] and j["plan"][0][1] is None:
+            if s.get("store_weapons") is None:
+                return 0
+            todo = self.remove_plan(s)
+            names = {c[0]: c[2] for c in s["store_weapons"]}
+            self.log(frame, "container: %s" % (
+                "taking out blade %s for the forge" % [names[r] for r in todo] if todo
+                else "nothing to take out for the forge (%d weapons stored)" % len(s["store_weapons"])))
+            if not todo:
+                return finish(False, "nothing taken out")
+            j["plan"][0] = (j["plan"][0][0], todo)
         if ph == "row":
             cat, todo = j["plan"][0]
             if not todo:
@@ -1935,7 +2009,8 @@ class Bot:
                 j["press"] = frame + 30
                 return buttons("circle")
             # No actions menu (an equipped item says so instead): leave it.
-            self.log(frame, "container: row %d of tab %d not stored" % (j["plan"][0][1][0], j["plan"][0][0]))
+            self.log(frame, "container: row %d of tab %d not %s" % (
+                j["plan"][0][1][0], j["plan"][0][0], "taken out" if j["remove"] else "stored"))
             j["plan"][0][1].pop(0)
             j["phase"] = "row"
             return press("cross")
@@ -1953,7 +2028,12 @@ class Bot:
         if ph == "ok":                       # back on the top menu, cursor on STORE
             if 32 in rows or 33 in rows:
                 return 0                     # (the prompt still closing)
-            j["phase"] = "ok2"               # (row 11 stays lit: no check)
+            # (row 11 stays lit: no check; after REMOVE the cursor is one
+            # row higher, so OK is two rows down)
+            j["phase"] = "ok1" if j["remove"] else "ok2"
+            return press("down")
+        if ph == "ok1":
+            j["phase"] = "ok2"
             return press("down")
         if ph == "ok2":                      # OK: "End item transfer", then the save
             j["phase"] = "save"

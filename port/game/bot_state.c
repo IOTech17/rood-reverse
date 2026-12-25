@@ -16,6 +16,9 @@
 #include "src/SLUS_010.40/gameFlags.h"
 #include "src/SLUS_010.40/gameState.h"
 #include "src/SLUS_010.40/actions.h"
+#include "src/SLUS_010.40/inventory.h"
+
+extern vs_Container* vs_menuD_containerData; /* MENUD 234.c */
 #include "pc_platform.h"
 #include "pc_pad.h"
 
@@ -69,6 +72,20 @@ static int put(char* buf, int len, int cap, const char* text)
     }
     buf[len] = '\0';
     return len;
+}
+
+/* Appends "[classes 0-5],[affinities 0-6]]" of a blade: class points
+ * (Human, Beast, Undead, Phantom, Dragon, Evil) and affinity points
+ * (Physical, Air, Fire, Earth, Water, Light, Dark), which grow with use
+ * and add to the damage against that class or element. */
+static int put_points(char* buf, int len, int cap, const signed char* classes,
+    const signed char* affinities)
+{
+    char item[96];
+    snprintf(item, sizeof item, "[%d,%d,%d,%d,%d,%d],[%d,%d,%d,%d,%d,%d,%d]]", classes[0],
+        classes[1], classes[2], classes[3], classes[4], classes[5], affinities[0], affinities[1],
+        affinities[2], affinities[3], affinities[4], affinities[5], affinities[6]);
+    return put(buf, len, cap, item);
 }
 
 /* Floor height at the centre of a tile, as getTerrainHeight (146C.c) reads
@@ -221,6 +238,12 @@ static int room_state(char* buf, int len, int cap)
  *             items in list order (only meaningful for the MISC list)
  *   transfer_cat storage container category tab (0-6 weapons .. misc, 7 the
  *             transfer list), only while the container menu is open
+ *   store_weapons the container's weapons (REMOVE list order), with it:
+ *             [position, index, blade id, category, material, STR, damage
+ *             type, DP, max DP, [classes], [affinities]]
+ *   (blades entries end with [classes 0-5], [affinities 0-6]: Human, Beast,
+ *             Undead, Phantom, Dragon, Evil; Physical, Air, Fire, Earth,
+ *             Water, Light, Dark points, which grow with use)
  *   rows      [[id, y, highlighted], ...] menu rows on screen (the COMMAND
  *             menu is rows 2-9; highlighted marks its cursor)
  *   effect    id of the last action effect requested (D_800F5230.effectId:
@@ -642,11 +665,12 @@ int pc_bot_state(char* buf, int cap, long frame)
             continue;
         }
         b = &vs_main_inventory.blades[index - 1];
-        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",",
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,", first ? "" : ",",
             index, b->id, b->category, b->material, b->assembledWeaponIndex, b->strength,
             b->intelligence, b->agility, b->maxDp, b->maxPp, b->damageType, b->currentDp,
             b->currentPp);
         len = put(buf, len, cap, item);
+        len = put_points(buf, len, cap, b->classes, b->affinities);
         first = 0;
     }
     len = put(buf, len, cap, "]");
@@ -722,6 +746,36 @@ int pc_bot_state(char* buf, int cap, long frame)
          * vsSubmenuTransferCategory (MAINMENU 58EC.h) is 80. */
         snprintf(item, sizeof item, ",\"transfer_cat\":%d", (menuCursorRow(80) - 1) & 7);
         len = put(buf, len, cap, item);
+        if (vs_menuD_containerData != NULL
+            && in_ram(vs_menuD_containerData, sizeof *vs_menuD_containerData)) {
+            /* What the container holds (MENUD 234.c vs_menuD_containerData,
+             * read from the card's save): weapons in container order (the
+             * REMOVE list), [position, index, blade id, category, material,
+             * STR, damage type, DP, max DP, [classes], [affinities]]. */
+            vs_Container* c = vs_menuD_containerData;
+            len = put(buf, len, cap, ",\"store_weapons\":[");
+            first = 1;
+            for (i = 0; i < 32; ++i) {
+                int index = c->indices.weapons[i];
+                vs_InventoryWeapon* w;
+                vs_InventoryBlade* b;
+                if (index == 0 || index > 32) {
+                    continue;
+                }
+                w = &c->data.weapons[index - 1];
+                if (w->blade == 0 || w->blade > 64) {
+                    continue;
+                }
+                b = &c->data.blades[w->blade - 1];
+                snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,", first ? "" : ",", i,
+                    index, b->id, b->category, b->material, b->strength, b->damageType,
+                    b->currentDp, b->maxDp);
+                len = put(buf, len, cap, item);
+                len = put_points(buf, len, cap, b->classes, b->affinities);
+                first = 0;
+            }
+            len = put(buf, len, cap, "]");
+        }
     }
     if (vs_battle_menuItems != NULL) {
         /* Menu rows on screen: [[id, y, highlighted], ...] (vs_battle_menuItems;
