@@ -24,8 +24,10 @@ PIT_FLOOD_MAX = 120     # a pit flood fill larger than this marks only the tile 
 # Rooms to enter before the other new rooms from a room, from the
 # walkthroughs: what lies beyond the others has no way back. 50/9: the
 # Fern Sigil in 50/10 before 50/11 (from 50/11 on the door back to 50/9
-# opens one way only; 50/20 needs the Sigil).
-DOORS_FIRST = {(50, 9): ((50, 10),)}
+# opens one way only; 50/20 needs the Sigil). 29/0 The Warrior's Rest:
+# Keane's Crafts (44/0, Hagane tools) before Town Centre South (the bot
+# carried loose STR 19-22 Hagane blades for 250000 frames past it).
+DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),)}
 # Boss rooms from the walkthroughs: bot.py readies Ashley in the rooms
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of

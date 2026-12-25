@@ -442,6 +442,7 @@ class Bot:
         self.last_damage = 0       # frame an enemy last lost HP
         self.left_rooms = set()    # rooms whose fight was given up
         self.came_from = None      # the room before room_now
+        self.fight_names = []      # enemy names at the fight start (state "names")
         self.flee = None           # (room fled, navigator goal_room and goal_rooms before)
         self.enemy_hp_was = {}
         self.reach_floor = MIN_REACH  # longest distance a hit landed from, this fight
@@ -631,12 +632,14 @@ class Bot:
         self.enemy_hp_was = hp_now
         if fight and not self.in_fight:
             self.fight_start, self.fight_enemies = frame, alive
+            self.fight_names = sorted({n[1] for n in s.get("names") or []})
         if not fight and self.in_fight:
             # Enemies are briefly visible outside fights during scene
             # transitions: only count fights that last a moment.
             if frame - self.fight_start >= MIN_FIGHT_FRAMES:
                 self.stats["fights"] += 1
-                self.log(self.fight_start, "fight started: %d enemies" % self.fight_enemies)
+                self.log(self.fight_start, "fight started: %d enemies (%s)"
+                         % (self.fight_enemies, ", ".join(self.fight_names)))
                 self.log(frame, "fight over after %d frames" % (frame - self.fight_start))
                 self.fight_end = frame
                 self.casters.clear()
@@ -1297,16 +1300,15 @@ class Bot:
             return None
         grip_of = {g[3]: g for g in grips if g[3]}
 
-        # A one-handed weapon keeps the shield (whose STR meets every hit
-        # while drawn; 50/6: without it the Wyvern's Fire Breath outdid
-        # Ashley's max HP): count the best shield's STR with it, as
-        # worn_weapon_swap does.
-        shield = max((x[3] for x in s.get("shields") or [] if len(x) > 7), default=0)
-
+        # Blade + grip STR only, scaled by wear: the shield's STR (which
+        # worn_weapon_swap adds to one-handed weapons for the weapon in
+        # hand, 50/6 Wyvern) made any weapon of a missing damage type a big
+        # gain here (44/0: a STR 16 Blunt blade combined into STR 8 ones) and
+        # left a loose STR 22 great sword unassembled. Which one is held is
+        # the swaps' choice.
         def eff(strength, dp, max_dp, category):
             loss = (max_dp - dp) * 100 // max_dp if max_dp else 100
-            hand = 0 if category in TWO_HANDED else shield
-            return (strength + hand) * (400 - loss) * 1000
+            return strength * (400 - loss) * 1000
 
         def value(ws_):
             return sum(max([v for d, v in ws_ if d == dtype] or [0]) for dtype in (1, 2, 3))
