@@ -118,7 +118,11 @@ JUMP_TIMEOUT = 150      # frames of jump attempts at a ledge before giving up on
 # Ashley stops at its edge; Square with the direction still held leaps
 # ~200 units at walking speed and grabs a ledge up to 256 above, two tiles
 # past the drop edge (the east ledge (10,9) to the terrace (7,9)).
-GAP_TILES = (2, 3)      # target distance in tiles (straight)
+GAP_TILES = (2, 3, 4)   # target distance in tiles (straight)
+GAP_LONG = 4            # this far only to a tile no higher than the start, and
+                        # only when no other path exists (find_path): 34/0 Dinas
+                        # Walk, 3 holes: Square at the edge, still moving, flies
+                        # ~360 and grabs the far edge (exp/walk34.py)
 GAP_UP = 256            # highest target above the start
 GAP_DROP = 128          # the tiles crossed are at least this much lower
 GAP_STILL = 3           # frames standing still at the edge before the jump
@@ -496,11 +500,18 @@ class Navigator:
                 yield ("cs", i, 0)
                 yield ("cs", i, 1)
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
+        # An unlocked door object on a tile the map has as a wall (32/6, the
+        # gate (1,14) down to Undercity West): Cross opens it (walk step).
+        gates = {(o[0], o[1]) for o in room.lockdoors if o[2] not in (1, 3)}
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
             nxt = (x + dx, z + dz)
             if nxt in levers:
                 continue
             if not room.walkable(*nxt):
+                if (nxt in gates and not (dx and dz)
+                        and room.walkable(nxt[0] + dx, nxt[1] + dz)):  # floor past it
+                    yield nxt
+                    continue
                 yield ("wall", nxt)
                 continue
             if dx and dz and not (room.walkable(x + dx, z) and room.walkable(x, z + dz)
@@ -532,8 +543,9 @@ class Navigator:
             if abs(tx - x) + abs(tz - z) == 1 and abs(room.height(x, z) - ph) <= CLIMB:
                 yield ("cs", i, k)
 
-    @staticmethod
-    def gaps(room, cur, h=None):
+    long_gaps = False  # find_path's second try: GAP_LONG jumps allowed
+
+    def gaps(self, room, cur, h=None):
         """Gap jumps from a tile (standing at height h, default the tile's):
         straight over lower tiles to one that no ordinary step reaches from
         them (see GAP_*)."""
@@ -544,11 +556,13 @@ class Navigator:
         h = room.height(x, z) if h is None else h
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0)):
             for n in GAP_TILES:
+                if n >= GAP_LONG and not self.long_gaps:
+                    break
                 mids = [(x + dx * k, z + dz * k) for k in range(1, n)]
                 t = (x + dx * n, z + dz * n)
                 if not all(room.walkable(*m) and room.height(*m) - h >= GAP_DROP for m in mids):
                     break  # a higher tile in between: no longer gap either
-                if (room.walkable(*t) and 0 <= h - room.height(*t) <= GAP_UP
+                if (room.walkable(*t) and 0 <= h - room.height(*t) <= (0 if n >= GAP_LONG else GAP_UP)
                         and (free or room.height(*mids[-1]) - room.height(*t) > JUMP)):
                     yield t
 
@@ -639,6 +653,16 @@ class Navigator:
         cutting, heights within a climb or a straight jump) and cloudstone
         rides. Returns the node list to the nearest goal, or None. Known
         trap tiles are crossed only when there is no other way."""
+        path = self.find_path1(room, start, goals, carrying)
+        if path is None and not self.long_gaps:
+            self.long_gaps = True
+            try:
+                path = self.find_path1(room, start, goals, carrying)
+            finally:
+                self.long_gaps = False
+        return path
+
+    def find_path1(self, room, start, goals, carrying=False):
         goals = set(goals)
         if room.traps:
             path = self.bfs(room, start, goals, room.traps - goals, carrying)
@@ -1111,7 +1135,12 @@ class Navigator:
             return self.push_out(s, frame, key, room, here)
         nxt = self.path[0]
         if nxt[0] != "cs" and max(abs(nxt[0] - here[0]), abs(nxt[1] - here[1])) > 1:
-            if nxt not in set(self.gaps(room, here)):
+            self.long_gaps = True  # a planned step: any gap length
+            try:
+                ok = nxt in set(self.gaps(room, here))
+            finally:
+                self.long_gaps = False
+            if not ok:
                 # Fell short onto a tile in between: not a gap from here.
                 if self.gap is not None:
                     room.blocked_steps.add((self.gap["start"], nxt))

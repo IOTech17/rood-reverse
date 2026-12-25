@@ -82,6 +82,7 @@ ATTACK_SPELLS = {0x66: 28}  # Spirit Surge
 SPELL_RANGE = 700        # cast at a target this near (spells have a long reach)
 STR_DOWN, SILENT = 0x20, 0x1000  # actor.h statuses       # no art that leaves Ashley below this share of his HP
 ART_WAIT = 300          # frames for an art to play out after it is picked
+LOW_HIT = 10            # a target whose best body part has a lower hit chance: spells
 SPHERE_WAIT = 40        # attack steps for the sphere to list a target
 SPHERE_OPEN = 16        # attack steps before the sphere takes the D-pad
 PART_HP_CAP = 30        # aim: a body part's HP above this does not count more
@@ -378,6 +379,7 @@ class Bot:
         self.forge_count = 0
         self.degenerate_casts = {}  # enemy slot -> Degenerate casts this fight
         self.hits_on = {}          # enemy slot -> [HP drops, damage] this fight
+        self.untouchable = set()   # enemy slots the weapon almost never hits (LOW_HIT)
         self.last_kill = 0
         self.left_rooms = set()    # rooms whose fight was given up
         self.enemy_hp_was = {}
@@ -525,6 +527,7 @@ class Bot:
                 self.casters.clear()
                 self.degenerate_casts.clear()
                 self.hits_on.clear()
+                self.untouchable.clear()
                 self.reach_floor = MIN_REACH
                 self.art_job = None
                 self.nav.fight_over()
@@ -1884,6 +1887,8 @@ class Bot:
         # loses that rank: after CASTER_PROBE hits, one averaging under
         # CASTER_MIN_HIT is fought last.
         def weak(e):
+            if e[0] in self.untouchable:
+                return True
             h = self.hits_on.get(e[0])
             return h is not None and h[0] >= CASTER_PROBE and h[1] < CASTER_MIN_HIT * h[0]
         low = [e for e in enemies if e[1] <= max(FINISH_HP, e[2] * FINISH_SHARE)]
@@ -1956,6 +1961,14 @@ class Bot:
                 self.stats["spells"] = self.stats.get("spells", 0) + 1
                 self.log(frame, "casting an attack spell on slot %d (distance %d, MP %s)"
                          % (target[0], dist, s.get("mp")))
+            elif (target[0] in self.untouchable and self.art_job is None and all(e[0] in self.untouchable for e in enemies)
+                    and tuple(s.get("room") or ()) not in self.left_rooms):
+                # Only enemies the weapon almost never hits and no MP for a
+                # spell (48/8: ~150 a hit on Ashley while he healed until he died):
+                # leave them.
+                self.left_rooms.add(tuple(s.get("room") or ()))
+                self.log(frame, "the weapon hardly hits slot %d and no MP for a spell: leaving the "
+                         "enemies of zone %d room %d" % ((target[0],) + tuple(s["room"])))
         if self.art_job is not None and self.art_job[4] == "circle":
             return self.art_attack(s, frame, target)
         if dist <= self.reach or stalled:
@@ -2195,6 +2208,14 @@ class Bot:
         entries = sphere[1]
         sel = sphere[2] if len(sphere) > 2 else sphere[0]  # the live cursor (unk298D)
         parts = [(i, e) for i, e in enumerate(entries) if e[1] >= 0 and 0 < e[0] < 16]
+        mine = [e for _, e in parts if e[0] == target[0]]
+        if (mine and self.art_job is None and s.get("ui") == UI_TARGET and sel != 255
+                and max(e[2] for e in mine) < LOW_HIT and target[0] not in self.untouchable):
+            # 48/8: 0-7% on every part (RISK 68); the bot swung and healed
+            # through ~150 a hit until it died. Spells (or leave) instead.
+            self.untouchable.add(target[0])
+            self.log(frame, "slot %d: weapon hit chance %d%% at best (RISK %s): spells only"
+                     % (target[0], max(e[2] for e in mine), s.get("risk")))
         if not parts and self.art_job is not None:
             # A break art or spell targets whole enemies (limb -1, own hit %).
             parts = [(i, e) for i, e in enumerate(entries) if 0 < e[0] < 16]
