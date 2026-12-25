@@ -247,6 +247,8 @@ class Navigator:
         self.last_room = None
         self.last_door = None     # (room, door index) last taken
         self.idle_until = 0       # nothing to do: frame of the next look
+        self.fights_open = set()  # rooms whose fight bot.py gave up (kept in the memory)
+        self.fights_skip = set()  # ... given up in this run (not worth going back yet)
         self.falling = False      # Ashley below every floor (a fall) last frame
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
         self.goal_rooms = []      # the next ones, in order
@@ -266,7 +268,8 @@ class Navigator:
                 "links": [[list(k[0]), k[1], list(v)] for k, v in self.links.items()],
                 "chests_done": [[list(k), f] for k, f in self.chests_done],
                 "save_tiles": [[list(k), list(v)] for k, v in self.save_tiles.items()],
-                "big_hits": [[sorted(k), v] for k, v in self.big_hits.items()]}
+                "big_hits": [[sorted(k), v] for k, v in self.big_hits.items()],
+                "fights_open": [list(k) for k in sorted(self.fights_open)]}
 
     def load(self, data):
         for k, fields in data.get("rooms", []):
@@ -281,6 +284,7 @@ class Navigator:
             self.links[(tuple(room_key), i)] = tuple(dest)
         for k, f in data.get("chests_done", []):
             self.chests_done.add((tuple(k), f))
+        self.fights_open |= {tuple(k) for k in data.get("fights_open", [])}
         for k, v in data.get("save_tiles", []):
             self.save_tiles[tuple(k)] = tuple(v)
         for k, v in data.get("big_hits", []):
@@ -1106,10 +1110,15 @@ class Navigator:
             # A door found unreachable was so from where Ashley stood; with a
             # known entry, reach() decides (15/6: the doors to 17/0 are on
             # the north bank, reached from 15/8 across the torrent).
-            if cur != key and any(not self.known(self.dest(cur, i, d))
-                                  and (i not in r.unreachable or entry is not None)
-                                  and reach(r, entry, (d[0], d[1]))
-                                  for i, d in self.open_doors(r)):
+            # A room whose fight was given up in an earlier run counts too
+            # (New Game run: the 14/0 Lizardmen fight was lost; their chest,
+            # which appears when they die, holds the Lily Sigil for 13/12's
+            # door: with every door known the bot stood still for good).
+            if cur != key and (any(not self.known(self.dest(cur, i, d))
+                                   and (i not in r.unreachable or entry is not None)
+                                   and reach(r, entry, (d[0], d[1]))
+                                   for i, d in self.open_doors(r))
+                               or (cur in self.fights_open and cur not in self.fights_skip)):
                 step = node
                 while prev[step][0] != start:
                     step = prev[step][0]

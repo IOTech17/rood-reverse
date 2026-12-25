@@ -411,6 +411,7 @@ class Bot:
         self.hits_on = {}          # enemy slot -> [HP drops, damage] this fight
         self.untouchable = set()   # enemy slots the weapon almost never hits (LOW_HIT)
         self.untouch_risk = None   # RISK when the last slot was found untouchable
+        self.fight_room = None     # room of the last frame with enemies alive
         self.last_kill = 0
         self.left_rooms = set()    # rooms whose fight was given up
         self.enemy_hp_was = {}
@@ -532,6 +533,8 @@ class Bot:
             # out of reach healed and paralysed Ashley for 37000 frames until
             # he ran out of HP items): leave that room's enemies.
             self.left_rooms.add(room)
+            self.nav.fights_open.add(room)
+            self.nav.fights_skip.add(room)
             self.log(frame, "no kill for %d frames: leaving the enemies of zone %d room %d"
                      % (FIGHT_GIVE_UP, room[0], room[1]))
         # Every HP drop of an enemy (Ashley's hits land some frames after
@@ -578,6 +581,14 @@ class Bot:
             self.untouchable.clear()
             self.untouch_risk = None
             self.left_rooms.discard(room)
+            self.nav.fights_skip.discard(room)
+        if not fight and room in self.nav.fights_open and s.get("in_game") == 1 \
+                and s.get("enemies") is not None and alive == 0 and self.last_hp \
+                and room == self.fight_room and frame - self.last_kill < 120:
+            self.nav.fights_open.discard(room)  # won after all
+            self.log(frame, "the fight of zone %d room %d is won" % room)
+        if fight:
+            self.fight_room = room
         self.in_fight = fight
         self.stats["frames_in_fight"] += fight
 
@@ -2279,6 +2290,8 @@ class Bot:
                 # spell (48/8: ~150 a hit on Ashley while he healed until he died):
                 # leave them.
                 self.left_rooms.add(tuple(s.get("room") or ()))
+                self.nav.fights_open.add(tuple(s.get("room") or ()))
+                self.nav.fights_skip.add(tuple(s.get("room") or ()))
                 self.log(frame, "the weapon hardly hits slot %d and no MP for a spell: leaving the "
                          "enemies of zone %d room %d" % ((target[0],) + tuple(s["room"])))
         if self.art_job is not None and self.art_job[4] in ("circle", "triangle"):
