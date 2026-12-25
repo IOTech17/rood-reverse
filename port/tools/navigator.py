@@ -20,6 +20,8 @@ PROBE_FRAMES = 10      # frames a probe direction is held
 STALE_MAX = 120         # frames after a room change the old room's data may still show
 STEP_WALK = 12          # frames a plain walk to the next tile takes at most
 TILE_GIVE_UP = 2        # step timeouts of tries (any start) before a tile counts as out of reach
+PIT_FLOOD_MAX = 120     # a pit flood fill larger than this marks only the tile fallen through (15/8 torrent: 79, 15/6 floor: 209)
+PLAN_MISS_MAX = 12      # failed crate searches per room and crate layout before giving up
 STEP_TIMEOUT = 40      # frames without reaching the next tile: that step is blocked
 DOOR_PUSH_FRAMES = 90  # frames pushing out of a door tile before giving up on it
 BLOCKED = "5"
@@ -249,6 +251,7 @@ class Navigator:
         self.idle_until = 0       # nothing to do: frame of the next look
         self.fights_open = set()  # rooms whose fight bot.py gave up (kept in the memory)
         self.plan_failed = set()  # rooms where no crate plan reached the way on (this run)
+        self.plan_misses = {}     # crate layout -> failed plan searches (PLAN_MISS_MAX)
         self.fights_skip = set()  # ... given up in this run (not worth going back yet)
         self.falling = False      # Ashley below every floor (a fall) last frame
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
@@ -382,6 +385,11 @@ class Navigator:
                         if t not in pit and room.walkable(*t) and room.height(*t) == h:
                             pit.add(t)
                             todo.append(t)
+                if len(pit) > PIT_FLOOD_MAX:
+                    # The floor around is the room's walkway (15/6: 209
+                    # tiles, the whole floor; every path then crossed "pits"
+                    # and Ashley fell 8 times until he died): only this tile.
+                    pit = {tile}
                 room.traps |= pit
                 room.pits |= pit
                 self.path, self.goal = [], None
@@ -1198,6 +1206,14 @@ class Navigator:
                         if self.path and self.path[0] == self.riding:
                             self.path.pop(0)  # (else ride on to the path's stop)
                         break
+        elif self.riding is not None and "pos" in s and self.riding[1] < len(room.cloudstones):
+            c = room.cloudstones[self.riding[1]]
+            if max(abs(s["pos"][0] - c[0]), abs(s["pos"][2] - c[2])) > TILE + 32:
+                # Off the platform (15/8: stepped onto the north bank in a
+                # fight; still "riding", the path to the door started from
+                # the platform's far stop and walked Ashley into the torrent).
+                self.log(frame, "off the cloudstone at %s" % (self.tile_of(s["pos"]),))
+                self.riding, self.path, self.goal = None, [], None
         here = self.riding or self.tile_of(s["pos"])
         if self.riding is None:
             room.visited.add(here)
@@ -1415,7 +1431,8 @@ class Navigator:
             if not docked_here and (self.gap is None or self.gap.get("cs") != here):
                 return 0
             pad = self.gap_step(s, frame, room, dock, nxt)
-            self.gap["cs"] = here
+            if self.gap is not None:  # (gap_step clears it when it gives the jump up)
+                self.gap["cs"] = here
             return pad
         if not docked_here:
             return 0
@@ -1522,9 +1539,17 @@ class Navigator:
                json.dumps(room.lockdoors), tuple(sorted(self.items)), self.route_want)
         if sig == self.no_plan:
             return False
+        # Failed searches with the crates as they are, from any tile: after
+        # PLAN_MISS_MAX, none more (each takes up to seconds; after a death
+        # the loose route led back through 13/3 and 13/9 and the run did
+        # 1000 frames a minute).
+        layout = (key, sig[2], sig[3], sig[4], sig[5], sig[6])
+        if self.plan_misses.get(layout, 0) >= PLAN_MISS_MAX:
+            return False
         self.plan = self.plan_crate(key, room, here)
         if self.plan is None:
             self.no_plan = sig
+            self.plan_misses[layout] = self.plan_misses.get(layout, 0) + 1
             return False
         if self.plan.get("recipe"):
             self.log(self.frame, "crate recipe step %d: %s the crate on %s to %s"
@@ -1843,6 +1868,7 @@ class Navigator:
                 if p.get("break_only"):
                     self.log(frame, "crate on %s broken" % (p["src"],))
                     room.pushes += 1
+                    room.unreachable.clear()  # a moved crate changes what is in reach (15/8: door 0 stayed out of reach after the recipe was redone)
                     if p.get("recipe"):
                         room.recipe_step += 1
                     self.plan, self.path, self.goal = None, [], None
@@ -1937,6 +1963,7 @@ class Navigator:
                         or room.objects.get(p["dst"], 0) > p["dst_before"]):
                     self.log(frame, "crate pushed from %s to %s" % (p["src"], p["dst"]))
                     room.pushes += 1
+                    room.unreachable.clear()  # a moved crate changes what is in reach (15/8: door 0 stayed out of reach after the recipe was redone)
                     if p.get("recipe"):
                         room.recipe_step += 1
                     self.plan, self.path, self.goal = None, [], None
@@ -1952,6 +1979,7 @@ class Navigator:
                     # plan must not just carry the crate back (9/11 ping-pong).
                     room.failed_plans.add((p["dst"], p["src"]))
                     room.crate_moves += 1
+                    room.unreachable.clear()  # a moved crate changes what is in reach (15/8: door 0 stayed out of reach after the recipe was redone)
                     if p.get("recipe"):
                         room.recipe_step += 1
                     self.plan, self.path, self.goal = None, [], None

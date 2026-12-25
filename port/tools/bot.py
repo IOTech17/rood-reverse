@@ -82,6 +82,7 @@ ATTACK_SPELLS = {0x66: 28}  # Spirit Surge
 SPELL_RANGE = 700        # cast at a target this near (spells have a long reach)
 STR_DOWN, SILENT = 0x20, 0x1000  # actor.h statuses       # no art that leaves Ashley below this share of his HP
 ART_WAIT = 300          # frames for an art to play out after it is picked
+POISON_FIGHT_ABOVE = 0.5  # poisoned in a fight above this HP share: attack, cure later
 POST_EVENT = 240        # frames after a scripted event spent walking on (no menus)
 SWAP_AFTER_FIGHT = 3000  # frames after a fight before the out-of-fight weapon comes back
 LOW_HIT = 10            # a target whose best body part has a lower hit chance: spells
@@ -253,6 +254,7 @@ WORN_CHECK = 600         # frames between durability checks
 FINISH_HP, FINISH_SHARE = 40, 0.2
 TARGET_STICK = 0.7      # a new nearest target must be this much nearer than the one fought
 CASTER_STICK = 15      # HP %: stay on the caster fought unless another is this much lower
+FIGHT_NO_DAMAGE = 9000  # frames of a fight with no enemy HP lost before leaving its enemies
 FIGHT_GIVE_UP = 20000   # frames of a fight without a kill before leaving its enemies
 SHIELD_PROBE = 3000      # frames of a boss fight with the shield kept on
 SHIELD_FOE_HP = 300     # an enemy with this max HP: keep the shield on
@@ -277,6 +279,7 @@ DEFENSE_RISK_MAX = 30   # no defense abilities from this RISK (they raise it too
 # capped chains did ~12 a hit and the fight went on for 200000 frames;
 # uncapped, an older run killed one in 900 frames).
 CHAIN_UNCAP_AFTER = 5000
+RISK_FIGHT_MAX = 80     # RISK at which Vera items are used during a fight
 UNTOUCH_RISK_DROP = 40  # RISK fall that makes an "untouchable" enemy worth trying again
 CHAIN_QUIET = 20        # no other presses until the timer reads window + this
 DEFENSE_IDS = tuple(range(0x28, 0x36))
@@ -395,6 +398,7 @@ class Bot:
         self.save_after = 0        # --save-after: no saving before this frame
         self.save_every = None     # --save-every: folder for a card copy per room saved in
         self.saved_rooms = set()   # rooms saved in (--save-every)
+        self.stop_reason = None    # set: end the run now
         self.zero_hp_since = None  # frame Ashley's HP first read 0 (-1: death counted)
         self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
         self.map_tries = [0, 0]    # chain, defense
@@ -413,6 +417,7 @@ class Bot:
         self.untouch_risk = None   # RISK when the last slot was found untouchable
         self.fight_room = None     # room of the last frame with enemies alive
         self.last_kill = 0
+        self.last_damage = 0       # frame an enemy last lost HP
         self.left_rooms = set()    # rooms whose fight was given up
         self.enemy_hp_was = {}
         self.reach_floor = MIN_REACH  # longest distance a hit landed from, this fight
@@ -467,6 +472,7 @@ class Bot:
         self.out_of_cures = False
         self.ignored = {}          # enemy slot -> frame until which it is ignored
         self.last_hurt = -10 ** 9  # frame Ashley last lost HP
+        self.room_now, self.room_frame = None, 0  # room of the last state, since when
 
     def log(self, frame, text):
         self.events.append("%d: %s" % (frame, text))
@@ -478,9 +484,17 @@ class Bot:
             self.rooms.add(room)
             self.stats["rooms"] = len(self.rooms)
             self.log(frame, "entered zone %d room %d" % room)
+        if room != self.room_now:
+            self.room_now, self.room_frame = room, frame
         sp = s.get("save_point", 0)
         if sp and room and s.get("pos"):
             self.save_tiles[room] = self.nav.tile_of(s["pos"])
+        elif room and room not in self.save_tiles and s.get("save_tiles") and frame - self.room_frame > navigator.STALE_MAX:
+            # The room's save points from the room data (bot_state.c): no
+            # need to step on one first (13/12's was never stepped on, so
+            # --save-every passed it by).
+            x, z = s["save_tiles"][0][:2]
+            self.save_tiles[room] = (x, z)
         if sp and sp not in self.save_points:
             self.save_points.add(sp)
             self.log(frame, "on save point %d (zone %d room %d, pos %s)"
@@ -504,6 +518,10 @@ class Bot:
                 self.zero_hp_since = -1  # counted
                 self.stats["deaths"] += 1
                 self.log(frame, "Ashley died")
+                if self.save_every is not None:
+                    # The game goes back to the last save; the next run
+                    # resumes from its card copy and memory.
+                    self.stop_reason = "Ashley died"
                 # The game goes back to the last save: gear looted since
                 # then is gone, so a pending equip would pick the wrong item.
                 self.equip_wanted, self.equip_job = False, None
@@ -519,6 +537,7 @@ class Bot:
             prev = self.last_hp.get(slot)
             if prev is not None and ehp < prev:
                 self.stats["damage_dealt"] += prev - ehp
+                self.last_damage = frame
                 if ehp == 0:
                     self.stats["kills"] += 1
                     self.last_kill = frame
@@ -527,6 +546,17 @@ class Bot:
             alive += ehp > 0
         fight = s.get("in_game") == 1 and s.get("event") != 4 and alive > 0
         room = tuple(s.get("room") or ())
+        if (fight and self.in_fight and room not in self.left_rooms
+                and frame - max(self.fight_start, self.last_kill, self.last_damage) > FIGHT_NO_DAMAGE):
+            # Not one point of damage for that long (15/5 after the Golem:
+            # two Skeletons stayed at full HP for 13000 frames while they
+            # took Ashley's cures one by one until he died): leave them for
+            # a later visit.
+            self.left_rooms.add(room)
+            self.nav.fights_open.add(room)
+            self.nav.fights_skip.add(room)
+            self.log(frame, "no damage dealt for %d frames: leaving the enemies of zone %d room %d"
+                     % (FIGHT_NO_DAMAGE, room[0], room[1]))
         if (fight and self.in_fight and room not in self.left_rooms
                 and frame - max(self.fight_start, self.last_kill) > FIGHT_GIVE_UP):
             # No kill for that long (50/10: a Goblin Leader on a 384 ledge
@@ -640,6 +670,11 @@ class Bot:
                      and frame >= self.heal_spell_off)
             calm = not self.hostile(s, frame)
             poisoned = s.get("status", 0) & POISON
+            if poisoned and not calm and hp[0] >= hp[1] * POISON_FIGHT_ABOVE:
+                # In a fight, finish the enemy first (15/11: a 44 HP enemy
+                # poisoned Ashley again after each cure; he cured and healed
+                # for 6000 frames, used up the Faerie Chortles and died).
+                poisoned = 0
             # Danger: below half, or below the biggest hit seen in this room
             # (the Wyvern's breath took 222-239 of 260 at RISK 0: at 199 HP
             # after a bite, the next breath killed Ashley).
@@ -1661,9 +1696,23 @@ class Bot:
         except OSError:
             return None
 
+    def room_jobs_due(self, s):
+        """A workshop not used yet, or a --save-every save due here: stay
+        (after loading on 42/0's save point, the walk-on after the load
+        took Ashley out before the repair, the forge and the save)."""
+        room = tuple(s.get("room") or ())
+        if s.get("workshop") and room not in self.forged_in:
+            return True
+        return (self.save_card is not None and self.save_every is not None
+                and room not in self.saved_rooms
+                and (s.get("save_point") or room in self.save_tiles))
+
     def risk_blocks_hits(self, s):
-        """An untouchable enemy at a RISK that Vera items can bring down."""
-        return (bool(self.untouchable) and (s.get("risk") or 0) >= UNTOUCH_RISK_DROP + 20
+        """RISK that Vera items can bring down and that stops the hits: an
+        untouchable enemy at 60+, or 80+ in any fight (14/0: RISK 100 -> 67
+        over 9000 frames, 0-16% hit chance, 9 Vera Roots unused, died)."""
+        risk = s.get("risk") or 0
+        return ((bool(self.untouchable) and risk >= UNTOUCH_RISK_DROP + 20 or risk >= RISK_FIGHT_MAX)
                 and any(it[0] in RISK_ITEMS for it in s.get("items") or []))
 
     def seek_save_point(self, s, frame):
@@ -1684,6 +1733,13 @@ class Bot:
         if known is not None and known != here:
             # Seen on an earlier visit: go straight there.
             path = self.nav.find_path(room, here, [known])
+            if path is None and room.pits:
+                # No path, and walking straight at it crosses a hole (15/6:
+                # the save point beyond the pit; Ashley fell in 5 times, no
+                # heal in between, and died): no save in this room.
+                self.saved_rooms.add(tuple(s["room"]))
+                self.log(s["frame"], "save point of zone %d room %d out of reach (pits)" % tuple(s["room"]))
+                return None
             if self.nav.camera() is not None:
                 # No path in the map: walk straight at it (43/0: the circle
                 # stands a step below the floor, which the map has wrong).
@@ -1926,6 +1982,11 @@ class Bot:
                 self.saved_rooms.add(room)
                 copy = os.path.join(self.save_every, "card-%d-%d.mcd" % room)
                 shutil.copyfile(self.save_card, copy)
+                # The navigator's memory as of this save: a later run from
+                # this card starts from it (a death reloads the save, and the
+                # memory of the lost part no longer matches the game).
+                with open(os.path.join(self.save_every, "nav-%d-%d.json" % room), "w") as f:
+                    json.dump(self.nav.dump(), f)
                 self.log(frame, "card copy: %s" % copy)
             self.backing_out = HEAL_BACK_OUT * 10
             return 0
@@ -2025,7 +2086,10 @@ class Bot:
             if s.get("event") == 4:
                 self.event_end = frame
             elif (frame - self.event_end < POST_EVENT and s.get("ui") == UI_FREE and "pos" in s
-                    and not self.hostile(s, frame)):
+                    and not self.hostile(s, frame) and not self.room_jobs_due(s)
+                    and (s.get("hp") or [1, 1])[0] >= (s.get("hp") or [1, 1])[1] * HEAL_BELOW):
+                # (Not when hurt: each fall into 15/6's pit is an event, and
+                # walking on at once fell in again with no heal, 8 times.)
                 # Just after a scripted event: walk on before any menu job.
                 # 40/9 Snowfly Forest: "This tree looks familiar..." fires
                 # while Ashley stands on its tile; the free frames between
@@ -2034,6 +2098,15 @@ class Bot:
             saving = self.save(s, frame)
             if saving is not None:
                 return saving
+            hp = s.get("hp") or [1, 1]
+            if s.get("carrying") and hp[0] < hp[1] * HEAL_BELOW and s.get("ui") == UI_FREE:
+                # No menu while carrying a crate (13/15: hit during a crate
+                # plan, every heal "did not rise" until Ashley died): put it
+                # down first; the crate plan is made again afterwards.
+                if self.nav.plan is not None:
+                    self.log(frame, "hurt while carrying a crate (%d/%d HP): putting it down" % tuple(hp[:2]))
+                self.nav.plan, self.nav.path, self.nav.goal = None, [], None
+                return buttons("cross") if frame % 30 < 3 else 0
             healing = self.heal(s, frame)
             if healing is not None:
                 return healing
@@ -2066,6 +2139,10 @@ class Bot:
                 self.load_logged = True
                 self.log(frame, "in game after load: zone %d room %d, pos %s, hp %s"
                          % (tuple(s["room"]) + (s["pos"], s.get("hp"))))
+                # Loaded on this room's save point: it is saved already (a
+                # save of the same game writes the same bytes, so "saved"
+                # was never seen and the save menu looped).
+                self.saved_rooms.add(tuple(s["room"]))
         # Title screen and anything before the game proper.
         if not s.get("in_game"):
             # Retry in case the title was not taking input yet (e.g. with
@@ -2944,6 +3021,8 @@ def main():
                             # The state plus the buttons the bot answered.
                             record.write(line.rstrip("\n")[:-1] + ',"sent":%d}\n' % bot.held)
                         inp.flush()
+                        if bot.stop_reason:
+                            break
             except (BrokenPipeError, json.JSONDecodeError) as e:
                 bot.log(last["frame"] if last else -1, "link error: %s" % e)
             finally:
@@ -2955,7 +3034,17 @@ def main():
                             f.close()
                         except BrokenPipeError:
                             pass
+            if bot.stop_reason:
+                game.terminate()
+                bot.log(last["frame"], "run stopped: %s" % bot.stop_reason)
             code = game.wait()
+            if bot.stop_reason:
+                code = 0
+    except KeyboardInterrupt:
+        # Ctrl+C or a timeout's SIGTERM: still write the report (a 3500 s
+        # timeout left nothing to read but a traceback).
+        code = "interrupted"
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     finally:
         if game is not None and game.poll() is None:
             game.terminate()  # never leave a game window behind
@@ -2975,7 +3064,7 @@ def main():
     result = {"command": cmd, "exit_code": code, "frames": frames,
               "wall_seconds": round(time.time() - start, 1), "stats": bot.stats,
               "events": bot.events, "last_state": last,
-              "backtrace": resolve_backtrace(args.exe, log_path) if code not in (0, None) else []}
+              "backtrace": resolve_backtrace(args.exe, log_path) if code not in (0, None, "interrupted") else []}
     with open(os.path.join(args.out, "report.json"), "w") as f:
         json.dump(result, f, indent=2)
     s = bot.stats
@@ -3001,7 +3090,7 @@ def main():
     print("[bot] %s: %d frames, %d fights, %d kills, %d deaths -> %s" % (
         "OK" if code == 0 else "exit %s" % code, frames, s["fights"], s["kills"], s["deaths"],
         os.path.join(args.out, "report.md")))
-    sys.exit(0 if code == 0 else 1)
+    sys.exit(0 if code == 0 else 130 if code == "interrupted" else 1)
 
 
 if __name__ == "__main__":

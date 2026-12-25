@@ -212,6 +212,7 @@ static int room_state(char* buf, int len, int cap)
  *   particles [in use, pool size] of the effect particle pool
  *   menu      submenu open in the main menu (vs_battle_menuState.currentMenu:
  *             7 = Data; 0x3F = none)
+ *   save_tiles the room's save points [[x, z, surface, id], ...] (section 9)
  *   save_point id of the save point Ashley stands on (0 = none; only
  *             read with free control, when the room is loaded)
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
@@ -375,6 +376,24 @@ int pc_bot_state(char* buf, int cap, long frame)
     if (D_800F196C == 1 && in_ram(ashley, sizeof *ashley)) {
         snprintf(item, sizeof item, ",\"save_point\":%d", save_point_id());
         len = put(buf, len, cap, item);
+    }
+    /* The room's save points (func_8008A4FC: a section 9 entry with unk6
+       16 on the tile; unkA = its id): [x, z, surface, id]. */
+    {
+        MpdRoomSection9* e = vs_battle_roomData.section9;
+        int n9 = vs_battle_roomData.header.section9Len / sizeof *e, f9 = 1;
+        if (n9 > 0 && n9 < 512 && in_ram(e, n9 * sizeof *e)) {
+            len = put(buf, len, cap, ",\"save_tiles\":[");
+            for (i = 0; i < n9; ++i, ++e) {
+                if (e->unk6 == 16) {
+                    snprintf(item, sizeof item, "%s[%d,%d,%d,%d]", f9 ? "" : ",",
+                             e->unk0, e->unk2, e->unk4, e->unkA);
+                    len = put(buf, len, cap, item);
+                    f9 = 0;
+                }
+            }
+            len = put(buf, len, cap, "]");
+        }
     }
     if (in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)) {
         snprintf(item, sizeof item, ",\"hp\":[%d,%d],\"mp\":[%d,%d]", ashley->stats->currentHP,
