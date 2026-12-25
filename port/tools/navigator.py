@@ -30,7 +30,7 @@ DOORS_FIRST = {(50, 9): ((50, 10),)}
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
 # his 265 HP before the first hit.
-BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon"}
+BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom"}
 BOARD_FALLS = 8         # falls into the pit from a jump onto a cloudstone before that step is blocked
 RETRY_EVERY = 20000     # frames between retries of failed doors when no work is left
 PLAN_MISS_MAX = 12      # failed crate searches per room and crate layout before giving up
@@ -274,6 +274,7 @@ class Navigator:
         self.plan_misses = {}     # crate layout -> failed plan searches (PLAN_MISS_MAX)
         self.fights_skip = set()  # ... given up in this run (not worth going back yet)
         self.falling = False      # Ashley below every floor (a fall) last frame
+        self.boss_ready = True    # bot.py: HP and MP full (a boss room's door waits for it)
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
         self.goal_rooms = []      # the next ones, in order
 
@@ -1313,6 +1314,14 @@ class Navigator:
                 return None
             self.goal, self.path = self.choose_goal(key, room, here)
             self.step_start = None
+            if (self.goal is not None and self.goal[0] == "door" and not self.boss_ready
+                    and self.dest(key, self.goal[1], room.doors[self.goal[1]]) in BOSS_ROOMS
+                    and self.dest(key, self.goal[1], room.doors[self.goal[1]]) not in self.bosses_done):
+                # Into a boss room only at full HP and MP (bot.py sets
+                # boss_ready; 40/24: in at MP 36 of 54, no item, died).
+                self.goal, self.path = None, []
+                self.idle_until = frame + IDLE_RETRY
+                return None
             if self.goal == ("plan",):
                 self.goal = None
                 return 0  # try_plan set self.plan

@@ -233,6 +233,7 @@ static int room_state(char* buf, int len, int cap)
  *   save_point id of the save point Ashley stands on (0 = none; only
  *             read with free control, when the room is loaded)
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
+ *   names     [[slot, name], ...] the enemy actors' names (ASCII)
  *   items     [[id, count], ...] misc (consumable) items carried
  *   misc_list [cursor row, [id, ...]] while an item list is open: the misc
  *             items in list order (only meaningful for the MISC list)
@@ -504,6 +505,37 @@ int pc_bot_state(char* buf, int cap, long frame)
             snprintf(item, sizeof item, "%s[%d,%d,%d,null,null,null,%d]", first ? "" : ",", i,
                 a->stats->currentHP, a->stats->maxHP, a->role);
         }
+        len = put(buf, len, cap, item);
+        first = 0;
+    }
+    /* Enemy names (ActorStats.name, game text: 0-9 A-Z a-z, 0x8F and
+     * 0xF0+ codes as a space, 0xE7 the end; others as '?'): Sydney fights on Ashley's side at
+     * 40/24 with the enemies' role. */
+    len = put(buf, len, cap, "],\"names\":[");
+    first = 1;
+    for (i = 1; i < 16; ++i) {
+        Actor* a = vs_battle_actors[i];
+        char name[25];
+        int j, k;
+        if (!in_ram(a, sizeof *a) || !in_ram(a->stats, sizeof *a->stats)
+            || !(a->role & (actorRoleEngagedEnemy | actorRoleDisengagedEnemy))) {
+            continue;
+        }
+        for (j = k = 0; j < 24; ++j, ++k) {
+            u_char c = (u_char)a->stats->name[j];
+            if (c == 0xE7) {
+                break;
+            }
+            if (c >= 0xF0) { /* a control code and its byte ("Dark Crusader": a spacing) */
+                name[k] = ' ';
+                ++j;
+                continue;
+            }
+            name[k] = c < 10 ? '0' + c : c < 36 ? 'A' + c - 10 : c < 62 ? 'a' + c - 36
+                    : c == 0x8F ? ' ' : c == 0x96 ? '\'' : c == 0xA7 ? '-' : '?';
+        }
+        name[k] = 0;
+        snprintf(item, sizeof item, "%s[%d,\"%s\"]", first ? "" : ",", i, name);
         len = put(buf, len, cap, item);
         first = 0;
     }

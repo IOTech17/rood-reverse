@@ -138,10 +138,16 @@ HEAL_PRESS_GAP = 30     # frames between circle presses inside the menu
 HEAL_PRESSES = 4        # circle presses before judging the attempt
 HEAL_DOWN_GAP = 30      # frames between Down taps (the cursor ignores input while it moves)
 HEAL_MENU_SETTLE = 20   # frames after the item list opens before the first tap
-# HP items (Cure Root, Bulb, Tonic, Potion). 327-330 are the Mana items,
-# 331-334 Vera (Root: "Lowers RISK by 25 points"), seen in the item menu.
-CURE_ITEMS = (323, 324, 325, 326)
-CURE_ITEMS_BEST = (326, 325, 324, 323)  # Cure Potion, Tonic, Bulb, Root
+# HP items (Cure Root, Bulb, Tonic, Potion; Acolyte's and Saint's Nostrum,
+# HP and MP, last: 40/23 gives 3 Acolyte's, 40/20 Ashley died with them in
+# the bag). 327-330 are the Mana items, 331-334 Vera (Root: "Lowers RISK by
+# 25 points"), seen in the item menu.
+CURE_ITEMS = (323, 324, 325, 326, 335, 336)
+CURE_ITEMS_BEST = (336, 326, 325, 335, 324, 323)  # Saint's, Cure Potion, Tonic, Acolyte's, Bulb, Root
+# Actors with the enemies' role that fight on Ashley's side (40/24: Sydney
+# against Grissom and the Dark Crusader; the bot spent Degenerate and its
+# break arts on him).
+ALLIES = ("Sydney",)
 ROOM_SETTLE = 60        # frames after a room change before its fight state counts
 FLEE_BELOW = 0.6        # with no HP item and no MP for Heal, leave a fight below this share of HP
 REST_MP, REST_HP = 40, 0.9  # with no HP item, rest up to this MP and share of HP
@@ -592,7 +598,7 @@ class Bot:
             self.nav.fights_skip.add(room)
             self.log(frame, "nothing left to heal with at %d/%d HP: leaving the enemies of zone %d room %d"
                      % (hp[0], hp[1], room[0], room[1]))
-            if self.came_from and self.came_from in self.nav.rooms:
+            if self.came_from and self.came_from[0] and self.came_from in self.nav.rooms:
                 self.flee = (room, self.nav.goal_room, list(self.nav.goal_rooms))
                 self.nav.goal_room, self.nav.goal_rooms = self.came_from, []
                 self.log(frame, "back to zone %d room %d to rest" % self.came_from)
@@ -747,7 +753,7 @@ class Bot:
                 # way: Ashley reached the 40/24 bosses with none, and their
                 # spell drained his MP to 0, so he died with nothing.)
                 have = any(i in CURE_ITEMS for i in ids)
-                strong = any(i in CURE_ITEMS_BEST[:3] for i in ids)
+                strong = any(i in CURE_ITEMS_BEST[:5] for i in ids)
                 item = have and (not spell or (hp[0] < hp[1] * HEAL_CRITICAL and strong))
                 self.heal_items, self.heal_risk, self.heal_spell = CURE_ITEMS_BEST, None, spell and not item
                 if (not have and not spell and HEAL_SPELL in learned
@@ -1498,6 +1504,11 @@ class Bot:
         # cure against 3 enemies, Ashley died.
         weak = (not ids & set(CURE_ITEMS) and "risk" in s
                 and (mp[0] < min(mp[1], REST_MP) or hp[0] < hp[1] * REST_HP))
+        # Next to a boss not beaten yet: full MP and HP first (40/24: in
+        # at MP 36 of 54, no item, Degenerate and Heal ran dry; the doors
+        # stay shut until the bosses fall).
+        weak = weak or ("risk" in s and self.nav.next_to_boss(tuple(s.get("room") or ()))
+                        and (mp[0] < mp[1] or hp[0] < hp[1]))
         if ((s["risk"] <= self.rest_risk and not weak) or self.hostile(s, frame) or s.get("carrying")
                 or tuple(s.get("room") or ()) in self.left_rooms  # still attacked there
                 # Nor with an enemy alive that the fight ignores (40/13: a
@@ -2233,7 +2244,13 @@ class Bot:
 
     def decide(self, s):
         frame = s["frame"]
+        allies = {n[0] for n in s.get("names") or [] if n[1] in ALLIES}
+        if allies and s.get("enemies"):
+            # Not an enemy, whatever its role says (state "names").
+            s["enemies"] = [e for e in s["enemies"] if e[0] not in allies]
         self.track(s, frame)
+        hp, mp = s.get("hp") or [1, 1], s.get("mp") or [1, 1]
+        self.nav.boss_ready = hp[0] >= hp[1] and mp[0] >= mp[1]
         if s.get("in_game") and "room" in s:
             self.nav.update(s)  # the tile map is only sent when it changes
             if "pos" in s:
