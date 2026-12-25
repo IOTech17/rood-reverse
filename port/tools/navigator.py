@@ -92,6 +92,12 @@ RECIPES = {
     # by the platform wall (5, 3) and jump-grab from it (384 up) to reach
     # the cloudstone across the torrent.
     (15, 8): [("break", (4, 0), (5, 0)), ("carry", (4, 0), (5, 3), (4, 1), (5, 2))],
+    # 51/4 Work, Then Die (Mines B2 from Undercity West): in by a drop to
+    # the floor (0); up by (4, 4) (-384), the crate on (2, 4) (-640) and a
+    # jump to the -1024 ledge; the top (-1536) by the exit (3, 8) is 512
+    # above it, except (5, 5) at -1408 under a crate: break that crate from
+    # (4, 5), then jump onto (5, 5) (384 up).
+    (51, 4): [("break", (5, 5), (4, 5))],
     # 50/8 The Fruits of Friendship (after the Wyvern): across on the
     # cloudstone, the exit (13, 2) is on a ledge 512 above the floor, from
     # x 9. Walkthrough: "move the top push crate out and to the wall".
