@@ -1035,12 +1035,18 @@ class Navigator:
                 self.log(self.frame, "goal room reached; next zone %d room %d" % self.goal_room)
             if key == self.goal_room:
                 return None, None
+            # The shortest way's door may be out of reach from here (32/6:
+            # the ridge up to door 0 is a drop only; door 2 by 34/0 joins
+            # 32/7 too): then the next way, without that door.
+            skip = set()
             target = self.route_to_room(key, self.goal_room)
-            if target is not None:
+            while target is not None and target not in skip:
                 d = room.doors[target]
                 path = self.find_path(room, here, [(d[0], d[1])])
                 if path is not None:
                     return ("door", target), path
+                skip.add(target)
+                target = self.route_to_room(key, self.goal_room, skip)
             # No known way there (rooms not visited yet): explore as usual.
         chest = self.chest_goal(key, room, here)
         if chest is not None:
@@ -1124,9 +1130,10 @@ class Navigator:
             self.plan_failed.add(tuple(key))
         return None, None
 
-    def route_to_room(self, key, goal):
+    def route_to_room(self, key, goal, skip=()):
         """First door to take from `key` toward the known room `goal`
-        (breadth-first over the open doors to known rooms), or None."""
+        (breadth-first over the open doors to known rooms), or None.
+        Doors of `key` in `skip` are left out."""
         prev = {key: None}
         queue = collections.deque([key])
         while queue:
@@ -1136,6 +1143,8 @@ class Navigator:
                     cur = prev[cur][0]
                 return prev[cur][1]
             for i, d in self.open_doors(self.rooms[cur]):
+                if cur == key and i in skip:
+                    continue
                 dest = self.dest(cur, i, d)
                 if dest == goal and dest not in prev:
                     prev[dest] = (cur, i)  # the goal itself need not be known yet
