@@ -17,6 +17,7 @@ import math
 
 TILE = 128
 PROBE_FRAMES = 10      # frames a probe direction is held
+STALE_MAX = 120         # frames after a room change the old room's data may still show
 STEP_WALK = 12          # frames a plain walk to the next tile takes at most
 TILE_GIVE_UP = 2        # step timeouts of tries (any start) before a tile counts as out of reach
 STEP_TIMEOUT = 40      # frames without reaching the next tile: that step is blocked
@@ -213,6 +214,8 @@ class Navigator:
         self.log = log
         self.rooms = collections.defaultdict(Room)
         self.update_key = None    # room key of the last update (room-change frame: stale data)
+        self.stale_until = None   # (Ashley's position at the room change, last frame) while stale
+        self.stale_map = None     # a map seen while stale, after the change's first frame
         self.probe_last, self.probe_flip, self.probe_flip_at = None, 0, -10 ** 9  # probe()
         self.step_from = set()    # tiles the current step was tried from
         self.step_tries = collections.Counter()  # tile -> frames of tries past STEP_WALK (this room)
@@ -292,11 +295,26 @@ class Navigator:
         key = tuple(s.get("room", (0, 0)))
         room = self.rooms[key]
         room.key = key
-        # The frame the room id changes still carries the old room's map and
-        # doors (40/16 -> 40/8: each pass through the door wrote one room's
-        # doors into the other, and the planner kept picking that door).
-        stale = self.update_key is not None and key != self.update_key
+        # The frames after the room id changes still carry the old room's
+        # map and doors (40/16 -> 40/8: each pass through the door wrote one
+        # room's doors and map into the other).
+        # Until the new room has loaded (Ashley placed at its entry: his
+        # position jumps; ~35 frames) the data is still the old room's.
+        pos = tuple(s.get("pos") or ())
+        first = self.update_key is not None and key != self.update_key
+        if first:
+            self.stale_until, self.stale_map = (pos, s["frame"] + STALE_MAX), None
         self.update_key = key
+        stale = self.stale_until is not None and pos == self.stale_until[0] and s["frame"] < self.stale_until[1]
+        if stale and not first and "map" in s:
+            # A map sent after the change's first frame is the new room's
+            # (the port sends a map once per checksum): keep it for later.
+            self.stale_map = s["map"]
+        if not stale and self.stale_until is not None:
+            self.stale_until = None
+            if "map" not in s and self.stale_map is not None:
+                s = dict(s, map=self.stale_map)
+            self.stale_map = None
         if stale:
             s = {k: v for k, v in s.items()
                  if k not in ("map", "doors", "lockdoors", "chests", "cloudstones", "actors")}
@@ -757,6 +775,10 @@ class Navigator:
         return self.bfs(room, start, goals - room.pits, room.pits, carrying)
 
     def bfs(self, room, start, goals, avoid, carrying=False):
+        # A door tile is a way out, never a way through (40/16: the path to
+        # the 40/18 door crossed the 40/8 door's tile; stepping on it left
+        # the room, and 40/8 sent Ashley back, 250000 frames).
+        avoid = set(avoid) | ({(d[0], d[1]) for d in room.doors} - set(goals) - {start})
         prev = {start: None}
         queue = collections.deque([start])
         while queue:
