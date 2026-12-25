@@ -747,6 +747,17 @@ static u_short filePreviousProgressCounter;
 static u_short fileProgressPosition;
 static int fileProgressCounter;
 
+#ifdef PLATFORM_PC
+/* fileProgressTarget is 0 when the menu overlay comes back after the
+ * container screen (its data reloads; MENU7 260.c saveContainerMenu draws
+ * the file menu before a save sets it). The R3000 does not trap a division
+ * by zero (quotient -1, or 1 for a negative dividend); x86 raises SIGFPE. */
+#define FILE_PROGRESS_DIV(n) \
+    (fileProgressTarget != 0 ? (n) / fileProgressTarget : ((n) < 0 ? 1 : -1))
+#else
+#define FILE_PROGRESS_DIV(n) ((n) / fileProgressTarget)
+#endif
+
 /**
  * Reads a permanent or temporary save.
  *
@@ -786,10 +797,9 @@ static int loadSaveData(int portFileno)
         char* filename;
         int new_var = 320;
 
-        fileProgressPosition +=
+        fileProgressPosition += FILE_PROGRESS_DIV(
             ((fileProgressCounter - filePreviousProgressCounter)
-                * ((loadSaveDataErrorOffset * 20) - (fileProgressPosition - new_var)))
-            / fileProgressTarget;
+                * ((loadSaveDataErrorOffset * 20) - (fileProgressPosition - new_var))));
         loadSaveDataErrorOffset = errors;
         fileProgressTarget = 192 - (isTempSave << 7);
         filePreviousProgressCounter = fileProgressCounter;
@@ -888,9 +898,8 @@ static int saveFile(int portFile)
         }
         break;
     case tempFileCreated:
-        temp_v1_2 = ((fileProgressCounter - filePreviousProgressCounter)
-                        * (320 - fileProgressPosition))
-                  / fileProgressTarget;
+        temp_v1_2 = FILE_PROGRESS_DIV(((fileProgressCounter - filePreviousProgressCounter)
+                                       * (320 - fileProgressPosition)));
         filePreviousProgressCounter = fileProgressCounter;
         fileProgressTarget = 384;
         fileProgressPosition += temp_v1_2;
@@ -1824,10 +1833,10 @@ static void drawFileMenuElement(vs_FileMenuElements* element)
                     int new_var3 = 0x140;
                     fileProcessingAnim(
                         fileProgressPosition
-                            + (((fileProgressCounter - filePreviousProgressCounter)
-                                   * ((loadSaveDataErrorOffset * 0x14)
-                                       - (fileProgressPosition - new_var3)))
-                                / fileProgressTarget),
+                            + FILE_PROGRESS_DIV(
+                                ((fileProgressCounter - filePreviousProgressCounter)
+                                    * ((loadSaveDataErrorOffset * 0x14)
+                                        - (fileProgressPosition - new_var3)))),
                         y);
                 }
             }
