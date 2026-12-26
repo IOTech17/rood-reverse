@@ -1834,7 +1834,7 @@ class Bot:
                 return None
             for kind, (ids, key) in enumerate(((CHAIN_IDS, "chain_map"), (DEFENSE_IDS, "defense_map"))):
                 have = sorted(a for a in ids if a in learned)
-                prefer = (CHAIN_PREFER, ())[kind]
+                prefer = (CHAIN_PREFER, DEFENSE_PREFER)[kind]
                 want = ([a for a in prefer if a in learned] + [a for a in have if a not in prefer])[:3]
                 current = s.get(key)
                 if have and current is not None and set(current[:3]) - {0} != set(want) \
@@ -1848,6 +1848,8 @@ class Bot:
                      ("press", "circle")]
             # The list shows the learned abilities in id order.
             for n, a in enumerate(want):
+                if current[n] == a:
+                    continue  # pressing it again takes it off the button
                 steps += [("cursor", 20, 29, have.index(a)), ("press", CHAIN_BUTTONS[n])]
             self.map_job = [kind, key, steps, 0, frame]
             self.map_tries[kind] += 1
