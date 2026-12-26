@@ -148,6 +148,13 @@ RECIPES = {
     # 53/28 Dust Shall Eat the Days: CS_LEAPS (on the cloudstone, off it
     # onto the far crates).
     (53, 28): [("csleap", (3, 3), (3, 9))],
+    # 53/31 Tunnel of the Heartless: the exit's pier (6, 15) is 512 up,
+    # across the pit from the central block, whose -512 edge has a
+    # cube-shaped hole at (6, 10) (-384). Walkthroughs: fill it with the
+    # push crate for the runway, or "just eat a Faerie Wing and jump from
+    # where the push crate should go". The Faerie Wing way: item 345 in
+    # the hole, then a leap south.
+    (53, 31): [("runjump", (6, 10), (6, 15), 345)],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -364,6 +371,8 @@ class Navigator:
         self.max_up = JUMP        # highest step a path may take (CLIMB: no jumps)
         self.items = set()        # ids of the misc items carried (keys, sigils)
         self.break_failed = False  # a crate plan timed out striking a crate
+        self.want_item = None      # an item id for bot.py to use (a "runjump" step: Faerie Wing)
+        self.item_used = None      # (item, frame) when it was used
         self.flags = b""          # vs_main_stateFlags (the state sends them on change)
         self.no_plan = None       # situation in which plan_crate found nothing
         self.last_hp = None
@@ -617,6 +626,11 @@ class Navigator:
             # crate search for it took 30000 frames of CPU).
             room.recipe_step = 0
             room.entry_door = None  # set from the first position (RECIPES_FROM)
+            if self.plan is not None:
+                # A crate plan belongs to its room (53/31: the leap's plan
+                # ran on in 57/0 after the door and "failed").
+                self.plan = None
+                self.want_item = None
             self.path, self.goal, self.push, self.step_start = [], None, None, None
             self.entered = s["frame"]
             self.idle_until = 0
@@ -1918,6 +1932,10 @@ class Navigator:
         if room.recipe_step >= len(steps):
             return None
         st = steps[room.recipe_step]
+        if st[0] == "runjump":
+            return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
+                        target="recipe step %d" % room.recipe_step, leap=True, item=st[3], edge=20,
+                        recipe=True, phase="to_lift", start=self.frame, left=0)
         if st[0] == "csleap":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
                         target="recipe step %d" % room.recipe_step, csleap=True,
@@ -2310,7 +2328,13 @@ class Navigator:
                 p["still"] = p.get("still", 0) + 1 if pos == p.get("last") else 0
                 p["moved"] = p.get("moved", 0) + (pos != p.get("last") and p.get("last") is not None)
                 p["last"] = pos
-                if p["still"] >= GAP_STILL and p["moved"] >= 3:  # (not still at the start)
+                # Off a ledge nothing stops him (53/31: the pit is lower; he
+                # walked off and "jumped" from its floor): there, Square at
+                # "edge" units past the stand tile's centre toward the target.
+                sx, sz = p["src"][0] * TILE + TILE // 2, p["src"][1] * TILE + TILE // 2
+                dx, dz = (tx > sx) - (tx < sx), (tz > sz) - (tz < sz)
+                past = p.get("edge") is not None and (pos[0] - sx) * dx + (pos[2] - sz) * dz >= p["edge"]
+                if past or (p["still"] >= GAP_STILL and p["moved"] >= 3):  # (not still at the start)
                     p["jumped"] = frame
                     self.log(frame, "leap from %s to %s" % (p["src"], p["dst"]))
                 return pad
@@ -2375,6 +2399,22 @@ class Navigator:
                 cx, cz = want[0] * TILE + TILE // 2, want[1] * TILE + TILE // 2
                 tol = 8 if p.get("tight") else 20
                 if abs(s["pos"][0] - cx) < tol and abs(s["pos"][2] - cz) < tol:
+                    if ph == "to_lift" and p.get("leap") and p.get("item") and "item_asked" not in p:
+                        # ("runjump") the item first (bot.py uses it), then the leap
+                        if p["item"] in self.items:
+                            self.want_item, self.item_used = p["item"], None
+                            p["item_asked"] = frame
+                            self.log(frame, "asking for item %d before the jump" % p["item"])
+                            return 0
+                        p["item_asked"] = None
+                    if ph == "to_lift" and p.get("leap") and p.get("item_asked"):
+                        if self.item_used is None and frame - p["item_asked"] < 900:
+                            p["start"] = frame  # (not against PLAN_TIMEOUT)
+                            return 0
+                        self.want_item = None
+                        p["item_asked"] = None
+                        p["phase"] = "leap"
+                        return 0
                     if ph == "to_lift" and p.get("leap"):
                         p["phase"] = "leap"
                     elif ph == "to_lift" and p["breaks"] and room.objects.get(p["src"], 0) > p["left"]:

@@ -714,9 +714,11 @@ class Bot:
                 return 0
             return buttons("cross") if self.backing_out % 10 < 3 else 0
         room = tuple(s.get("room") or ())
-        if self.qa_hp and (self.qa_hp_room is None or room == self.qa_hp_room):
+        if (self.qa_hp and (self.qa_hp_room is None or room == self.qa_hp_room)
+                and self.nav.want_item is None and self.heal_start is None):
             # --qa-hp refills HP itself (bot_state.c): heals would only take
             # Ashley's turns (50/22: heal, Ogre hit, heal ... no attack).
+            # (Not an item the navigator asked for.)
             return None
         if room != self.big_hit_room:
             self.big_hit_room, self.big_hit = room, 0
@@ -769,7 +771,15 @@ class Bot:
                 danger = max(danger, hp[1] * HEAL_BOSS_BELOW)
             elif self.nav.next_to_boss(s.get("room") or ()) is not None and not self.hostile(s, frame):
                 danger = max(danger, hp[1] * HEAL_BOSS_BELOW)  # before the boss's door
-            if hp[0] < danger:
+            if self.nav.want_item is not None and calm and self.nav.want_item in ids:
+                # An item the navigator asked for, first (a Faerie Wing
+                # before a long jump: a "runjump" recipe step; 53/31: a cure
+                # and two Heals first, and the wait for it ran out).
+                item = self.nav.want_item
+                self.heal_items, self.heal_risk = (item,), None
+                self.heal_boost = (item, sum(it[1] for it in s["items"] if it[0] == item), calm)
+                self.log(frame, "using item %d for the navigator" % item)
+            elif hp[0] < danger:
                 # Heal (~65 for 6 MP, MP comes back) while MP lasts; items,
                 # strongest first, without it or when HP is critical and a
                 # Bulb or better is held. (Items first used every cure on the
@@ -883,6 +893,8 @@ class Bot:
             if sum(it[1] for it in s.get("items") or [] if it[0] == item) < count:
                 self.stats["items_used"] = self.stats.get("items_used", 0) + 1
                 self.log(frame, "used item %d (hp %s mp %s)" % (item, hp, s.get("mp")))
+                if item == self.nav.want_item:
+                    self.nav.want_item, self.nav.item_used = None, (item, frame)
                 self.heal_start = self.heal_boost = None
                 self.backing_out = HEAL_BACK_OUT * 10
                 return 0

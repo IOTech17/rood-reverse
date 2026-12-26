@@ -91,14 +91,31 @@ static int put_points(char* buf, int len, int cap, const signed char* classes,
 /* Floor height at the centre of a tile, as getTerrainHeight (146C.c) reads
  * it through func_80099514 (2EA3C.c): world units, negative is up;
  * -32768 off the map. */
-static int tile_height(MpdRoomCollisionMapSection* map, int x, int z)
+static int tile_height_layer(MpdRoomCollisionMapSection* map, int x, int z, int layer)
 {
-    short* cells = (short*)(map + 1);
+    short* cells = (short*)(map + 1) + layer * map->unk6; /* 2EA3C.c func_80099514 */
     signed char* blocks = (signed char*)(map + 1) + map->unk6 * 4;
     short cell = cells[z * map->width + x];
     int sub = blocks[(cell & 0x7FF) * 16 + 2 * 4 + 2]; /* sub-cell (2,2): the centre */
     int v = (sub + ((cell & 0xF800) >> 9)) & 0x7F;
     return (short)(((map->unk4 - v * 2) * 8) & 0x7FFF) | (sub & 0x80 ? 0x8000 : 0);
+}
+
+static int tile_height(MpdRoomCollisionMapSection* map, int x, int z)
+{
+    return tile_height_layer(map, x, z, 0);
+}
+
+/* The second layer's height at a tile's centre, signed (negative is up),
+ * or 1 for none (146C.c func_8008DDA8: a positive height means none). */
+static int tile_height2(MpdRoomCollisionMapSection* map, int x, int z)
+{
+    short* cells = (short*)(map + 1) + map->unk6;
+    signed char* blocks = (signed char*)(map + 1) + map->unk6 * 4;
+    short cell = cells[z * map->width + x];
+    int sub = blocks[(cell & 0x7FF) * 16 + 2 * 4 + 2];
+    int h = (map->unk4 - ((sub + ((cell & 0xF800) >> 9)) & 0x7F) * 2) * 8;
+    return h > 0 ? 1 : h;
 }
 
 /* Doors, chests and (when it changed) the tile map of the current room. */
@@ -178,7 +195,7 @@ static int room_state(char* buf, int len, int cap)
              * Chamber of Fear earthquake) without changing the tiles. */
             sum = sum * 31 + (unsigned)tile_height(r->collisionMapSection, i % w, i / w);
         }
-        if (sum != lastSum && cap - len > w * h * 9 + 64) {
+        if (sum != lastSum && cap - len > w * h * 16 + 64) {
             lastSum = sum;
             snprintf(item, sizeof item, ",\"map\":{\"w\":%d,\"h\":%d,\"tiles\":\"", w, h);
             len = put(buf, len, cap, item);
@@ -191,6 +208,14 @@ static int room_state(char* buf, int len, int cap)
             for (i = 0; i < w * h; ++i) {
                 snprintf(item, sizeof item, "%s%d", i ? "," : "",
                     tile_height(r->collisionMapSection, i % w, i / w));
+                len = put(buf, len, cap, item);
+            }
+            /* The second layer (146C.c func_8008DDA8: positive = none): a
+             * floor under a bridge or a tunnel's roof (53/31). */
+            len = put(buf, len, cap, "],\"heights2\":[");
+            for (i = 0; i < w * h; ++i) {
+                snprintf(item, sizeof item, "%s%d", i ? "," : "",
+                    tile_height2(r->collisionMapSection, i % w, i / w));
                 len = put(buf, len, cap, item);
             }
             len = put(buf, len, cap, "]}");
