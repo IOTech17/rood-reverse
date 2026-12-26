@@ -1604,9 +1604,20 @@ void func_800E2CCC(func_800E78F4_t* arg0)
     }
 
     if (arg0->unk15C != 16) {
+#ifdef PLATFORM_PC
+        /* The model of the actor it turns to may be gone (Forcas Rise 32/10,
+         * a fight during the rooftop leap): the PS1 reads its position from
+         * low RAM 0x1C/0x20, which holds 0 (PCSX-Redux dump). */
+        static D_800F4538_t zeroModel;
+        D_800F4538_t* to = D_800F4538[arg0->unk15C] ? D_800F4538[arg0->unk15C] : &zeroModel;
+        direction = ratan2(arg0->unk4C.vx - to->unk0.position.vx,
+                        arg0->unk4C.vz - to->unk0.position.vz)
+                  & 0xFFF;
+#else
         direction = ratan2(arg0->unk4C.vx - D_800F4538[arg0->unk15C]->unk0.position.vx,
                         arg0->unk4C.vz - D_800F4538[arg0->unk15C]->unk0.position.vz)
                   & 0xFFF;
+#endif
         arg0->unk18A = direction;
         arg0->unk13A = arg0->unk13C;
         func_800DEEFC(arg0, 4);

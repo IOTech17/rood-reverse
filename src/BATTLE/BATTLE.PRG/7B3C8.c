@@ -572,6 +572,16 @@ int func_800E47E4(func_800E78F4_t* state, u_int target)
 
     if (state->unk15C < 16) {
         entity = D_800F4538[state->unk15C];
+#ifdef PLATFORM_PC
+        {
+            /* Its target's model may be gone, as in 770A4.c func_800E2CCC:
+             * the PS1 reads 0 from low RAM 0x1C/0x20. */
+            static D_800F4538_t zeroModel;
+            if (entity == NULL) {
+                entity = &zeroModel;
+            }
+        }
+#endif
         // The original reads these positions unsigned.
         angle = ratan2((u_short)state->unk4C.vx - (u_short)entity->unk0.position.vx,
             (u_short)state->unk4C.vz - (u_short)entity->unk0.position.vz);
