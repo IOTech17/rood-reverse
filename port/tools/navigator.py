@@ -159,9 +159,10 @@ RECIPES = {
     # wall, 384 above the floor, past a dip (0, 6)-(0, 7) 128 lower.
     # Walkthrough: "jump from the very edge of the floor before it dips a
     # tile and you can just make it up onto the narrow platform": a leap
-    # from (0, 5) with Square 40 past its centre (exp/walk34.py: JD 345 from
-    # (0, 8)'s centre grabbed the ledge; 330 had walked into the dip).
-    (30, 0): [("leap", (0, 5), (0, 8), 40)],
+    # with a tile of run-up from (0, 4), Square 167 past its centre (z 743:
+    # exp/walk34.py, JD 345 from (0, 8)'s centre, grabbed the ledge; from a
+    # stop at (0, 5) the jump fell into the dip 3 times in 4, god24 replay).
+    (30, 0): [("leap", (0, 4), (0, 8), 167)],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -2355,6 +2356,9 @@ class Navigator:
                 if past or (p["still"] >= GAP_STILL and p["moved"] >= 3):  # (not still at the start)
                     p["jumped"] = frame
                     self.log(frame, "leap from %s to %s" % (p["src"], p["dst"]))
+                    # Square on this very frame: a frame later he was past
+                    # the 30/0 edge (22 a frame) and fell into the dip.
+                    return pad | SQUARE
                 return pad
             if frame - p["jumped"] < 3:
                 return pad | SQUARE
@@ -2363,6 +2367,17 @@ class Navigator:
                 if p.get("recipe"):
                     room.recipe_step += 1
                 self.plan, self.path, self.goal = None, [], None
+                return 0
+            if frame - p["jumped"] > GAP_AIR + 30 and p.get("tries", 0) < 3:
+                # Landed elsewhere and still on his feet (not a pit: that
+                # restarts the recipe): back to the stand tile, again (god24:
+                # the 30/0 leap waited out PLAN_TIMEOUT, then the recipe was
+                # given up).
+                p["tries"] = p.get("tries", 0) + 1
+                self.log(frame, "leap missed (on %s): again" % (here,))
+                for k in ("jumped", "still", "moved", "last"):
+                    p.pop(k, None)
+                p["phase"], p["start"] = "to_lift", frame
                 return 0
             return pad if frame - p["jumped"] < GAP_AIR else 0
         if ph == "break" and here != p["lift_from"]:
