@@ -742,10 +742,13 @@ class Bot:
         room = tuple(s.get("room") or ())
         el_mana = self.element_mana(s)
         if (self.qa_hp and (self.qa_hp_room is None or room == self.qa_hp_room)
-                and self.nav.want_item is None and self.heal_start is None and not el_mana):
+                and self.nav.want_item is None and self.heal_start is None and not el_mana
+                and not s.get("status", 0) & PARALYSIS):
             # --qa-hp refills HP itself (bot_state.c): heals would only take
             # Ashley's turns (50/22: heal, Ogre hit, heal ... no attack).
-            # (Not an item the navigator asked for.)
+            # (Not an item the navigator asked for.) Paralysis still gets
+            # cured: Kali's Caesar's Thrust kept Ashley paralysed for 640000
+            # frames with 21 Yggdrasil's Tears in the bag (god29).
             return None
         if room != self.big_hit_room:
             self.big_hit_room, self.big_hit = room, 0
