@@ -163,6 +163,55 @@ RECIPES = {
     # exp/walk34.py, JD 345 from (0, 8)'s centre, grabbed the ledge; from a
     # stop at (0, 5) the jump fell into the dip 3 times in 4, god24 replay).
     (30, 0): [("leap", (0, 4), (0, 8), 167)],
+    # 30/2 Those who Drink the Dark: the chasm from the high column (3, 0)
+    # (exp/walk34.py: Square at 470 from (7, 1)'s centre), then the crate
+    # puzzle up to the 512-high exit ledge (9, 17)-(10, 18): a crate on the
+    # raised floor at (9, 16), jumped from (a Faerie Wing does not reach the
+    # ledge from the floor: 130 up). The guide's 30-odd moves, as found by
+    # exp/solve302.py (BFS, the push rule above, pushes onto a crate and off
+    # a stack's top as the guide does, wooden crates broken).
+    (30, 2): [("leap", (3, 0), (7, 1), 100),
+               ('break', (8, 8), (9, 8)),
+               ('push', (8, 7), (8, 6), (8, 8)),
+               ('push', (9, 4), (10, 4), (8, 4)),
+               ('push', (9, 6), (8, 6), (10, 6)),
+               ('push', (9, 10), (9, 11), (9, 9)),
+               ('push', (8, 6), (8, 5), (8, 7)),
+               ('break', (8, 6), (9, 6)),
+               ('push', (9, 6), (10, 6), (8, 6)),
+               ('push', (10, 4), (11, 4), (9, 4)),
+               ('push', (8, 5), (8, 4), (8, 6)),
+               ('push', (11, 4), (11, 5), (11, 3)),
+               ('push', (8, 4), (8, 3), (8, 5)),
+               ('push', (8, 3), (8, 2), (8, 4)),
+               ('push', (8, 2), (9, 2), (7, 2)),
+               ('push', (9, 2), (10, 2), (8, 2)),
+               ('push', (10, 2), (10, 3), (10, 1)),
+               ('push', (10, 3), (10, 4), (10, 2)),
+               ('push', (10, 4), (10, 5), (10, 3)),
+               ('push', (10, 5), (10, 6), (10, 4)),
+               ('push', (10, 6), (10, 7), (10, 5)),
+               ('push', (10, 6), (11, 6), (9, 6)),
+               ('push', (11, 5), (11, 6), (11, 4)),
+               ('push', (10, 7), (10, 8), (10, 6)),
+               ('push', (11, 6), (11, 7), (11, 5)),
+               ('push', (10, 8), (10, 9), (10, 7)),
+               ('push', (11, 7), (10, 7), (12, 7)),
+               ('push', (10, 9), (10, 10), (10, 8)),
+               ('push', (10, 7), (10, 8), (10, 6)),
+               ('push', (10, 10), (10, 11), (10, 9)),
+               ('push', (10, 8), (10, 9), (10, 7)),
+               ('push', (10, 11), (10, 12), (10, 10)),
+               ('push', (10, 9), (10, 10), (10, 8)),
+               ('push', (10, 10), (10, 11), (10, 9)),
+               ('push', (9, 11), (10, 11), (8, 11)),
+               ('push', (10, 11), (10, 12), (10, 10)),
+               ('push', (10, 12), (9, 12), (11, 12)),
+               ('push', (9, 12), (9, 13), (9, 11)),
+               ('push', (9, 13), (9, 14), (9, 12)),
+               ('push', (9, 14), (9, 15), (9, 13)),
+               ('push', (9, 15), (9, 16), (9, 14)),
+               ("leap", (9, 16), (9, 17))],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -207,7 +256,11 @@ CS_LEAPS = {(53, 28): dict(stand=(446, 470), x=448, on=440, board=8, spot=(-50, 
 RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))],
                 # 53/28 from the south (back from 53/29): the cloudstone jump
                 # is from the north bank only (god23 tried it for 850000 frames).
-                ((53, 28), (2, 13)): []}
+                ((53, 28), (2, 13)): [],
+                # 30/0 from 30/1 (south): the ledge is walked up from there
+                # ((0, 11)-(0, 10)); the north leap missed 3 times and was
+                # given up for later visits from the north (god25).
+                ((30, 0), (4, 19)): []}
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
@@ -2226,7 +2279,17 @@ class Navigator:
             return None
         if self.camera() is None:  # walk around first: the D-pad mapping is not known yet
             return self.probe(s, frame)
-        return self.pad_toward(*QUAD_STEP[target_quad]) if frame % 4 == 0 else 0
+        if frame % 4:
+            return 0
+        # The closest pad direction first; it may leave him on a quadrant's
+        # edge (30/2: facing 514 for 1800 frames, the camera estimate 2
+        # degrees off a diagonal): every 16 frames still not facing it, the
+        # next-closest one.
+        vx, vz = QUAD_STEP[target_quad]
+        c, want = self.camera(), math.atan2(vz, vx)
+        pads = sorted(PAD_ANGLE, key=lambda b: abs((c + self.sign * PAD_ANGLE[b] - want + math.pi)
+                                                   % (2 * math.pi) - math.pi))
+        return pads[(frame // 16) % 3]
 
     def jump_line_up(self, s, frame, here, nxt):
         """Before a straight jump-grab: buttons that bring Ashley onto the
@@ -2353,7 +2416,9 @@ class Navigator:
                 sx, sz = p["src"][0] * TILE + TILE // 2, p["src"][1] * TILE + TILE // 2
                 dx, dz = (tx > sx) - (tx < sx), (tz > sz) - (tz < sz)
                 past = p.get("edge") is not None and (pos[0] - sx) * dx + (pos[2] - sz) * dz >= p["edge"]
-                if past or (p["still"] >= GAP_STILL and p["moved"] >= 3):  # (not still at the start)
+                # (Not still at the start; but after an item, against a wall
+                # already: 30/2's climb.)
+                if past or (p["still"] >= GAP_STILL and (p["moved"] >= 3 or p.get("item"))):
                     p["jumped"] = frame
                     self.log(frame, "leap from %s to %s" % (p["src"], p["dst"]))
                     # Square on this very frame: a frame later he was past
@@ -2413,6 +2478,18 @@ class Navigator:
             # on a timer broke the wrong crate (15/0: a carry crate the
             # puzzle needs, next to the push crate to break).
             t = frame % BREAK_PERIOD
+            # The sphere's list names its targets (bot_state.c: actor slots):
+            # Up until the cursor is on the crate to break (the top one of
+            # its stack), then strike (30/2: the timed Ups broke the
+            # neighbour the recipe pushes next).
+            sph = s.get("sphere")
+            mine = [c for c in room.crates if (c[4], c[5]) == tuple(p["src"])]
+            want = min(mine, key=lambda c: c[7])[0] if mine else None
+            if (t > 0 and sph and len(sph) == 3 and sph[2] != 0xFF and sph[2] < len(sph[1])
+                    and want is not None and any(e[0] & 0x1F == want for e in sph[1])):
+                if sph[1][sph[2]][0] & 0x1F == want:
+                    return CIRCLE if t % 6 == 0 else 0
+                return UP if t % 12 == 0 else 0
             if t == 0:
                 snap = dict(room.objects)
                 if p.get("snap") == snap:
@@ -2516,7 +2593,17 @@ class Navigator:
                         room.recipe_step += 1
                     self.plan, self.path, self.goal = None, [], None
                     return 0
-                return CROSS if frame % 30 == 0 else 0
+                if frame % 30 == 0:
+                    p["presses"] = p.get("presses", 0) + 1
+                    if p["presses"] > 3 and not p.get("tight"):
+                        # As for a lift (below): Cross did nothing 8 off the
+                        # tile's centre (30/2: z 840, the line 832); from
+                        # the centre it pushed.
+                        p["tight"], p["presses"] = True, 0
+                        p["phase"] = "to_lift"
+                        return 0
+                    return CROSS
+                return 0
             want_carry = ph == "face_lift"
             if bool(s.get("carrying")) == want_carry:
                 if want_carry:
