@@ -202,7 +202,11 @@ GAP_PAD_TRIES = (1, -1, 2, -2, 0)  # D-pad neighbours to try when facing off the
 # (50/19 is a dead end without the Fern Sigil): from (3, 3) south onto the
 # platform at its east stop, the reverse of the gap jump (3, 5) -> (3, 3).
 BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)],
-               (51, 28): [((12, 10), 0, (0, -1), 2 * CRATE_HEIGHT)]}  # (RECIPES: two crates
+               (51, 28): [((12, 10), 0, (0, -1), 2 * CRATE_HEIGHT)],
+               # 51/7: the platform shuttles z 1344-1600 without stopping
+               # (docked 1 frame at each end): jump on from the bank's
+               # middle row as it passes.
+               (51, 7): [((3, 11), 0, (1, 0), False)]}  # (RECIPES: two crates
                # there; from one, -512, the jump peaked at -647 under its -896)
 # Rooms whose cloudstone never waits at its stops (51/7 Subtellurian
 # Horrors: it shuttles its 256 in ~32 frames, docked a frame or two): a jump
@@ -211,6 +215,8 @@ MOVING_JUMPS = {(51, 7)}
 MOVE_EDGE = 40          # this far from the platform's centre: at its edge (51/7: he stops at 46-58)
 MOVE_WINDOW = 48        # Ashley this close to the target's line to jump
 BOARD_FLIGHT = 24       # frames from the press to the platform's edge
+BOARD_FLIGHT_ROOM = {(51, 7): 12}  # (51/7: the bank's edge is 64 from the platform's:
+                                   # over its centre 11 frames after the press)
 BOARD_WINDOW = 28       # platform centre this close to the jump line at landing
 BOARD_TRIES = 3         # falls before the jump is given up
 LIFTABLE = (4, 5, 6)    # cube types Cross lifts (38C1C.c func_800A3E6C)
@@ -227,6 +233,10 @@ def locked(door):
     """True when the game will not let Ashley through the door yet (its
     unlock flag is below its unlock value)."""
     return len(door) > 5 and door[5] == 1
+
+
+CHEST_KEY = 465  # item id (MENU/ITEMNAME.BIN)
+POISON = 1 << 14  # status bit (bot.py POISON)
 
 
 class Room:
@@ -412,7 +422,13 @@ class Navigator:
             room.levers = [((a[6] // TILE, a[8] // TILE), a[7]) for a in s["actors"]
                            if a[3] == ROLE_LEVER and a[6] is not None]
         if "items" in s:
-            self.items = {it[0] for it in s["items"]}
+            items = {it[0] for it in s["items"]}
+            if CHEST_KEY in items and CHEST_KEY not in self.items and self.chests_done:
+                # Chests given up on may need it (51/8 Hidden Resources):
+                # try them again (opened ones are skipped by their flag).
+                self.log(s["frame"], "got the Chest Key: retrying %d chests" % len(self.chests_done))
+                self.chests_done.clear()
+            self.items = items
         if s.get("flags"):
             self.flags = bytes.fromhex(s["flags"])
         if s.get("ui") == 1 and room.w > 0:
@@ -487,10 +503,14 @@ class Navigator:
                 self.log(s["frame"], "pit at %s in zone %d room %d (%d tiles)"
                          % ((tile,) + key + (len(pit),)))
         # A trap panel: HP drops while no enemy is alive. Avoid that tile.
+        # Not while poisoned (51/4 Bandits' Hollow: the Imps' Poison Mist
+        # drains HP every second; 26 floor tiles became "traps" and the
+        # Imps "only reachable across a trap").
         hp = s.get("hp")
+        poisoned = s.get("status", 0) & POISON
         below = ("pos" in s and room.walkable(*self.tile_of(s["pos"]))
                  and s["pos"][1] > room.height(*self.tile_of(s["pos"])) + CRATE_HEIGHT)
-        if (hp and self.last_hp and key == self.last_room and hp[0] < self.last_hp
+        if (hp and self.last_hp and key == self.last_room and hp[0] < self.last_hp and not poisoned
                 and "pos" in s and not below and not any(e[1] > 0 and e[6] != ROLE_LEVER for e in s.get("enemies", []))):
             tile = self.tile_of(s["pos"])
             if tile not in room.traps:
@@ -718,13 +738,20 @@ class Navigator:
         for i, k, (tx, tz), ph in self.docks(room):
             if abs(tx - x) + abs(tz - z) == 1 and abs(room.height(x, z) - ph) <= CLIMB:
                 yield ("cs", i, k)
-            elif ((tx == x or tz == z) and abs(tx - x) + abs(tz - z) == 2
-                  and ((x + tx) // 2, (z + tz) // 2) in room.pits
+            elif (room.key not in MOVING_JUMPS  # (there: BOARD_JUMPS)
+                  and (tx == x or tz == z) and abs(tx - x) + abs(tz - z) == 2
+                  and self.pit_like(room, ((x + tx) // 2, (z + tz) // 2), room.height(x, z))
                   and abs(room.height(x, z) - ph) <= CLIMB):
                 # Its stop two tiles off, over a pit: the platform (two tiles
                 # wide) reaches the bank (51/7: from (3, 10) onto the stop
                 # (5, 10)).
                 yield ("cs", i, k)
+
+    def pit_like(self, room, t, h):
+        """A known pit, or a floor deeper below the bank at h than Ashley can
+        walk back out of (51/7: the pit under the cloudstone, 384 down, not
+        fallen in yet)."""
+        return t in room.pits or (room.walkable(*t) and room.height(*t) - h > CLIMB)
 
     long_gaps = False  # find_path's second try: GAP_LONG jumps allowed
 
@@ -864,6 +891,8 @@ class Navigator:
             g["jumped"], g["still"], g["last"] = None, 0, None
             return None
         if frame - g["jumped"] < GAP_AIR:
+            if g.get("over"):
+                return 0  # (see gap_board_over)
             return g["pad"] | (SQUARE if frame - g["jumped"] < 4 else 0)
         self.log(frame, "gap jump from %s to %s fell short" % (g["start"], g["nxt"]))
         if g.get("board"):
@@ -1420,6 +1449,14 @@ class Navigator:
             self.path.pop(0)
             self.step_start = None
         if self.gap is not None and self.gap["jumped"] is not None:
+            g = self.gap
+            if g.get("board") and room.key in BOARD_FLIGHT_ROOM and "pos" in s:
+                # A short jump on: let go of the direction once over the
+                # platform's centre (51/7: held, he flew 200 past it).
+                c = room.cloudstones[g["board"][1]]
+                dx, dz = g["nxt"][0] - g["start"][0], g["nxt"][1] - g["start"][1]
+                if (s["pos"][0] - c[0]) * dx + (s["pos"][2] - c[2]) * dz >= 0:
+                    g["over"] = True
             pad = self.gap_air(frame, room, self.tile_of(s["pos"]) if self.riding else here)
             if pad is not None:
                 return pad
@@ -1542,7 +1579,14 @@ class Navigator:
         self.board_prev = (frame, c[along])
 
         def ready():
-            return abs(c[along] + v * BOARD_FLIGHT - line) < BOARD_WINDOW
+            # Where it will be on landing, turned back at its stops (51/7:
+            # it runs its 256-unit track in 32 frames, both ways).
+            lo, hi = sorted(w[along] // 4096 for w in c[8][:2])
+            at = c[along] + v * BOARD_FLIGHT_ROOM.get(room.key, BOARD_FLIGHT)
+            if hi > lo:
+                at = (at - lo) % (2 * (hi - lo))
+                at = lo + (at if at <= hi - lo else 2 * (hi - lo) - at)
+            return abs(at - line) < BOARD_WINDOW
 
         target = (here[0] + d[0] * 4, here[1] + d[1] * 4)
         pad = self.gap_step(s, frame, room, here, target, ready)
@@ -2071,11 +2115,14 @@ class Navigator:
         if frame - p.get("seen", frame) > 1:
             p["start"] += frame - p["seen"] - 1
         p["seen"] = frame
-        if any(e[1] > 0 for e in s.get("enemies") or []):
+        if any(e[1] > 0 for e in s.get("enemies") or []) and p.get("paused", 0) < PLAN_TIMEOUT:
             # Nor frames with enemies about, out of reach and left to the
             # plan (51/4: an Imp flying over the floor; both tries ran out
-            # of time, the second with 360 frames left to break the crate).
+            # of time, the second with 360 frames left to break the crate),
+            # up to one more PLAN_TIMEOUT (51/4 again: Imps that stayed up
+            # on the ledge held the plan for 850000 frames).
             p["start"] += 1
+            p["paused"] = p.get("paused", 0) + 1
         if frame - p["start"] > PLAN_TIMEOUT:
             self.log(frame, "crate plan failed in phase %s" % p["phase"])
             room.failed_plans.add((p["src"], p["dst"]))
