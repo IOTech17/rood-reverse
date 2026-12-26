@@ -455,7 +455,7 @@ class Bot:
         self.data_presses = 0      # presses since the Data menu opened
         self.save_card_before = None  # card bytes before saving
         self.save_seek = set()     # tiles of the save room walked while seeking
-        self.save_walk = None      # (room, first frame) of a straight walk at a save point
+        self.save_walk = None      # (room, frame of the last new tile, tiles) of a walk to a save point
         self.save_unreach = set()  # rooms whose save point was out of reach (in saved_rooms)
         self.load_card = None      # --load: card image to continue from
         self.load_logged = False
@@ -1877,15 +1877,22 @@ class Bot:
                 # stands a step below the floor, which the map has wrong),
                 # for a while (51/4: the circle up on the ledge from the
                 # floor; Ashley walked into the wall for 430000 frames).
-                if path is None:
-                    if self.save_walk is None or self.save_walk[0] != tuple(s["room"]):
-                        self.save_walk = (tuple(s["room"]), frame)
-                    elif frame - self.save_walk[1] > SAVE_WALK_FRAMES:
-                        self.saved_rooms.add(tuple(s["room"]))
+                # With a path too, while no tile new to this walk is reached
+                # (32/16 Kesch Bridge: the circle across the river; this walk
+                # has no gap jumps, Ashley bobbed between the bank's edge and
+                # the water's first tile for 860000 frames).
+                if self.save_walk is None or self.save_walk[0] != tuple(s["room"]):
+                    self.save_walk = (tuple(s["room"]), frame, {here})
+                elif here not in self.save_walk[2]:
+                    self.save_walk[2].add(here)
+                    self.save_walk = (self.save_walk[0], frame, self.save_walk[2])
+                elif frame - self.save_walk[1] > SAVE_WALK_FRAMES:
+                    self.saved_rooms.add(tuple(s["room"]))
+                    if path is None:  # (retried once a path leads there; a stuck path walk is not)
                         self.save_unreach.add(tuple(s["room"]))
-                        self.save_walk = None
-                        self.log(frame, "save point of zone %d room %d out of reach" % tuple(s["room"]))
-                        return None
+                    self.save_walk = None
+                    self.log(frame, "save point of zone %d room %d out of reach" % tuple(s["room"]))
+                    return None
                 step = path[0] if path else known
                 return self.nav.move_toward(s, frame, step[0] * 128 + 64, step[1] * 128 + 64)
         self.save_seek.add(here)

@@ -34,7 +34,11 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),)}
 # floor, whose climb needs its crate broken (a crossbow; or the Imps). The
 # walkthrough's first-play way into Bandits' Hollow is from the Mines B2
 # side, at the top.
-LATER_ROOMS = {(51, 3)}
+# 28/16 Destruction and Rebirth: a time challenge (the Dark Elemental in
+# 20 s) that shuts both doors until won; walking in early (from 28/15)
+# Ashley did 1-2 a hit to it, 53-59 a chain, and stayed shut in for 780000
+# frames. The walkthrough comes here after Undercity East.
+LATER_ROOMS = {(51, 3), (28, 16)}
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
 # (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
@@ -460,13 +464,16 @@ class Navigator:
             # learnt once, below; 15/8 fell twice in the torrent).
             room.recipe_step = 0
             self.plan = None
-            if self.gap is not None and self.gap.get("cs") is not None:
-                # A jump off a cloudstone that fell in: GAP_FAILS times, then
-                # blocked (51/7: in again and again).
-                st = (self.gap["cs"], self.gap["nxt"])
+            if self.gap is not None:
+                # A jump that fell in: GAP_FAILS times, then blocked (51/7:
+                # off the cloudstone, in again and again; 32/16 Kesch Bridge:
+                # (13, 12) -> (13, 14), 256 up over the river, short each time;
+                # "jumped" may be reset by then: over the start tile in the
+                # air, gap_air took the press as lost).
+                st = (self.gap.get("cs") or self.gap["start"], self.gap["nxt"])
                 room.gap_fails[st] = room.gap_fails.get(st, 0) + 1
-                self.log(s["frame"], "jump off the cloudstone to %s fell in (%d)"
-                         % (self.gap["nxt"], room.gap_fails[st]))
+                self.log(s["frame"], "jump from %s to %s fell in (%d)"
+                         % (st[0], st[1], room.gap_fails[st]))
                 if room.gap_fails[st] >= GAP_FAILS:
                     room.blocked_steps.add(st)
             # Back at the entrance: the old path starts elsewhere (51/7: its
@@ -1025,6 +1032,10 @@ class Navigator:
         because an enemy hit Ashley (a jump knocked back): try them again."""
         room = self.rooms[self.last_room]
         room.blocked_steps.clear()
+        # (Not jumps that fell in GAP_FAILS times: 32/16, each fall put
+        # Ashley back by the door, into a new Crimson Blade fight, whose end
+        # unblocked the jump again.)
+        room.blocked_steps |= {st for st, n in room.gap_fails.items() if n >= GAP_FAILS}
         room.unreachable.clear()
         # A boss room keeps its doors shut until the boss falls (50/17 The
         # Smeltry: the way back, tried before the Fire Elemental appeared,
