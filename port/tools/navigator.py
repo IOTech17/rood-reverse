@@ -28,6 +28,13 @@ PIT_FLOOD_MAX = 120     # a pit flood fill larger than this marks only the tile 
 # Keane's Crafts (44/0, Hagane tools) before Town Centre South (the bot
 # carried loose STR 19-22 Hagane blades for 250000 frames past it).
 DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),)}
+# Rooms entered only when no other work is left: one-way ways into rooms the
+# bot cannot get out of yet. 51/3 Work, Then Die: the stairs from 48/19
+# Hope Obstructed (no way back up) end in a drop to 51/4 Bandits' Hollow's
+# floor, whose climb needs its crate broken (a crossbow; or the Imps). The
+# walkthrough's first-play way into Bandits' Hollow is from the Mines B2
+# side, at the top.
+LATER_ROOMS = {(51, 3)}
 # Boss rooms from the walkthroughs: bot.py readies Ashley in the rooms
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
@@ -92,11 +99,14 @@ RECIPES = {
     # by the platform wall (5, 3) and jump-grab from it (384 up) to reach
     # the cloudstone across the torrent.
     (15, 8): [("break", (4, 0), (5, 0)), ("carry", (4, 0), (5, 3), (4, 1), (5, 2))],
-    # 51/4 Work, Then Die (Mines B2 from Undercity West): in by a drop to
-    # the floor (0); up by (4, 4) (-384), the crate on (2, 4) (-640) and a
+    # 51/4 Bandits' Hollow (in from Work, Then Die by a one-way drop to the
+    # floor (0)): up by (4, 4) (-384), the crate on (2, 4) (-640) and a
     # jump to the -1024 ledge; the top (-1536) by the exit (3, 8) is 512
     # above it, except (5, 5) at -1408 under a crate: break that crate from
-    # (4, 5), then jump onto (5, 5) (384 up).
+    # (4, 5), then jump onto (5, 5) (384 up). Walkthrough: "shoot out or
+    # spear the push crate that's wedged into a corner of the top ledge
+    # ... the Imps will attack and destroy it" (from (4, 5) neither a sword
+    # nor a polearm reached it; it broke once while Ashley fought an Imp).
     (51, 4): [("break", (5, 5), (4, 5))],
     # 50/8 The Fruits of Friendship (after the Wyvern): across on the
     # cloudstone, the exit (13, 2) is on a ledge 512 above the floor, from
@@ -282,6 +292,7 @@ class Navigator:
         self.plan_misses = {}     # crate layout -> failed plan searches (PLAN_MISS_MAX)
         self.fights_skip = set()  # ... given up in this run (not worth going back yet)
         self.falling = False      # Ashley below every floor (a fall) last frame
+        self.later_ok = False     # LATER_ROOMS count as work (nothing else left)
         self.boss_ready = True    # bot.py: HP and MP full (a boss room's door waits for it)
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
         self.goal_rooms = []      # the next ones, in order
@@ -1096,7 +1107,8 @@ class Navigator:
                 return ("lever",) + stands[stand], path
             if self.try_plan(key, room, here):
                 return ("plan",), []
-        unknown = [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))]
+        unknown = [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))
+                   and (self.later_ok or self.dest(key, i, d) not in LATER_ROOMS)]
         first = DOORS_FIRST.get(tuple(key), ())
         best = None
         for i, d in unknown:
@@ -1119,6 +1131,10 @@ class Navigator:
         target = self.route_to_unfinished(key, here)
         if target is None:
             target = self.route_to_unfinished(key, here, loose=True)
+        if target is None and not self.later_ok:
+            self.later_ok = True  # (for good: LATER_ROOMS are work from now on)
+            self.log(self.frame, "no work left but LATER_ROOMS: going there")
+            return self.choose_goal(key, room, here)
         if target is None and self.frame - self.retry_frame > RETRY_EVERY and any(
                 r.failed_doors or r.blocked_steps for r in self.rooms.values()):
             # Nothing left with doors and steps that once failed: try them
@@ -1206,6 +1222,7 @@ class Navigator:
             # which appears when they die, holds the Lily Sigil for 13/12's
             # door: with every door known the bot stood still for good).
             if cur != key and (any(not self.known(self.dest(cur, i, d))
+                                   and (self.later_ok or self.dest(cur, i, d) not in LATER_ROOMS)
                                    and (i not in r.unreachable or entry is not None)
                                    and reach(r, entry, (d[0], d[1]))
                                    for i, d in self.open_doors(r))
@@ -1216,7 +1233,7 @@ class Navigator:
                 return prev[step][1]
             for i, d in self.open_doors(r):
                 dest = self.dest(cur, i, d)
-                if not self.known(dest):
+                if not self.known(dest) or (dest in LATER_ROOMS and not self.later_ok and dest != key):
                     continue
                 if cur == key and i in r.unreachable and (
                         here is None or self.find_path(r, here, [(d[0], d[1])]) is None):
@@ -1954,6 +1971,11 @@ class Navigator:
         if frame - p.get("seen", frame) > 1:
             p["start"] += frame - p["seen"] - 1
         p["seen"] = frame
+        if any(e[1] > 0 for e in s.get("enemies") or []):
+            # Nor frames with enemies about, out of reach and left to the
+            # plan (51/4: an Imp flying over the floor; both tries ran out
+            # of time, the second with 360 frames left to break the crate).
+            p["start"] += 1
         if frame - p["start"] > PLAN_TIMEOUT:
             self.log(frame, "crate plan failed in phase %s" % p["phase"])
             room.failed_plans.add((p["src"], p["dst"]))

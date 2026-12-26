@@ -38,6 +38,7 @@ import time
 import forge
 import guard
 import navigator
+import roomnames
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -324,6 +325,7 @@ MENU_DATA = 7
 SAVE_STEP = 40          # frames between presses in the save menus
 SAVE_MAX_DOWNS = 10     # Data entry search: give up after this many tries
 SAVE_TIMEOUT = 3000     # frames for the whole save
+SAVE_WALK_FRAMES = 1800 # walking straight at a save point off the map's paths: give up after this
 
 
 def card_has_save(path):
@@ -453,6 +455,7 @@ class Bot:
         self.data_presses = 0      # presses since the Data menu opened
         self.save_card_before = None  # card bytes before saving
         self.save_seek = set()     # tiles of the save room walked while seeking
+        self.save_walk = None      # (room, first frame) of a straight walk at a save point
         self.load_card = None      # --load: card image to continue from
         self.load_logged = False
         self.explore_dir = 0
@@ -509,7 +512,8 @@ class Bot:
         if room and s.get("in_game") and room not in self.rooms:
             self.rooms.add(room)
             self.stats["rooms"] = len(self.rooms)
-            self.log(frame, "entered zone %d room %d" % room)
+            name = roomnames.name(*room)
+            self.log(frame, "entered zone %d room %d%s" % (room + ((" (%s)" % name) if name else "",)))
         if room != self.room_now:
             self.came_from, self.room_now, self.room_frame = self.room_now, room, frame
         sp = s.get("save_point", 0)
@@ -1869,7 +1873,17 @@ class Bot:
                 return None
             if self.nav.camera() is not None:
                 # No path in the map: walk straight at it (43/0: the circle
-                # stands a step below the floor, which the map has wrong).
+                # stands a step below the floor, which the map has wrong),
+                # for a while (51/4: the circle up on the ledge from the
+                # floor; Ashley walked into the wall for 430000 frames).
+                if path is None:
+                    if self.save_walk is None or self.save_walk[0] != tuple(s["room"]):
+                        self.save_walk = (tuple(s["room"]), frame)
+                    elif frame - self.save_walk[1] > SAVE_WALK_FRAMES:
+                        self.saved_rooms.add(tuple(s["room"]))
+                        self.save_walk = None
+                        self.log(frame, "save point of zone %d room %d out of reach" % tuple(s["room"]))
+                        return None
                 step = path[0] if path else known
                 return self.nav.move_toward(s, frame, step[0] * 128 + 64, step[1] * 128 + 64)
         self.save_seek.add(here)
