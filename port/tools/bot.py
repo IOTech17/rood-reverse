@@ -516,6 +516,14 @@ class Bot:
             name = roomnames.name(*room)
             self.log(frame, "entered zone %d room %d%s" % (room + ((" (%s)" % name) if name else "",)))
         if room != self.room_now:
+            if self.room_now in self.nav.fights_open and self.room_now not in self.nav.fights_skip:
+                # Left a room of an open fight with it still open: not a
+                # goal again in this run (40/23 Forest River: sent there for
+                # its open fight, Ashley found the Basilisk out of reach and
+                # walked out by the door he came in, toward 40/16, which sent
+                # him back to 40/23 for 575000 frames).
+                self.nav.fights_skip.add(self.room_now)
+                self.log(frame, "left zone %d room %d with its fight still open" % self.room_now)
             self.came_from, self.room_now, self.room_frame = self.room_now, room, frame
         sp = s.get("save_point", 0)
         if sp and room and s.get("pos"):
