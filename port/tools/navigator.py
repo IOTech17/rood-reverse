@@ -27,7 +27,10 @@ PIT_FLOOD_MAX = 120     # a pit flood fill larger than this marks only the tile 
 # opens one way only; 50/20 needs the Sigil). 29/0 The Warrior's Rest:
 # Keane's Crafts (44/0, Hagane tools) before Town Centre South (the bot
 # carried loose STR 19-22 Hagane blades for 250000 frames past it).
-DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),)}
+# 53/2 The Ore Road: the east route (53/4 The Air Stirs) first; the west
+# one ends in 53/12 The Dreamer's Climb on the bank "with the long jump",
+# its door back shut (Ashley's jumps reach ~150-200, the island is 384 off).
+DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),), (53, 2): ((53, 4),)}
 # Rooms entered only when no other work is left: one-way ways into rooms the
 # bot cannot get out of yet. 51/3 Work, Then Die: the stairs from 48/19
 # Hope Obstructed (no way back up) end in a drop to 51/4 Bandits' Hollow's

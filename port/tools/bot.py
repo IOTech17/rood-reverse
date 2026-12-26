@@ -2028,6 +2028,16 @@ class Bot:
                               for c, r in plan), j["bag"]))
         def finish(ok, why):
             self.store_job = None
+            if j["remove"] and not why.startswith("given up") and self.store_plan(s):
+                # Forge partners taken out; the storing comes next, from the
+                # container opened again (46/0 Junction Point: done after
+                # the look for partners, armour stayed at 16/16 and chests
+                # were left full: Bonds of Friendship lost a crossbow, a
+                # grip and three armour pieces).
+                self.log(frame, "container: %s; bag %s -> %s; storing next" % (why, j["bag"], self.bag_sizes(s)))
+                if not ok:
+                    self.backing_out = HEAL_BACK_OUT * 10
+                return 0
             self.store_done.add(room)
             self.nav.give_up_chest(s, frame, "a storage container (%s)" % why)
             self.log(frame, "container: %s; bag %s -> %s" % (why, j["bag"], self.bag_sizes(s)))
