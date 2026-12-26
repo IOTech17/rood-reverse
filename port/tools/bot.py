@@ -2453,9 +2453,14 @@ class Bot:
                 self.loot_items = s.get("items")
                 self.loot_discard_logged = False
                 self.loot_seen = None
+                self.loot_disasm = None    # frame of the last Disassemble asked
+                self.loot_disasm_tries = 0
                 self.log(frame, "chest opened in zone %d room %d" % tuple(s["room"]))
             t = frame - self.loot_start
-            yes_no = {r[0]: r[2] for r in s.get("rows") or [] if r[0] in (30, 31)}
+            # (On screen only: a closed menu's rows stay listed, parked at x
+            # 320 (bot_state rows; 53/23 took them for the discard prompt).)
+            yes_no = {r[0]: r[2] for r in s.get("rows") or []
+                      if r[0] in (30, 31) and (len(r) < 4 or r[3] < 300)}
             if len(yes_no) == 2:
                 # Cross with items left (the bag is full: 50/10, armour
                 # 16/16) asks "discard the rest?" (MENUB 260.c discardItems:
@@ -2464,7 +2469,22 @@ class Bot:
                 if t % 30:
                     return 0
                 if yes_no[31]:
+                    # Up to Yes; a menu whose 30 does not come (Organize alone,
+                    # for an armour: 53/23, Up for ever): Cross out of it.
+                    self.loot_ups = getattr(self, "loot_ups", 0) + 1
+                    if self.loot_ups > 3:
+                        self.loot_ups = 0
+                        return buttons("cross")
                     return buttons("up")
+                self.loot_ups = 0
+                if yes_no[30] and self.loot_disasm is not None and frame - self.loot_disasm < 300:
+                    # The weapon's menu (Disassemble = 30 / Organize = 31),
+                    # then "Disassemble?" (Yes = 30; the list shows the parts
+                    # already): Circle on both, then done.
+                    self.loot_disasm_presses += 1
+                    if self.loot_disasm_presses >= 2:
+                        self.loot_disasm = None
+                    return buttons("circle")
                 if yes_no[30]:
                     if not self.loot_discard_logged:
                         self.loot_discard_logged = True
@@ -2486,6 +2506,24 @@ class Bot:
                 want = [i for i, (cat, got, fits, blade) in enumerate(loot)
                         if not got and fits and not (cat == 0 and blade in cats and free <= ROOM_FREE_SLOTS)]
                 want.sort(key=lambda i: 0 if loot[i][0] == 0 and loot[i][3] not in cats else 1)
+                # A weapon that does not fit (8 weapons): Disassemble it
+                # (MENUB 260.c organizeInventory, disassembleItem); its blade
+                # and grip come in as items of their own (16 each, the
+                # assembled ones counted; the blade alone is worth it: the
+                # grips fill first, 53/22-23).
+                blades = s.get("blades") or []
+                apart = [i for i, (cat, got, fits, blade) in enumerate(loot)
+                         if not got and not fits and cat == 0]
+                if not want and apart and len(blades) < 16 \
+                        and self.loot_disasm_tries < 3:
+                    if (t - LOOT_WAIT) % 30:
+                        return 0
+                    if cur == apart[0]:
+                        self.loot_disasm, self.loot_disasm_tries = frame, self.loot_disasm_tries + 1
+                        self.loot_disasm_presses = 0
+                        self.log(frame, "chest: no room for the weapon, taking it apart")
+                        return buttons("circle")
+                    return buttons("down" if apart[0] > cur else "up")
                 if want:
                     if (t - LOOT_WAIT) % 30:
                         return 0

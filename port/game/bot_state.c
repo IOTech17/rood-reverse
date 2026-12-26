@@ -245,7 +245,8 @@ static int room_state(char* buf, int len, int cap)
  *   (blades entries end with [classes 0-5], [affinities 0-6]: Human, Beast,
  *             Undead, Phantom, Dragon, Evil; Physical, Air, Fire, Earth,
  *             Water, Light, Dark points, which grow with use)
- *   rows      [[id, y, highlighted], ...] menu rows on screen (the COMMAND
+ *   rows      [[id, y, highlighted, x, state], ...] menu rows on screen
+ *             (state 5 dismissed/flying out, x 320 off screen; the COMMAND
  *             menu is rows 2-9; highlighted marks its cursor)
  *   effect    id of the last action effect requested (D_800F5230.effectId:
  *             attacks, techniques and spells of anyone in the fight)
@@ -810,7 +811,7 @@ int pc_bot_state(char* buf, int cap, long frame)
         }
     }
     if (vs_battle_menuItems != NULL) {
-        /* Menu rows on screen: [[id, y, highlighted], ...] (vs_battle_menuItems;
+        /* Menu rows on screen: [[id, y, highlighted, x, state], ...] (vs_battle_menuItems;
          * the COMMAND menu remembers its cursor: find it here). */
         len = put(buf, len, cap, ",\"rows\":[");
         first = 1;
@@ -819,7 +820,8 @@ int pc_bot_state(char* buf, int cap, long frame)
             if (m->state == 0) {
                 continue;
             }
-            snprintf(item, sizeof item, "%s[%d,%d,%d]", first ? "" : ",", i, m->y, m->highlighted);
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d]", first ? "" : ",", i, m->y,
+                m->highlighted, m->x, m->state);
             len = put(buf, len, cap, item);
             first = 0;
         }
