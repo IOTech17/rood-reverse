@@ -456,6 +456,7 @@ class Bot:
         self.save_card_before = None  # card bytes before saving
         self.save_seek = set()     # tiles of the save room walked while seeking
         self.save_walk = None      # (room, first frame) of a straight walk at a save point
+        self.save_unreach = set()  # rooms whose save point was out of reach (in saved_rooms)
         self.load_card = None      # --load: card image to continue from
         self.load_logged = False
         self.explore_dir = 0
@@ -1881,6 +1882,7 @@ class Bot:
                         self.save_walk = (tuple(s["room"]), frame)
                     elif frame - self.save_walk[1] > SAVE_WALK_FRAMES:
                         self.saved_rooms.add(tuple(s["room"]))
+                        self.save_unreach.add(tuple(s["room"]))
                         self.save_walk = None
                         self.log(frame, "save point of zone %d room %d out of reach" % tuple(s["room"]))
                         return None
@@ -2138,6 +2140,14 @@ class Bot:
             # --save-every: again on the save point of each new room (a long
             # run from New Game keeps a card per stage to go back to).
             room = tuple(s.get("room") or ())
+            if room in self.save_unreach and "pos" in s and frame % 60 == 0:
+                # Out of reach before: again once a path leads there (51/4:
+                # up from the floor after the crate broke).
+                r, known = self.nav.rooms.get(room), self.save_tiles.get(room)
+                if r is not None and known is not None and self.nav.find_path(
+                        r, self.nav.tile_of(s["pos"]), [known]) is not None:
+                    self.save_unreach.discard(room)
+                    self.saved_rooms.discard(room)
             if (self.save_every is None or room in self.saved_rooms
                     or not (s.get("save_point") or room in self.save_tiles)):
                 return None

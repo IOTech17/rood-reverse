@@ -35,6 +35,11 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),)}
 # walkthrough's first-play way into Bandits' Hollow is from the Mines B2
 # side, at the top.
 LATER_ROOMS = {(51, 3)}
+# Doors that open only from their other side (one-way, "won't be opened on
+# your first play"): never taken from here, even when retrying failed doors
+# (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
+# floor to try it again, and was stuck down there).
+SHUT_DOORS = {(51, 4): ((0, 2),)}
 # Boss rooms from the walkthroughs: bot.py readies Ashley in the rooms
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
@@ -671,6 +676,13 @@ class Navigator:
         for i, k, (tx, tz), ph in self.docks(room):
             if abs(tx - x) + abs(tz - z) == 1 and abs(room.height(x, z) - ph) <= CLIMB:
                 yield ("cs", i, k)
+            elif ((tx == x or tz == z) and abs(tx - x) + abs(tz - z) == 2
+                  and ((x + tx) // 2, (z + tz) // 2) in room.pits
+                  and abs(room.height(x, z) - ph) <= CLIMB):
+                # Its stop two tiles off, over a pit: the platform (two tiles
+                # wide) reaches the bank (51/7: from (3, 10) onto the stop
+                # (5, 10)).
+                yield ("cs", i, k)
 
     long_gaps = False  # find_path's second try: GAP_LONG jumps allowed
 
@@ -692,8 +704,13 @@ class Navigator:
                 if not all(room.walkable(*m) and room.height(*m) - h >= GAP_DROP for m in mids):
                     break  # a higher tile in between: no longer gap either
                 # (Over a pit the tiles in between are never stood on either.)
+                # Off a platform, whose edge is about a tile past its stop's
+                # centre, a long jump may go up too (51/7 Subtellurian
+                # Horrors: from the north stop (5, 10) onto the two-crate
+                # stack (9, 10), 256 up; walkthrough: "jumping and grabbing
+                # when the Cloudstone is lined up against the right-hand wall").
                 if (room.walkable(*t) and (-GAP_DOWN if n < GAP_LONG else 0) <= h - room.height(*t)
-                        <= (0 if n >= GAP_LONG else GAP_UP)
+                        <= (0 if n >= GAP_LONG and not free else GAP_UP)
                         and (free or all(m in room.pits for m in mids)
                              or room.height(*mids[-1]) - room.height(*t) > JUMP)):
                     yield t
@@ -1025,7 +1042,7 @@ class Navigator:
             # one not locked (146C.c, the door search when Ashley steps on
             # a tile), so a later one is never used (15/6 -> 15/7 before
             # the Golem, -> 15/8 after).
-            if flag_locked(d) or tuple(d[:3]) in taken:
+            if flag_locked(d) or tuple(d[:3]) in taken or (d[0], d[1]) in SHUT_DOORS.get(tuple(room.key or ()), ()):
                 continue
             taken.add(tuple(d[:3]))
             if i not in room.failed_doors and not object_locked(d):
