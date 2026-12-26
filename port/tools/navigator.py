@@ -505,6 +505,7 @@ class Navigator:
         self.falling = False      # Ashley below every floor (a fall) last frame
         self.later_ok = False     # LATER_ROOMS count as work (nothing else left)
         self.boss_ready = True    # bot.py: HP and MP full (a boss room's door waits for it)
+        self.boss_wait = False    # standing still until boss_ready
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
         self.goal_rooms = []      # the next ones, in order
 
@@ -1651,7 +1652,8 @@ class Navigator:
 
         if self.goal is None or not self.path:
             if frame < self.idle_until:
-                return None
+                return 0 if self.boss_wait else None
+            self.boss_wait = False
             self.goal, self.path = self.choose_goal(key, room, here)
             self.step_start = None
             if (self.goal is not None and self.goal[0] == "door" and not self.boss_ready
@@ -1659,9 +1661,12 @@ class Navigator:
                     and self.dest(key, self.goal[1], room.doors[self.goal[1]]) not in self.bosses_done):
                 # Into a boss room only at full HP and MP (bot.py sets
                 # boss_ready; 40/24: in at MP 36 of 54, no item, died).
+                # Standing still meanwhile (HP and MP come back): bot.py's
+                # wander walked him off 23/3's side ledge into the pit.
                 self.goal, self.path = None, []
                 self.idle_until = frame + IDLE_RETRY
-                return None
+                self.boss_wait = True
+                return 0
             if self.goal == ("plan",):
                 self.goal = None
                 return 0  # try_plan set self.plan
