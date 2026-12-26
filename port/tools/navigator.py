@@ -128,6 +128,12 @@ RECIPES = {
     # crate on top". The cloudstone stays at (12, 6), -896, over the chasm
     # (rows 5-9); its edge row 10 below it: two crates on (12, 10) (-640),
     # then BOARD_JUMPS north onto it.
+    # 53/12 The Dreamer's Climb: on the central island, a blue magnetic cube
+    # put on another hovers above it (walkthroughs: "a hovering edifice of
+    # three cubes in height"; "climb onto the hovering cube and jump to the
+    # closest ledge on the other side"). Actor type 5 is blue, 6 red: blue
+    # on red glues (the first try put (9, 6) on red (9, 7): stuck there).
+    (53, 12): [("carry", (9, 6), (8, 7), (8, 6), (8, 6))],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -182,6 +188,10 @@ GAP_LONG = 4            # this far only to a tile no higher than the start, and
                         # Walk, 3 holes: Square at the edge, still moving, flies
                         # ~360 and grabs the far edge (exp/walk34.py)
 GAP_UP = 256            # highest target above the start
+# Rooms where a two-tile gap jump goes higher (53/12 The Dreamer's Climb:
+# off the hovering cube (8, 7), -512, Ashley grabs the catwalk (8, 9), -896,
+# and climbs up; exp/walk34.py, Square ~20 before the edge).
+GAP_UP_ROOM = {(53, 12): 384}
 GAP_LONG_UP = 64        # a GAP_LONG jump's highest target above the start (32/10 Forcas
                         # Rise: the walkthrough's leap across the rooftops, -704 -> -768)
 GAP_DIAG_RUN = 24       # a diagonal gap jump: pressed this far past the tile's centre
@@ -281,6 +291,13 @@ class Room:
         if not (0 <= x < self.w and 0 <= z < self.h):
             return False
         return self.tiles[(z * self.w + x) * 2] != BLOCKED
+
+    def floor(self, x, z):
+        """The tile's floor height from the room's map (no crates), or None."""
+        if not self.heights or not (0 <= x < self.w and 0 <= z < self.h):
+            return None
+        v = self.heights[z * self.w + x] & 0x7FFF
+        return v - 0x8000 if v >= 0x4000 else v
 
     def height(self, x, z):
         """Height Ashley stands at on a tile (negative is up), crates included."""
@@ -421,6 +438,15 @@ class Navigator:
             for a in crates:
                 objects[(a[4], a[5])] += CRATE_HEIGHT
             objects = dict(objects)
+            for a in crates:
+                # A blue magnetic cube put on another hovers a cube above
+                # it (53/12 The Dreamer's Climb: two cubes stand three
+                # high): the top cube's own height counts, not the number.
+                floor = room.floor(a[4], a[5])
+                if floor is not None and a[7] is not None:
+                    top = (floor - a[7] + CRATE_HEIGHT // 2) // CRATE_HEIGHT * CRATE_HEIGHT + CRATE_HEIGHT
+                    if top > objects[(a[4], a[5])]:
+                        objects[(a[4], a[5])] = top
             if objects != room.objects:
                 room.objects = objects
                 self.path, self.goal = [], None  # a crate moved: plan again
@@ -789,7 +815,8 @@ class Navigator:
                 # stack (9, 10), 256 up; walkthrough: "jumping and grabbing
                 # when the Cloudstone is lined up against the right-hand wall").
                 if (room.walkable(*t) and (-GAP_DOWN if n < GAP_LONG else 0) <= h - room.height(*t)
-                        <= (GAP_LONG_UP if n >= GAP_LONG and not free else GAP_UP)
+                        <= (GAP_LONG_UP if n >= GAP_LONG and not free
+                            else GAP_UP_ROOM.get(room.key, GAP_UP))
                         and (free or all(m in room.pits for m in mids)
                              or room.height(*mids[-1]) - room.height(*t) > JUMP)):
                     yield t
