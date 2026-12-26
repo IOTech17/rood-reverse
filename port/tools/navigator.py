@@ -2696,6 +2696,15 @@ class Navigator:
             self.log(frame, "door %d of zone %d room %d does not open" % (i, key[0], key[1]))
             self.push, self.goal, self.path, self.last_door = None, None, [], None
             return 0
+        d = room.doors[i]
+        if all(room.walkable(d[0] + ex, d[1] + ez) for ex, ez in ((0, -1), (0, 1), (-1, 0), (1, 0))):
+            # Floor all round: a lift in the floor (31/1's podium to the City
+            # Center). Wait on its centre: walking on, Ashley stepped off the
+            # rising podium onto (4, 15) and it sank back (god30).
+            cx, cz = d[0] * TILE + TILE // 2, d[1] * TILE + TILE // 2
+            if abs(s["pos"][0] - cx) <= 24 and abs(s["pos"][2] - cz) <= 24:
+                return 0
+            return self.move_toward(s, frame, cx, cz)
         if self.camera() is None:
             return PROBE_ORDER[(frame // PROBE_FRAMES) % len(PROBE_ORDER)]
         return self.pad_toward(dx, dz)
