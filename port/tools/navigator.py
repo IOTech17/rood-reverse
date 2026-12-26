@@ -2465,7 +2465,11 @@ class Navigator:
             ddx, ddz = p["src"][0] - p["lift_from"][0], p["src"][1] - p["lift_from"][1]
             q = [k for k, v in QUAD_STEP.items()
                  if v == ((ddx > 0) - (ddx < 0), (ddz > 0) - (ddz < 0))][0]
-            pad = self.face(s, q, frame)
+            # A crate flush with the floor (30/2: sunk in a hole) does not
+            # stop a facing tap: Ashley walked onto it, again and again. The
+            # sphere picks by range, not facing: no facing then.
+            flush = abs(room.height(*p["src"]) - room.height(*p["lift_from"])) <= 64
+            pad = None if flush else self.face(s, q, frame)
             if pad is not None:
                 return pad
             if not s.get("drawn"):
