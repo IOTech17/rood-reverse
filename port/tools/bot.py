@@ -130,7 +130,8 @@ UI_CHEST, MENU_LOOT, MENU_CONTAINER, MENU_NONE = 9, 12, (7, 14), 63
 STORE_ARMOR_KEEP = {2: 2, 3: 2, 4: 2, 5: 3, 7: 2}  # head, body, legs, arms, accessory
 STORE_SHIELDS_KEEP = 2
 STORE_WEAPONS_KEEP = 5
-STORE_CATS = {"weapons": 0, "shields": 3, "armor": 4}
+STORE_GRIPS_KEEP = 1     # loose grips kept per grip category (the rest stored)
+STORE_CATS = {"weapons": 0, "grips": 2, "shields": 3, "armor": 4}
 STORE_STEP = 30        # frames between presses
 STORE_TIMEOUT = 6000   # give the whole job up after this long (Cross out: nothing moves)
 CHEST_MSG_WAIT = 100   # frames a chest may show no list (a lid opens in 64; 50/1 magic lock: 155)
@@ -1960,6 +1961,20 @@ class Bot:
             rows = [i for i in range(len(shields)) if i not in kept]
             if rows:
                 plan.append((STORE_CATS["shields"], sorted(rows, reverse=True)))
+        # Loose grips (every enemy weapon brings one; 16 with the assembled
+        # ones: 53/22 left a Morning Star and a grip in the chest, the grips
+        # full): the best of each category kept for assembling.
+        grips = s.get("grips") or []
+        loose = [i for i, g in enumerate(grips) if len(g) > 6 and not g[3]]
+        if len(loose) > STORE_GRIPS_KEEP * 4:
+            kept = set()
+            for cat in {grips[i][2] for i in loose}:
+                mine = sorted((i for i in loose if grips[i][2] == cat),
+                              key=lambda i: sum(grips[i][4:7]), reverse=True)
+                kept |= set(mine[:STORE_GRIPS_KEEP])
+            rows = [i for i in loose if i not in kept]
+            if rows:
+                plan.append((STORE_CATS["grips"], sorted(rows, reverse=True)))
         weapons, blades = s.get("weapons") or [], s.get("blades") or []
         if len(weapons) > STORE_WEAPONS_KEEP and blades and len(blades[0]) > 12:
             def score(w):
@@ -1982,7 +1997,10 @@ class Bot:
             rows = [i for i in range(len(weapons)) if i not in kept]
             if rows:
                 plan.append((STORE_CATS["weapons"], sorted(rows, reverse=True)))
-        return sorted(plan)
+        # Grips first: a stored weapon takes its grip out of the grips list
+        # and the rows below move up (45/0: row 6 was then an assembled grip,
+        # "Combined items cannot be stored separately").
+        return sorted(plan, key=lambda x: (x[0] != STORE_CATS["grips"], x[0]))
 
     def store_wanted(self, s):
         """A container is open and something should go in it, or out of it
@@ -2042,7 +2060,7 @@ class Bot:
                 self.log(frame, "container: looking for forge partners (bag %s)" % j["bag"])
             else:
                 self.log(frame, "container: storing %s (bag %s)" % (
-                    ", ".join("%s rows %s" % ({0: "weapons", 3: "shields", 4: "armour"}[c], r)
+                    ", ".join("%s rows %s" % ({0: "weapons", 2: "grips", 3: "shields", 4: "armour"}[c], r)
                               for c, r in plan), j["bag"]))
         def finish(ok, why):
             self.store_job = None
@@ -2118,6 +2136,8 @@ class Bot:
                 return 0
             cur = (s.get("misc_list") or [None])[0]
             if cur is None:
+                if rows.get(32) is not None and frame - j["press"] > 60:
+                    return press("cross")  # the actions still up: STORE refused (a combined item)
                 return 0
             if cur != todo[0]:
                 return press("down" if cur < todo[0] else "up")
@@ -2173,7 +2193,7 @@ class Bot:
 
     @staticmethod
     def bag_sizes(s):
-        return {k: len(s.get(k) or []) for k in ("weapons", "shields", "armor")}
+        return {k: len(s.get(k) or []) for k in ("weapons", "grips", "shields", "armor")}
 
     def save(self, s, frame):
         """--save: on the first save point, saves to file 1 of slot 1.
