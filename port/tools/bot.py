@@ -495,6 +495,7 @@ class Bot:
         self.loot_discard_logged = False
         self.chest_wait = None     # frame a chest showed no list yet (ui 9, menu 63)
         self.loot_items = None     # the items when it appeared
+        self.loot_seen = None      # the last loot list seen (to log what was left)
         self.heal_downs = 0        # Down taps to the Cure item in the item menu
         self.heal_spell = False    # this heal casts Heal
         self.big_hit, self.big_hit_hp, self.big_hit_room = 0, None, None  # biggest HP drop in the room
@@ -2400,6 +2401,7 @@ class Bot:
                 self.loot_start = frame
                 self.loot_items = s.get("items")
                 self.loot_discard_logged = False
+                self.loot_seen = None
                 self.log(frame, "chest opened in zone %d room %d" % tuple(s["room"]))
             t = frame - self.loot_start
             yes_no = {r[0]: r[2] for r in s.get("rows") or [] if r[0] in (30, 31)}
@@ -2415,10 +2417,13 @@ class Bot:
                 if yes_no[30]:
                     if not self.loot_discard_logged:
                         self.loot_discard_logged = True
-                        self.log(frame, "chest: the bag is full, leaving the rest")
+                        self.log(frame, "chest: the bag is full, leaving the rest (category, blade: %s)"
+                                 % [(c, b) for c, got, fits, b in self.loot_seen or [] if not got])
                     return buttons("circle")
                 return 0
             loot, cur = s.get("loot"), s.get("loot_cursor")
+            if loot is not None:
+                self.loot_seen = loot
             if loot is not None and t >= LOOT_WAIT:
                 # Item by item (port state): a weapon of a new category first
                 # (Tircolas Flow: Sarjik's Rapier came first and took the last

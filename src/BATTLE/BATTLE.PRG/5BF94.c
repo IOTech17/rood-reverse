@@ -6977,12 +6977,25 @@ static inline void sampleConePoint(func_800FA098_arg1* scratch)
 
     scratch->unk2C.vy =
         SquareRoot0(RAND_UNIFORM_32(scratch->unkA8.vy * scratch->unkA8.vy, 0));
+#ifdef PLATFORM_PC
+    /* unkA8.vy can be 0 (49/10 Where Black Waters Ran, Neesa and Tieger's
+     * fight). The R3000 does not trap a division by zero (quotient -1, or 1
+     * for a negative dividend); x86 raises SIGFPE. */
+#define CONE_DIV(n) \
+    (scratch->unkA8.vy != 0 ? (n) / scratch->unkA8.vy : ((n) < 0 ? 1 : -1))
+    scratch->unk2C.vx = CONE_DIV(
+        ((scratch->unk2C.vx * scratch->unk178) >> 12) * scratch->unk2C.vy);
+    scratch->unk2C.vz = CONE_DIV(
+        ((scratch->unk2C.vz * scratch->unk170) >> 12) * scratch->unk2C.vy);
+#undef CONE_DIV
+#else
     scratch->unk2C.vx =
         (((scratch->unk2C.vx * scratch->unk178) >> 12) * scratch->unk2C.vy)
         / scratch->unkA8.vy;
     scratch->unk2C.vz =
         (((scratch->unk2C.vz * scratch->unk170) >> 12) * scratch->unk2C.vy)
         / scratch->unkA8.vy;
+#endif
 }
 
 static inline void sampleRadialPoint(func_800FA098_arg1* scratch, int randomY)
