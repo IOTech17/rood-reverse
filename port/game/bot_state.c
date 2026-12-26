@@ -275,7 +275,7 @@ static int room_state(char* buf, int len, int cap)
  *             menu is rows 2-9; highlighted marks its cursor)
  *   effect    id of the last action effect requested (D_800F5230.effectId:
  *             attacks, techniques and spells of anyone in the fight)
- *   actors    [[slot, id, subType, role, tile x, tile z, x, y, z, object], ...]
+ *   actors    [[slot, id, subType, role, tile x, tile z, x, y, z, object type, moves left (objects)], ...]
  *             of every actor (Ashley, enemies, and objects such as crates:
  *             object = the cube type, D_800F45E0[slot]->unk16C.actorId; -1
  *             for actors with a model)
@@ -632,12 +632,14 @@ int pc_bot_state(char* buf, int cap, long frame)
                 i, a->id, a->subType, a->role, a->currentTile.x, a->currentTile.z,
                 m->unk0.position.vx, m->unk0.position.vy, m->unk0.position.vz);
         } else if (in_ram(D_800F45E0[i], sizeof *D_800F45E0[i])) {
-            /* An object (crate, cube): position in its own record. */
+            /* An object (crate, cube): position in its own record; its
+             * type; for a numbered rolling cube (type 1) the moves left
+             * (44F14.c: --unk16C.unk1 per roll, fixed at 0). */
             D_800F45E0_t* o = D_800F45E0[i];
-            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",",
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", first ? "" : ",",
                 i, a->id, a->subType, a->role, o->unk0.currentTile.x, o->unk0.currentTile.z,
                 o->unk0.position.vx, o->unk0.position.vy, o->unk0.position.vz,
-                o->unk16C.actorId);
+                o->unk16C.actorId, o->unk16C.unk1);
         } else {
             snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,null,null,null,-1]",
                 first ? "" : ",", i, a->id, a->subType, a->role, a->currentTile.x,
