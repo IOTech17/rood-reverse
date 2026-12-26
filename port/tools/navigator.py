@@ -113,6 +113,17 @@ RECIPES = {
     # ... the Imps will attack and destroy it" (from (4, 5) neither a sword
     # nor a polearm reached it; it broke once while Ashley fought an Imp).
     (51, 4): [("break", (5, 5), (4, 5))],
+    # 51/28 Revelation Shaft (Mines B2, in at (0, 11) on the -896 ledge):
+    # walkthrough: "push the crate over the edge and use a weapon to
+    # destroy the top carry crate. Drop down onto the push crate and pick
+    # up the remaining carry crate on the stack. Take it to the chasm's edge
+    # and line it up with the high Cloudstone, then place the nearby carry
+    # crate on top". The cloudstone stays at (12, 6), -896, over the chasm
+    # (rows 5-9); its edge row 10 below it: two crates on (12, 10) (-640),
+    # then BOARD_JUMPS north onto it.
+    (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
+               ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
+               ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
     # 50/8 The Fruits of Friendship (after the Wyvern): across on the
     # cloudstone, the exit (13, 2) is on a ledge 512 above the floor, from
     # x 9. Walkthrough: "move the top push crate out and to the wall".
@@ -190,7 +201,9 @@ GAP_PAD_TRIES = (1, -1, 2, -2, 0)  # D-pad neighbours to try when facing off the
 # The 4th field: a crate needed on the tile. Back from the north side
 # (50/19 is a dead end without the Fern Sigil): from (3, 3) south onto the
 # platform at its east stop, the reverse of the gap jump (3, 5) -> (3, 3).
-BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)]}
+BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)],
+               (51, 28): [((12, 10), 0, (0, -1), 2 * CRATE_HEIGHT)]}  # (RECIPES: two crates
+               # there; from one, -512, the jump peaked at -647 under its -896)
 # Rooms whose cloudstone never waits at its stops (51/7 Subtellurian
 # Horrors: it shuttles its 256 in ~32 frames, docked a frame or two): a jump
 # off it is timed on the move (moving_jump), not from a docked platform.
@@ -652,7 +665,9 @@ class Navigator:
             return
         x, z = cur
         for bt, i, _, crate in BOARD_JUMPS.get(room.key, ()):
-            if cur == bt and (cur in room.objects or not crate) and i < len(room.cloudstones):
+            # crate: True = a crate on the tile; a number = that stack height
+            if cur == bt and (not crate or room.objects.get(cur, 0) >= (
+                    CRATE_HEIGHT if crate is True else crate)) and i < len(room.cloudstones):
                 yield ("cs", i, 0)
                 yield ("cs", i, 1)
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
