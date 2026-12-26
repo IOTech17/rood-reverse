@@ -170,6 +170,29 @@ RECIPES = {
     # ledge from the floor: 130 up). The guide's 30-odd moves, as found by
     # exp/solve302.py (BFS, the push rule above, pushes onto a crate and off
     # a stack's top as the guide does, wooden crates broken).
+    # 30/4 The Resentful Ones (RPG Classics walkthrough VI; its "north" is
+    # +z, "east" +x): puzzle 1: the numbered cubes as stops for the sliding
+    # cube, which ends on (8, 6) with the stack's top crate on it.
+    (30, 4): [("push", (4, 5), (4, 6), (4, 4)), ("push", (4, 6), (4, 7), (4, 5)),
+              ("push", (4, 7), (3, 7), (5, 7)),
+              ("push", (3, 3), (3, 4), (3, 2)), ("push", (3, 4), (4, 4), (2, 4)),
+              ("push", (4, 4), (4, 3), (4, 5)),
+              ("push", (2, 3), (3, 3), (1, 3)), ("push", (3, 3), (3, 6), (3, 2)),
+              ("push", (3, 6), (8, 6), (2, 6)),
+              ("push", (8, 5), (8, 6), (8, 4)),
+              # "climb across the barrier": a running jump off the crate
+              # over rows 7-8 onto the 576 plateau.
+              ("leap", (8, 6), (8, 9), 54),
+              # puzzle 2: the numbered cube as the stop of both sliding
+              # cubes, the top crate onto them, then a diagonal jump from
+              # (15, 13) (256 up) to the exit platform (576).
+              ("push", (17, 11), (17, 12), (17, 10)), ("push", (17, 12), (16, 12), (18, 12)),
+              ("push", (16, 12), (15, 12), (17, 12)), ("push", (15, 12), (14, 12), (16, 12)),
+              ("push", (20, 12), (15, 12), (21, 12)),
+              ("push", (14, 12), (14, 13), (14, 11)), ("push", (14, 13), (14, 14), (14, 12)),
+              ("push", (20, 14), (15, 14), (21, 14)), ("push", (15, 14), (15, 13), (15, 15)),
+              ("push", (15, 11), (15, 12), (15, 10)), ("push", (15, 12), (15, 13), (15, 11)),
+              ("leap", (15, 13), (16, 15), 54)],
     (30, 2): [("leap", (3, 0), (7, 1), 100),
                ('break', (8, 8), (9, 8)),
                ('push', (8, 7), (8, 6), (8, 8)),
@@ -2012,7 +2035,7 @@ class Navigator:
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
                         target="recipe step %d" % room.recipe_step, csleap=True,
                         recipe=True, phase="cs_wait", start=self.frame, left=0)
-        if st[1] not in room.objects:
+        if st[1] not in room.objects and st[0] != "leap":
             # Done already (a fall restarts the recipe, but 50/8's fall
             # leaves the crates as they were): go on from the first later
             # step whose crate is in place.
@@ -2023,7 +2046,7 @@ class Navigator:
                          % (tuple(key) + (later,)))
                 room.recipe_step = later
                 return self.recipe_plan(key, room)
-        if st[1] not in room.objects:
+        if st[1] not in room.objects and st[0] != "leap":
             # A crate the recipe needs is gone (15/0: a strike at an enemy
             # broke one). The game puts a room's crates back when Ashley
             # comes in again: step out and back, then start over, once.
@@ -2056,7 +2079,7 @@ class Navigator:
             plan = dict(src=src, dst=dst, lift_from=lift_from, drop_from=drop_from,
                         target="recipe step %d" % room.recipe_step, breaks=0)
         plan.update(recipe=True, phase="to_lift", start=self.frame,
-                    left=room.objects[src] - CRATE_HEIGHT)
+                    left=room.objects.get(src, 0) - CRATE_HEIGHT)
         return plan
 
     def plan_stack(self, key, room, here, wanted):
@@ -2588,8 +2611,13 @@ class Navigator:
                 if "src_before" not in p:
                     p["src_before"] = room.objects.get(p["src"], 0)
                     p["dst_before"] = room.objects.get(p["dst"], 0)
-                if (room.objects.get(p["src"], 0) < p["src_before"]
-                        or room.objects.get(p["dst"], 0) > p["dst_before"]):
+                arrived = room.objects.get(p["dst"], 0) > p["dst_before"]
+                if room.objects.get(p["src"], 0) < p["src_before"] and not arrived:
+                    # Off its tile but not on dst yet (a sliding cube on its
+                    # way: 30/4's next step saw its crate missing and skipped
+                    # ahead): wait for it, 90 frames at most.
+                    p.setdefault("moving", frame)
+                if arrived or ("moving" in p and frame - p["moving"] > 90):
                     self.log(frame, "crate pushed from %s to %s" % (p["src"], p["dst"]))
                     room.pushes += 1
                     room.unreachable.clear()  # a moved crate changes what is in reach (15/8: door 0 stayed out of reach after the recipe was redone)
