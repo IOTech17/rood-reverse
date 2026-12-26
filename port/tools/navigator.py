@@ -189,6 +189,12 @@ GAP_PAD_TRIES = (1, -1, 2, -2, 0)  # D-pad neighbours to try when facing off the
 # (50/19 is a dead end without the Fern Sigil): from (3, 3) south onto the
 # platform at its east stop, the reverse of the gap jump (3, 5) -> (3, 3).
 BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)]}
+# Rooms whose cloudstone never waits at its stops (51/7 Subtellurian
+# Horrors: it shuttles its 256 in ~32 frames, docked a frame or two): a jump
+# off it is timed on the move (moving_jump), not from a docked platform.
+MOVING_JUMPS = {(51, 7)}
+MOVE_EDGE = 40          # this far from the platform's centre: at its edge (51/7: he stops at 46-58)
+MOVE_WINDOW = 48        # Ashley this close to the target's line to jump
 BOARD_FLIGHT = 24       # frames from the press to the platform's edge
 BOARD_WINDOW = 28       # platform centre this close to the jump line at landing
 BOARD_TRIES = 3         # falls before the jump is given up
@@ -423,6 +429,20 @@ class Navigator:
             # learnt once, below; 15/8 fell twice in the torrent).
             room.recipe_step = 0
             self.plan = None
+            if self.gap is not None and self.gap.get("cs") is not None:
+                # A jump off a cloudstone that fell in: GAP_FAILS times, then
+                # blocked (51/7: in again and again).
+                st = (self.gap["cs"], self.gap["nxt"])
+                room.gap_fails[st] = room.gap_fails.get(st, 0) + 1
+                self.log(s["frame"], "jump off the cloudstone to %s fell in (%d)"
+                         % (self.gap["nxt"], room.gap_fails[st]))
+                if room.gap_fails[st] >= GAP_FAILS:
+                    room.blocked_steps.add(st)
+            # Back at the entrance: the old path starts elsewhere (51/7: its
+            # next step was the jump off the platform; from the entrance
+            # Ashley walked straight back into the pit).
+            self.riding, self.gap = None, None
+            self.goal, self.path, self.step_start = None, [], None
         self.falling = falling
         if falling:
             tile = self.tile_of(s["pos"])
@@ -1551,6 +1571,9 @@ class Navigator:
             self.step_start = None
             return 0
         dock = (wx // TILE, wz // TILE)
+        if (abs(nxt[0] - dock[0]) + abs(nxt[1] - dock[1]) > 1 and room.key in MOVING_JUMPS
+                and here[0] == "cs"):
+            return self.moving_jump(s, frame, here, dock, nxt, c, (wx, wz))
         if abs(nxt[0] - dock[0]) + abs(nxt[1] - dock[1]) > 1:
             # A gap jump off the platform: start only while it is docked.
             if not docked_here and (self.gap is None or self.gap.get("cs") != here):
@@ -1567,6 +1590,44 @@ class Navigator:
             self.step_start = None
             return 0
         return self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
+
+    def moving_jump(self, s, frame, here, dock, nxt, c, stop):
+        """A jump off a cloudstone that does not wait (MOVING_JUMPS): walk to
+        the platform's edge facing the target (Ashley stops there, as at a
+        ledge; held on, he walks off), let go and ride there until it
+        carries him onto the target's line, then Square with the direction.
+        gap_air does the rest."""
+        dx = (nxt[0] > dock[0]) - (nxt[0] < dock[0])
+        dz = (nxt[1] > dock[1]) - (nxt[1] < dock[1])
+        if s.get("drawn"):
+            return CROSS if frame % 20 < 3 else 0
+        if self.camera() is None:
+            return 0  # (not learnt on a platform; PLATFORM_TIMEOUT ends the wait)
+        along, perp = (0, 2) if dx else (2, 0)
+        d = dx or dz
+        line = (nxt[1] if dx else nxt[0]) * TILE + TILE // 2
+        g = self.gap
+        if g is None or g.get("cs") != here or g["nxt"] != nxt:
+            g = self.gap = {"start": dock, "nxt": nxt, "cs": here, "jumped": None, "prev": None,
+                            "pad": self.pad_toward(dx * 100, dz * 100)}
+            self.log(frame, "jump off the moving cloudstone toward %s" % (nxt,))
+        pa, pp = s["pos"][along], s["pos"][perp]
+        prev, g["prev"] = g["prev"], pa
+        if (pa - c[along]) * d < MOVE_EDGE:
+            # Not at the edge: there, on the platform the stop puts on the
+            # line (51/7: Ashley rode 57 off its centre).
+            want_p = c[perp] + line - stop[0 if perp == 0 else 1]
+            if abs(pp - want_p) > 24:
+                v = ((c[along] + d * MOVE_EDGE // 2) - pa, want_p - pp)
+                return self.pad_toward(*(v if along == 0 else v[::-1]))
+            return g["pad"]
+        if prev != pa:
+            return 0  # stopping at the edge (let go: held, he walks off)
+        err = ((s.get("facing", 0) - GAP_FACING[(dx, dz)] + 2048) & 0xFFF) - 2048
+        if abs(pp - line) < MOVE_WINDOW and abs(err) <= GAP_FACING_ERR:
+            g["jumped"] = frame
+            return g["pad"] | SQUARE
+        return 0
 
     # -- crates ----------------------------------------------------------------
     def wanted_doors(self, key, room):
