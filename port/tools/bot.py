@@ -536,6 +536,7 @@ class Bot:
             name = roomnames.name(*room)
             self.log(frame, "entered zone %d room %d%s" % (room + ((" (%s)" % name) if name else "",)))
         if room != self.room_now:
+            self.nav.unlocked.discard(room)  # in again: its map is fresh
             if self.room_now in self.nav.fights_open and self.room_now not in self.nav.fights_skip:
                 # Left a room of an open fight with it still open: not a
                 # goal again in this run (40/23 Forest River: sent there for
@@ -729,6 +730,7 @@ class Bot:
                 r.unreachable.clear()
                 r.failed_doors.clear()
                 r.gap_fails.clear()
+            self.nav.unlocked |= set(navigator.UNLOCKS.get(room, ()))
         if fight:
             self.fight_room = room
         self.in_fight = fight

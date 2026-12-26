@@ -51,7 +51,16 @@ SHUT_DOORS = {(51, 4): ((0, 2),)}
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
 # his 265 HP before the first hit.
-BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom"}
+BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
+              (22, 4): "Ifrit", (22, 6): "Marid", (22, 0): "Iron Crab", (24, 0): "Djinn"}
+# Rooms a boss's death opens a way in (walkthrough), by boss room: they count
+# as unfinished until Ashley is back in them, as their remembered map still
+# has the way shut. Great Cathedral B1: Marid (22/6) starts the cloudstone
+# elevator of 22/7 The Victor's Laurels up to Cracked Pleasures, the Iron
+# Crab (22/0) the one of 24/8 Into Holy Battle (god33 had both beaten, saw
+# both ways shut from before, and went back to town for 450000 frames).
+# The Djinn (24/0) starts the cloudstone bridge of 24/5 The Poisoned Chapel.
+UNLOCKS = {(22, 6): ((22, 7),), (22, 0): ((24, 8),), (24, 0): ((24, 5),)}
 BOARD_FALLS = 8         # falls into the pit from a jump onto a cloudstone before that step is blocked
 RETRY_EVERY = 20000     # frames between retries of failed doors when no work is left
 PLAN_MISS_MAX = 12      # failed crate searches per room and crate layout before giving up
@@ -482,6 +491,7 @@ class Navigator:
         self.fights_open = set()  # rooms whose fight bot.py gave up (kept in the memory)
         self.plan_failed = set()  # rooms where no crate plan reached the way on (this run)
         self.bosses_done = set()  # BOSS_ROOMS whose boss is beaten (bot.py)
+        self.unlocked = set()     # UNLOCKS rooms not entered since their boss fell
         self.retry_frame = -10 ** 9  # last time failed doors and blocked steps were cleared
         self.plan_misses = {}     # crate layout -> failed plan searches (PLAN_MISS_MAX)
         self.fights_skip = set()  # ... given up in this run (not worth going back yet)
@@ -508,7 +518,8 @@ class Navigator:
                 "save_tiles": [[list(k), list(v)] for k, v in self.save_tiles.items()],
                 "big_hits": [[sorted(k), v] for k, v in self.big_hits.items()],
                 "fights_open": [list(k) for k in sorted(self.fights_open)],
-                "bosses_done": [list(k) for k in sorted(self.bosses_done)]}
+                "bosses_done": [list(k) for k in sorted(self.bosses_done)],
+                "unlocked": [list(k) for k in sorted(self.unlocked)]}
 
     def load(self, data):
         for k, fields in data.get("rooms", []):
@@ -525,6 +536,7 @@ class Navigator:
             self.chests_done.add((tuple(k), f))
         self.fights_open |= {tuple(k) for k in data.get("fights_open", [])}
         self.bosses_done |= {tuple(k) for k in data.get("bosses_done", [])}
+        self.unlocked |= {tuple(k) for k in data.get("unlocked", [])}
         for k, v in data.get("save_tiles", []):
             self.save_tiles[tuple(k)] = tuple(v)
         for k, v in data.get("big_hits", []):
@@ -1412,8 +1424,17 @@ class Navigator:
                      for c in room.chests)
         if (unknown or closed) and self.try_plan(key, room, here):
             return ("plan",), []
-        # Head for the nearest room with work left.
-        target = self.route_to_unfinished(key, here)
+        # Head for a room a boss opened (UNLOCKS) first, else the nearest
+        # room with work left (god33: from 24/8, the town through 39/0 was
+        # nearer than 22/7's new elevator).
+        target = None
+        for goal in sorted(self.unlocked):
+            if goal != tuple(key) and self.known(goal):
+                target = self.route_to_room(key, goal)
+                if target is not None:
+                    break
+        if target is None:
+            target = self.route_to_unfinished(key, here)
         if target is None:
             target = self.route_to_unfinished(key, here, loose=True)
         if target is None and not self.later_ok:
@@ -1485,6 +1506,8 @@ class Navigator:
             # from a crate): count its doors as reachable.
             if r.recipe_step < len(self.recipe_steps(cur, r)):
                 return True
+            if cur in self.unlocked:
+                return True  # a boss opened a way here (UNLOCKS)
             # loose (nothing found otherwise): a room with crates may be
             # joined by a crate plan (13/15 from 13/16: the door to 13/13 is
             # 640 up, a stack of crates there reaches it), unless a plan
