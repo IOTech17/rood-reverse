@@ -52,7 +52,8 @@ SHUT_DOORS = {(51, 4): ((0, 2),)}
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
 # his 265 HP before the first hit.
 BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
-              (22, 4): "Ifrit", (22, 6): "Marid", (22, 0): "Iron Crab", (24, 0): "Djinn"}
+              (22, 4): "Ifrit", (22, 6): "Marid", (22, 0): "Iron Crab", (24, 0): "Djinn",
+              (24, 11): "Flame Dragon"}
 # Rooms a boss's death opens a way in (walkthrough), by boss room: they count
 # as unfinished until Ashley is back in them, as their remembered map still
 # has the way shut. Great Cathedral B1: Marid (22/6) starts the cloudstone
@@ -294,7 +295,13 @@ RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9
                 # 30/0 from 30/1 (south): the ledge is walked up from there
                 # ((0, 11)-(0, 10)); the north leap missed 3 times and was
                 # given up for later visits from the north (god25).
-                ((30, 0), (4, 19)): []}
+                ((30, 0), (4, 19)): [],
+                # 23/3 Abasement from Above from 24/13 (south balcony, -512):
+                # the side door (0, 10) to 24/11 (Flame Dragon, Calla Sigil)
+                # is on the west ledge, -512, over the hall 512 down; a
+                # diagonal leap of 3 tiles from the balcony's corner
+                # (walkthrough: "make the jump quite easily from this side").
+                ((23, 3), (7, 20)): [("leap", (6, 14), (3, 11), 54)]}
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
