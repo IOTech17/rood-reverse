@@ -23,6 +23,8 @@ extern vs_Container* vs_menuD_containerData; /* MENUD 234.c */
 #include "pc_pad.h"
 
 #include <stdio.h>
+
+void func_80086754(int, vs_ActorStats*); /* 146C.c: remove statuses */
 #include <string.h>
 
 extern int inGame;          /* main.c: 1 once the battle program runs */
@@ -247,6 +249,10 @@ static int room_state(char* buf, int len, int cap)
  *   facing    Ashley's facing angle (0-4095; 38C1C.c func_800A38E0 turns
  *             it into the tile in front)
  *   carrying  1 while Ashley holds a crate
+ *   speed     [walk, run] speeds (stats unk31/unk33; legs down or Numbness
+ *             halve them; a run under 18 makes every jump the short one)
+ *   anim      Ashley's animation id (71-84, or carrying: 146C.c makes a jump
+ *             the short walking one)
  *   cam       the camera [yaw, pitch, distance]
  *             (vs_battle_cameraCurrentSpherical.values)
  *   room      [zone, room] most recently entered (vs_battle_spawnPoint)
@@ -415,7 +421,13 @@ int pc_bot_state(char* buf, int cap, long frame)
                 for (k = 0; k < 6; ++k) {
                     ashley->stats->limbs[k].hp = ashley->stats->limbs[k].maxHp;
                 }
-                ashley->stats->statuses &= ~0x1F;
+                /* Through the game's status removal (146C.c), which also
+                 * gives back what a part being down took: legs down halves
+                 * the run speed (stats unk31/unk33), and a bare bit clear
+                 * left it halved for good. Every jump was then the short
+                 * one (god31/god32: 53/21 and 53/28 fell short for a
+                 * million frames). */
+                func_80086754(ashley->stats->statuses & 0x1F, ashley->stats);
             }
         }
         if (!here && qa_hp_real != 0) {
@@ -512,9 +524,15 @@ int pc_bot_state(char* buf, int cap, long frame)
     model = D_800F4538[0];
     if (in_ram(model, sizeof *model)) {
         snprintf(item, sizeof item,
-            ",\"pos\":[%d,%d,%d],\"drawn\":%d,\"facing\":%d,\"carrying\":%d",
+            ",\"pos\":[%d,%d,%d],\"drawn\":%d,\"facing\":%d,\"carrying\":%d,\"anim\":%d",
             model->unk0.position.vx, model->unk0.position.vy, model->unk0.position.vz,
-            model->unk0.weaponDrawn, model->unk0.facing & 0xFFF, model->unk5AC_3);
+            model->unk0.weaponDrawn, model->unk0.facing & 0xFFF, model->unk5AC_3,
+            model->animationId);
+        len = put(buf, len, cap, item);
+    }
+    if (in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)) {
+        snprintf(item, sizeof item, ",\"speed\":[%d,%d]", ashley->stats->unk31,
+            ashley->stats->unk33);
         len = put(buf, len, cap, item);
     }
     snprintf(item, sizeof item, ",\"cam\":[%d,%d,%d]", vs_battle_cameraCurrentSpherical.values.yaw,
