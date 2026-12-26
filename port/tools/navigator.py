@@ -145,6 +145,9 @@ RECIPES = {
                ("carry", (15, 11), (13, 11), (15, 12), (13, 12)),
                ("leap", (13, 11), (9, 9)),
                ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9))],
+    # 53/28 Dust Shall Eat the Days: CS_LEAPS (on the cloudstone, off it
+    # onto the far crates).
+    (53, 28): [("csleap", (3, 3), (3, 9))],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -170,6 +173,18 @@ RECIPES = {
                ("push", (5, 3), (6, 3), (4, 3)), ("push", (6, 3), (7, 3), (5, 3)),
                ("push", (7, 3), (8, 3), (6, 3))],
 }
+# A "csleap" recipe step: onto a moving cloudstone and off it, timed on its
+# position (53/28 Dust Shall Eat the Days; walkthrough: "use the
+# Cloudstone's forward momentum ... jump from it while it moves down-forward").
+# Its loop (~264 frames): at x 192 and 448 it rises from (y 128, z 704) to
+# (512, 576), next to the north bank, and comes back. Ashley waits at the
+# bank's edge (stand), jumps on (Square, the direction held "board" frames)
+# when it passes y "on" rising at x "x", walks to "spot" off its centre, and
+# jumps toward the far side when it is back under y "off", falling: the
+# flight ends on the ledge of row 9 (grabbed) and up on the (3, 9) crates
+# (exp/csjump.py: from z 660 to 1098, then -640 on (3, 9)).
+CS_LEAPS = {(53, 28): dict(stand=(446, 470), x=448, on=440, board=8, spot=(-50, 60), off=500,
+                           pad=(0, 1))}
 # Recipes for a room entered by a given door tile (instead of RECIPES):
 # 53/21 from the west door (back from 53/22, the crates back to 6): two
 # crates broken with a spear's reach across the pit (4 left, -640), then
@@ -1903,6 +1918,10 @@ class Navigator:
         if room.recipe_step >= len(steps):
             return None
         st = steps[room.recipe_step]
+        if st[0] == "csleap":
+            return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
+                        target="recipe step %d" % room.recipe_step, csleap=True,
+                        recipe=True, phase="cs_wait", start=self.frame, left=0)
         if st[1] not in room.objects:
             # Done already (a fall restarts the recipe, but 50/8's fall
             # leaves the crates as they were): go on from the first later
@@ -2185,6 +2204,69 @@ class Navigator:
             return None
         return self.move_toward(s, frame, cx, cz)
 
+    def csleap_step(self, s, frame, key, room, here, p):
+        """A CS_LEAPS step (see there). A fall into the pit puts Ashley back at
+        the door and the plan away (update)."""
+        L = CS_LEAPS[tuple(key)]
+        cs = (s.get("cloudstones") or [None])[0]
+        if cs is None or s.get("ui") != 1:
+            return 0
+        c, pos = cs[:3], s["pos"]
+        prev, p["prev_cs"] = p.get("prev_cs"), c
+        rising = prev is not None and c[1] > prev[1]
+        falling = prev is not None and c[1] < prev[1]
+        ph = p["phase"]
+        pad = self.pad_toward(*L["pad"]) if self.camera() is not None else 0
+        if ph == "cs_wait":
+            sx, sz = L["stand"]
+            if abs(pos[0] - sx) > 10 or abs(pos[2] - sz) > 12:
+                if here != tuple(p["src"]) and abs(pos[0] - sx) + abs(pos[2] - sz) > TILE:
+                    path = self.find_path(room, here, [tuple(p["src"])])
+                    if path and len(path[0]) == 2 and path[0][0] != "cs":
+                        nx, nz = path[0]
+                        return self.move_toward(s, frame, nx * TILE + TILE // 2, nz * TILE + TILE // 2)
+                return self.move_toward(s, frame, sx, sz)
+            if c[0] == L["x"] and rising and c[1] >= L["on"]:
+                p["phase"], p["t"] = "cs_board", frame
+                self.log(frame, "onto the cloudstone (y %d)" % c[1])
+            return 0
+        if ph == "cs_board":
+            if frame - p["t"] < 3:
+                return pad | SQUARE
+            if frame - p["t"] < L["board"]:
+                return pad
+            if frame - p["t"] >= 10 and abs(pos[1] + c[1]) < 48:  # stands on it
+                p["phase"] = "cs_ride"
+            elif frame - p["t"] > 40:
+                p["phase"] = "cs_wait"  # back on the bank
+            return 0
+        if ph == "cs_ride":
+            ox, oz = L["spot"]
+            there = abs(pos[0] - c[0] - ox) <= 16 and abs(pos[2] - c[2] - oz) <= 16
+            if abs(pos[0] - c[0] - ox) > 12 or abs(pos[2] - c[2] - oz) > 12:
+                step = self.pad_toward(c[0] + ox - pos[0], c[2] + oz - pos[2])
+            else:
+                step = 0
+            # (On the spot only: just landed, a jump fell short; else the
+            # next loop, ~264 frames.)
+            if there and c[0] == L["x"] and falling and L["off"] - 60 < c[1] <= L["off"]:
+                p["phase"], p["t"] = "cs_jump", frame
+                self.log(frame, "jump off the cloudstone toward %s" % (p["dst"],))
+                return 0
+            return step
+        if ph == "cs_jump":
+            if frame - p["t"] < 3:
+                return pad | SQUARE
+            if frame - p["t"] < 50:
+                return pad
+            if frame - p["t"] > 120 and here[1] >= p["dst"][1]:
+                self.log(frame, "across from the cloudstone, on %s" % (here,))
+                room.recipe_step += 1
+                room.unreachable.clear()
+                self.plan, self.path, self.goal = None, [], None
+            return 0
+        return 0
+
     def crate_step(self, s, frame, key, room, here):
         p = self.plan
         # Frames spent elsewhere (fighting: 9/10's bats keep coming back)
@@ -2216,6 +2298,8 @@ class Navigator:
             self.plan, self.path, self.goal = None, [], None
             return 0
         ph = p["phase"]
+        if ph.startswith("cs_"):
+            return self.csleap_step(s, frame, key, room, here, p)
         if ph == "leap":
             # Walk at the target until the edge stops Ashley, then Square
             # with the direction held (gap_air's way); landed on it: done.
