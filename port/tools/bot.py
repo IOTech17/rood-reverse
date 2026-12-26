@@ -80,6 +80,17 @@ DEGENERATE, DEGENERATE_MP = 0x36, 7
 WARLOCK_SPELLS = (0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6E,
                   0x72, 0x76, 0x7A, 0x7E, 0x82, 0x5E, 0x5F)
 ATTACK_SPELLS = {0x66: 28}  # Spirit Surge
+# Elementals take next to nothing from blades (53/25 Excavated Hollow: a
+# Water Elemental, no damage for 9000 frames, and the room's door stays
+# locked while it lives: "The door is locked!"): the spell of the opposite
+# element (vs_main_actions .affinity: 1 physical 2 air 3 fire 4 earth
+# 5 water 6 light 7 dark), with its MP.
+ELEMENT_SPELL_RANGE = 180  # Flame Sphere's reach (range 15) missed a floating elemental 276-317 away
+ELEMENT_SPELLS = {"Water Elemental": (0x72, 36),   # Flame Sphere
+                  "Fire Elemental": (0x7A, 36),    # Avalanche
+                  "Earth Elemental": (0x6E, 36),   # Thunderburst
+                  "Air Elemental": (0x76, 36),     # Gaea Strike
+                  "Dark Elemental": (0x7E, 38)}    # Radial Surge
 SPELL_RANGE = 700        # cast at a target this near (spells have a long reach)
 STR_DOWN, SILENT = 0x20, 0x1000  # actor.h statuses       # no art that leaves Ashley below this share of his HP
 ART_WAIT = 300          # frames for an art to play out after it is picked
@@ -588,6 +599,21 @@ class Bot:
             alive += ehp > 0
         fight = s.get("in_game") == 1 and s.get("event") != 4 and alive > 0
         room = tuple(s.get("room") or ())
+        nroom = self.nav.rooms.get(room)
+        if (fight and room in self.left_rooms and nroom is not None and nroom.doors
+                and len(nroom.failed_doors) >= len(nroom.doors)):
+            # Left for later, but no door opens (53/25 Excavated Hollow:
+            # "The door is locked!" while its Water Elemental lives; the bot
+            # tried the door for 440000 frames): fight on.
+            self.left_rooms.discard(room)
+            self.nav.fights_skip.discard(room)
+            self.last_damage = frame
+            self.locked_rooms = getattr(self, "locked_rooms", set()) | {room}
+            self.log(frame, "no door of zone %d room %d opens while its enemies live: fighting on"
+                     % room)
+        if not fight and nroom is not None and room in getattr(self, "locked_rooms", ()):
+            self.locked_rooms.discard(room)
+            nroom.failed_doors.clear()  # the enemies are dead: the doors open now
         if (fight and self.in_fight and room not in self.left_rooms
                 and frame - max(self.fight_start, self.last_kill, self.last_damage) > FIGHT_NO_DAMAGE):
             # Not one point of damage for that long (15/5 after the Golem:
@@ -714,8 +740,9 @@ class Bot:
                 return 0
             return buttons("cross") if self.backing_out % 10 < 3 else 0
         room = tuple(s.get("room") or ())
+        el_mana = self.element_mana(s)
         if (self.qa_hp and (self.qa_hp_room is None or room == self.qa_hp_room)
-                and self.nav.want_item is None and self.heal_start is None):
+                and self.nav.want_item is None and self.heal_start is None and not el_mana):
             # --qa-hp refills HP itself (bot_state.c): heals would only take
             # Ashley's turns (50/22: heal, Ogre hit, heal ... no attack).
             # (Not an item the navigator asked for.)
@@ -802,6 +829,10 @@ class Bot:
                 # A strong boss without StrDown and too little MP for
                 # Degenerate (50/6: MP 11, the Wyvern killed Ashley; with
                 # Degenerate at once he won): a mana item first.
+                self.heal_items, self.heal_risk, self.heal_mana = MANA_ITEMS, None, True
+            elif el_mana:
+                # An elemental (blades do next to nothing) and too little MP
+                # for its ELEMENT_SPELLS spell: a mana item.
                 self.heal_items, self.heal_risk, self.heal_mana = MANA_ITEMS, None, True
             elif (poisoned and ANTIDOTE_SPELL in learned and frame >= self.heal_spell_off
                     and (s.get("mp") or [0])[0] >= ANTIDOTE_MP):
@@ -2707,8 +2738,9 @@ class Bot:
                      % (target[0], dist, s.get("mp")))
         if (self.art_job is None and self.attack_step == 0 and frame >= self.next_attack
                 and dist <= SPELL_RANGE
-                and (weak(target) or (dist > self.reach and frame - self.chase[1] > CHASE_GIVE_UP))):
-            row = self.attack_spell(s)
+                and (weak(target) or (self.element_spell(s, target[0]) is not None and dist <= ELEMENT_SPELL_RANGE)
+                     or (dist > self.reach and frame - self.chase[1] > CHASE_GIVE_UP))):
+            row = self.attack_spell(s, target[0], dist)
             if row is not None:
                 self.art_job = [frame, row, None, target[0], "circle"]
                 self.stats["spells"] = self.stats.get("spells", 0) + 1
@@ -2887,19 +2919,45 @@ class Bot:
         e = next((e for e in s.get("evasion") or [] if e[0] == slot), None)
         return e is not None and len(e) > 6 and e[6] == 2
 
-    def attack_spell(self, s):
+    def element_mana(self, s):
+        """True when an enemy alive is an elemental whose ELEMENT_SPELLS
+        spell is learned, MP is short of it (plus the Heal reserve) and a
+        mana item is held."""
+        mp = (s.get("mp") or [0])[0]
+        ids = {it[0] for it in s.get("items") or []}
+        if not ids & set(MANA_ITEMS):
+            return False
+        for e in s.get("enemies") or []:
+            sp = self.element_spell(s, e[0]) if e[1] > 0 else None
+            if sp is not None and mp < sp[1] + HEAL_SPELL_MP * HEAL_RESERVE:
+                return True
+        return False
+
+    def element_spell(self, s, slot):
+        """(spell, MP) of ELEMENT_SPELLS for the enemy in slot, if learned."""
+        name = next((n[1] for n in s.get("names") or [] if n[0] == slot), None)
+        sp = ELEMENT_SPELLS.get(name)
+        return sp if sp is not None and sp[0] in set(s.get("learned") or []) else None
+
+    def attack_spell(self, s, slot=None, dist=None):
         """Row in the Warlock list (learned ones in WARLOCK_SPELLS order) of
         the costliest ATTACK_SPELLS spell Ashley can cast keeping MP for
-        HEAL_RESERVE Heals, or None."""
+        HEAL_RESERVE Heals (an elemental: its ELEMENT_SPELLS one), or None."""
         learned = set(s.get("learned") or [])
         mp = (s.get("mp") or [0])[0]
         if s.get("ui") != UI_FREE or s.get("delay", 1) != 0 or s.get("status", 0) & SILENT:
             return None
-        can = [x for x, cost in ATTACK_SPELLS.items()
+        spells = ATTACK_SPELLS
+        el = self.element_spell(s, slot)
+        if el is not None:
+            if dist is not None and dist > ELEMENT_SPELL_RANGE:
+                return None  # out of its reach: the area lands round Ashley
+            spells = {el[0]: el[1]}
+        can = [x for x, cost in spells.items()
                if x in learned and mp >= cost + HEAL_SPELL_MP * HEAL_RESERVE]
         if not can:
             return None
-        best = max(can, key=lambda x: ATTACK_SPELLS[x])
+        best = max(can, key=lambda x: spells[x])
         return sum(1 for x in WARLOCK_SPELLS[:WARLOCK_SPELLS.index(best)] if x in learned)
 
     def spell_wanted(self, s, target):
@@ -2945,10 +3003,20 @@ class Bot:
             if cur is None:
                 return 0
             if cur != want:
+                self.art_on_row = None
                 return buttons("down" if cur < want else "up") if t % 20 < 3 else 0
+            # On the row for 10 frames first: the highlight ran ahead of the
+            # cursor's slide (53/25: Circle picked Explosion, the row above
+            # Flame Sphere, with the highlight already on Flame Sphere).
+            if getattr(self, "art_on_row", None) is None:
+                self.art_on_row = frame
+            if frame - self.art_on_row < 10:
+                return 0
+            self.art_on_row = None
             self.art_job[2] = frame
             self.attack_step, self.attack_aimed, self.aim_down = 0, False, 0
             self.attack_hp = sum(e[1] for e in s.get("enemies", []))
+            self.art_mp = (s.get("mp") or [0])[0]
             return buttons("circle")
         self.attack_step += 1
         sphere = s.get("sphere")
@@ -2962,6 +3030,10 @@ class Bot:
             # Still in the list: the pick did not take (50/19: Degenerate
             # with Ashley's head down; the menu stayed open until watch_stuck).
             return buttons("cross") if (frame - picked) % 20 < 3 else 0
+        if self.art_job[4] == "circle":
+            self.log(frame, "attack spell done: enemy HP %d -> %d, MP %s -> %s" % (
+                self.attack_hp, sum(e[1] for e in s.get("enemies", [])),
+                getattr(self, "art_mp", None), (s.get("mp") or [0])[0]))
         self.art_job = None
         self.attack_step = 0
         self.next_attack = frame + ATTACK_PERIOD
