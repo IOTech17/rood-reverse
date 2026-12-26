@@ -247,6 +247,8 @@ static int room_state(char* buf, int len, int cap)
  *   facing    Ashley's facing angle (0-4095; 38C1C.c func_800A38E0 turns
  *             it into the tile in front)
  *   carrying  1 while Ashley holds a crate
+ *   cam       the camera [yaw, pitch, distance]
+ *             (vs_battle_cameraCurrentSpherical.values)
  *   room      [zone, room] most recently entered (vs_battle_spawnPoint)
  *   ui        the battle loop's UI state (146C.c D_800F196C; 1 = free
  *             control, 5 = a menu is open)
@@ -353,7 +355,8 @@ static void qa_arts_ready(int cat)
  * whole damage of an attack that would kill him can be measured (the 17/0
  * dragon's breath took all of 258 HP at once). The bridge does the same.
  * PC_HOST: from a state saved without it, --qa-hp was lost on load.
- * Body parts are refilled too (below a quarter of their max).
+ * Body parts are refilled too (below half their max: legs at a third
+ * slowed Ashley's run-up and 53/21's leap fell short, god31).
  * --qa-hp-room Z/R: only in that room; on leaving it his real max HP comes
  * back (current HP capped to it), so the rest of the run is fair. */
 PC_HOST int pc_qa_hp;
@@ -406,7 +409,7 @@ int pc_bot_state(char* buf, int cap, long frame)
             int k, low = 0;
             for (k = 0; k < 6; ++k) {
                 vs_UiEquipment_limb* l = &ashley->stats->limbs[k];
-                low |= l->maxHp > 0 && l->hp < l->maxHp / 4;
+                low |= l->maxHp > 0 && l->hp < l->maxHp / 2;
             }
             if (low) {
                 for (k = 0; k < 6; ++k) {
@@ -514,6 +517,10 @@ int pc_bot_state(char* buf, int cap, long frame)
             model->unk0.weaponDrawn, model->unk0.facing & 0xFFF, model->unk5AC_3);
         len = put(buf, len, cap, item);
     }
+    snprintf(item, sizeof item, ",\"cam\":[%d,%d,%d]", vs_battle_cameraCurrentSpherical.values.yaw,
+        vs_battle_cameraCurrentSpherical.values.pitch,
+        vs_battle_cameraCurrentSpherical.values.distance);
+    len = put(buf, len, cap, item);
 
     len = put(buf, len, cap, ",\"enemies\":[");
     for (i = 1; i < 16; ++i) {

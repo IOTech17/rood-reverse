@@ -143,7 +143,9 @@ RECIPES = {
     # (the navigator's gap jump). From the west: RECIPES_FROM.
     (53, 21): [("carry", (14, 11), (13, 11), (14, 12), (13, 12)),
                ("carry", (15, 11), (13, 11), (15, 12), (13, 12)),
-               ("leap", (13, 11), (9, 9)),
+               # god29's landing: straight west at full speed, Square 54
+               # past the centre, steered at (9, 9) in the air.
+               ("leap", (13, 11), (9, 9), 54, (9, 11)),
                ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9))],
     # 53/28 Dust Shall Eat the Days: CS_LEAPS (on the cloudstone, off it
     # onto the far crates).
@@ -363,6 +365,7 @@ BOARD_WINDOW = 28       # platform centre this close to the jump line at landing
 BOARD_TRIES = 3         # falls before the jump is given up
 LIFTABLE = (4, 5, 6)    # cube types Cross lifts (38C1C.c func_800A3E6C)
 PLAN_TIMEOUT = 1800     # frames for one crate plan
+RECIPE_FALLS = 6        # falls during a room's recipe before it is given up
 # Facing quadrants (38C1C.c func_800A38E0) and the tile step in front.
 QUAD_STEP = {0: (0, -1), 1: (-1, 0), 2: (0, 1), 3: (1, 0)}
 
@@ -396,6 +399,7 @@ class Room:
         self.crates = []             # crate actors as in the state (not the carried one)
         self.failed_plans = set()    # crate plans that did not work
         self.recipe_step = 0         # next step of this room's RECIPES entry
+        self.recipe_falls = 0        # falls during its recipe (RECIPE_FALLS: given up)
         self.entry_door = None       # door tile Ashley came in by (RECIPES_FROM)
         self.crate_moves = 0         # crates put down in this room (cap: MAX_CRATE_MOVES)
         self.pushes = 0              # crates pushed in this room (cap: MAX_PUSHES)
@@ -446,6 +450,7 @@ class Navigator:
         self.links = {}           # (room, door index) -> room it leads to
         self.acc = {1: (0.0, 0.0, 0.0), -1: (0.0, 0.0, 0.0)}  # camera samples per sign
         self.sign = None
+        self.cam_yaw = None  # the game's camera yaw (state "cam"), when the build sends it
         self.seen_dirs = set()
         self.prev_pos = None
         self.frame = 0
@@ -530,6 +535,8 @@ class Navigator:
         # Enemies the game will not target yet (role bit 0x8000, 146C.c
         # target search): they appear when Ashley explores the room.
         self.hidden = any(len(e) > 6 and e[6] & HIDDEN_ROLE for e in s.get("enemies", []))
+        cam = s.get("cam")
+        self.cam_yaw = cam[0] if cam else None
         """Records the room data from a state line. Returns the room key."""
         key = tuple(s.get("room", (0, 0)))
         room = self.rooms[key]
@@ -620,7 +627,19 @@ class Navigator:
             # Every fall puts Ashley back at the door and the room's crates
             # back in place: its recipe starts over (the pit itself is
             # learnt once, below; 15/8 fell twice in the torrent).
-            room.recipe_step = 0
+            steps = self.recipe_steps(key, room)
+            if room.recipe_step > 0 and room.recipe_step < len(steps):
+                room.recipe_falls += 1
+                if room.recipe_falls >= RECIPE_FALLS:
+                    # The same fall again and again (god31: 53/21's leap
+                    # fell 1000000 frames long): give the recipe up.
+                    self.log(s["frame"], "crate recipe of zone %d room %d: %d falls, given up"
+                             % (key[0], key[1], room.recipe_falls))
+                    room.recipe_step = len(steps)
+                else:
+                    room.recipe_step = 0
+            elif room.recipe_step < len(steps):
+                room.recipe_step = 0
             self.plan = None
             if self.gap is not None:
                 # A jump that fell in: GAP_FAILS times, then blocked (51/7:
@@ -785,6 +804,11 @@ class Navigator:
         sign = self.sign
         if sign is None:
             return None
+        if self.cam_yaw is not None:
+            # The game's own yaw (3072: the movement estimate's 0; an R1 tap
+            # takes 512 off and turns it +45 degrees). The estimate swung
+            # 30 degrees round it, and 53/21's diagonal leap went west.
+            return ((3072 - self.cam_yaw) * 2 * math.pi / 4096 + math.pi) % (2 * math.pi) - math.pi
         ax, az, n = self.acc[sign]
         if n < 3 or math.hypot(ax, az) / n < 0.7:
             return None
@@ -2026,6 +2050,7 @@ class Navigator:
             # "edge" past its centre.
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
                         target="recipe step %d" % room.recipe_step, leap=True, edge=st[3],
+                        aim=st[4] if len(st) > 4 else None,
                         recipe=True, phase="to_lift", start=self.frame, left=0)
         if st[0] == "runjump":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
@@ -2429,6 +2454,12 @@ class Navigator:
             tx, tz = p["dst"][0] * TILE + TILE // 2, p["dst"][1] * TILE + TILE // 2
             pad = self.move_toward(s, frame, tx, tz)
             pos = tuple(s["pos"])
+            if p.get("aim") and p.get("jumped") is None:
+                # Run-up toward "aim" (straight, at full speed), then steer
+                # at the target in the air (53/21: diagonal into the wall
+                # behind the stand tile he only crept along it, and fell).
+                tx, tz = p["aim"][0] * TILE + TILE // 2, p["aim"][1] * TILE + TILE // 2
+                pad = self.move_toward(s, frame, tx, tz)
             if p.get("jumped") is None:
                 p["still"] = p.get("still", 0) + 1 if pos == p.get("last") else 0
                 p["moved"] = p.get("moved", 0) + (pos != p.get("last") and p.get("last") is not None)

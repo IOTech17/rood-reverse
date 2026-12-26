@@ -43,7 +43,7 @@ import roomnames
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # PC_BTN_* bits (port/include/psxsys/pc_pad.h).
-BTN = {"l2": 1 << 0, "triangle": 1 << 4, "circle": 1 << 5, "cross": 1 << 6, "square": 1 << 7,
+BTN = {"l2": 1 << 0, "r2": 1 << 1, "l1": 1 << 2, "r1": 1 << 3, "triangle": 1 << 4, "circle": 1 << 5, "cross": 1 << 6, "square": 1 << 7,
        "start": 1 << 11, "up": 1 << 12,
        "right": 1 << 13, "down": 1 << 14, "left": 1 << 15}
 # The 8 D-pad directions, in rotation order (used by the direction search).
@@ -193,6 +193,12 @@ SHAMAN_SPELLS = (96, 87, 88, 90, 91, 77)
 # (ITEMHELP), Panacea too.
 PARALYSIS = 1 << 13
 PARALYSIS_ITEMS = (339, 343)
+# Curse (Harpies' Howl, Curse traps): every attribute lowered until cured
+# (guide); with Agility down Ashley crept and 53/21's leap fell short
+# (god31). Angelic Paean (342) cures it, Blessing too (late).
+CURSE = 1 << 16
+CURSE_ITEMS = (342,)
+STATUS_NAMES = {POISON: "poison", PARALYSIS: "paralysis", CURSE: "curse"}
 ANTIDOTE_SPELL, ANTIDOTE_MP = 88, 3
 # Mana Root, Bulb, Tonic, Potion (327-330): with no HP item left and too
 # little MP for Heal, MP first (The Dark Tunnel in PCSX-Redux: 4 Mana
@@ -743,7 +749,8 @@ class Bot:
         el_mana = self.element_mana(s)
         if (self.qa_hp and (self.qa_hp_room is None or room == self.qa_hp_room)
                 and self.nav.want_item is None and self.heal_start is None and not el_mana
-                and not s.get("status", 0) & PARALYSIS):
+                and not (s.get("status", 0) & PARALYSIS
+                         or (s.get("status", 0) & CURSE and any(it[0] in CURSE_ITEMS for it in s.get("items") or [])))):
             # --qa-hp refills HP itself (bot_state.c): heals would only take
             # Ashley's turns (50/22: heal, Ogre hit, heal ... no attack).
             # (Not an item the navigator asked for.) Paralysis still gets
@@ -844,6 +851,8 @@ class Bot:
                 self.heal_spell = ANTIDOTE_SPELL
             elif s.get("status", 0) & PARALYSIS and any(i in PARALYSIS_ITEMS for i in ids):
                 self.heal_items, self.heal_risk, self.heal_poison = PARALYSIS_ITEMS, None, PARALYSIS
+            elif s.get("status", 0) & CURSE and any(i in CURSE_ITEMS for i in ids):
+                self.heal_items, self.heal_risk, self.heal_poison = CURSE_ITEMS, None, CURSE
             elif poisoned and any(i in POISON_ITEMS for i in ids):
                 # Before the top-up: poisoned, a top-up drains again (50/7:
                 # 12 HP per 60 frames, healed to full 30 times in a row).
@@ -909,7 +918,7 @@ class Bot:
             elif self.heal_spell:
                 self.log(frame, "casting Heal at %d/%d HP, MP %d" % (hp[0], hp[1], s["mp"][0]))
             elif self.heal_poison:
-                self.log(frame, "curing %s" % ("poison" if self.heal_poison == POISON else "paralysis"))
+                self.log(frame, "curing %s" % STATUS_NAMES.get(self.heal_poison, "status"))
             elif self.heal_risk is None and not self.heal_boost:
                 self.log(frame, "healing at %d/%d HP" % (hp[0], hp[1]))
             else:
@@ -934,7 +943,7 @@ class Bot:
                 return 0
         elif self.heal_poison:
             if not s.get("status", 0) & self.heal_poison:
-                what = "poison" if self.heal_poison == POISON else "paralysis"
+                what = STATUS_NAMES.get(self.heal_poison, "status")
                 self.stats[what + "_cured"] = self.stats.get(what + "_cured", 0) + 1
                 self.log(frame, what + " cured")
                 self.heal_start = None
