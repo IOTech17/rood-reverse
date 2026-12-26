@@ -155,6 +155,13 @@ RECIPES = {
     # where the push crate should go". The Faerie Wing way: item 345 in
     # the hole, then a leap south.
     (53, 31): [("runjump", (6, 10), (6, 15), 345)],
+    # 30/0 The Dark Coast: the narrow ledge (0, 8)-(0, 9) along the west
+    # wall, 384 above the floor, past a dip (0, 6)-(0, 7) 128 lower.
+    # Walkthrough: "jump from the very edge of the floor before it dips a
+    # tile and you can just make it up onto the narrow platform": a leap
+    # from (0, 5) with Square 40 past its centre (exp/walk34.py: JD 345 from
+    # (0, 8)'s centre grabbed the ledge; 330 had walked into the dip).
+    (30, 0): [("leap", (0, 5), (0, 8), 40)],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -196,7 +203,10 @@ CS_LEAPS = {(53, 28): dict(stand=(446, 470), x=448, on=440, board=8, spot=(-50, 
 # 53/21 from the west door (back from 53/22, the crates back to 6): two
 # crates broken with a spear's reach across the pit (4 left, -640), then
 # the navigator's gap jumps onto them and on to the upper floor (6, 7).
-RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))]}
+RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))],
+                # 53/28 from the south (back from 53/29): the cloudstone jump
+                # is from the north bank only (god23 tried it for 850000 frames).
+                ((53, 28), (2, 13)): []}
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
@@ -1811,11 +1821,13 @@ class Navigator:
                    if len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
                    and not (self.chest_height_ok(room, c)
                             and self.find_path(room, here, [self.chest_stand(c)]) is not None)]
-        if not wanted or not room.crates:
+        if not wanted:
             return None
-        plan = self.recipe_plan(key, room)
+        plan = self.recipe_plan(key, room)  # (also in rooms with no crate: 30/0's leap)
         if plan is not None:
             return plan
+        if not room.crates:
+            return None
         if room.crate_moves >= MAX_CRATE_MOVES:
             return None  # the planner's model does not match this room
         saved = dict(room.objects)
@@ -1932,6 +1944,12 @@ class Navigator:
         if room.recipe_step >= len(steps):
             return None
         st = steps[room.recipe_step]
+        if st[0] == "leap" and len(st) > 3:
+            # From the floor (no crate under the stand tile), Square at
+            # "edge" past its centre.
+            return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
+                        target="recipe step %d" % room.recipe_step, leap=True, edge=st[3],
+                        recipe=True, phase="to_lift", start=self.frame, left=0)
         if st[0] == "runjump":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
                         target="recipe step %d" % room.recipe_step, leap=True, item=st[3], edge=20,
