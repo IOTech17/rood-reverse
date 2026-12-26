@@ -2347,7 +2347,10 @@ class Bot:
             if saving is not None:
                 return saving
             hp = s.get("hp") or [1, 1]
-            if s.get("carrying") and hp[0] < hp[1] * HEAL_BELOW and s.get("ui") == UI_FREE:
+            qa_hp = self.qa_hp and (self.qa_hp_room is None or tuple(s.get("room") or ()) == self.qa_hp_room)
+            if s.get("carrying") and hp[0] < hp[1] * HEAL_BELOW and s.get("ui") == UI_FREE and not qa_hp:
+                # (Not with --qa-hp, which refills HP and heals nothing:
+                # 53/21, poisoned, the cube went down and up 7 times.)
                 # No menu while carrying a crate (13/15: hit during a crate
                 # plan, every heal "did not rise" until Ashley died): put it
                 # down first; the crate plan is made again afterwards.

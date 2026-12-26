@@ -134,6 +134,8 @@ RECIPES = {
     # closest ledge on the other side"). Actor type 5 is blue, 6 red: blue
     # on red glues (the first try put (9, 6) on red (9, 7): stuck there).
     (53, 12): [("carry", (9, 6), (8, 7), (8, 6), (8, 6))],
+    (53, 21): [("carry", (14, 11), (13, 11), (14, 12), (13, 12)),
+               ("carry", (15, 11), (13, 11), (15, 12), (13, 12))],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -2243,12 +2245,17 @@ class Navigator:
             # step (11,3) -> (10,3) has a wall the heights do not show) is
             # avoided, as in a walk; else the plan pushed into it until it
             # timed out, and then started again.
+            # Frames spent on each step, counted only while walking it (53/21:
+            # 1500 frames of equip menus counted against (15, 12) -> (14, 12),
+            # which got blocked; the way round, a diagonal past a corner,
+            # bobbed between two tiles and restarted its timer for good).
             step_key = ("plan", here, nxt)
-            if p.get("step") is None or p["step"][0] != step_key:
-                p["step"] = (step_key, frame)
-            elif frame - p["step"][1] > JUMP_TIMEOUT:
+            p["step"] = (step_key, frame)
+            spent = p.setdefault("step_frames", {})
+            spent[step_key] = spent.get(step_key, 0) + 1
+            if spent[step_key] > JUMP_TIMEOUT:
                 room.blocked_steps.add((here, nxt))
-                p["step"] = None
+                del spent[step_key]
                 return 0
             pad = self.move_toward(s, frame, nxt[0] * TILE + TILE // 2, nxt[1] * TILE + TILE // 2)
             # Too high to climb (13/9: the rolled cube to the raised floor):
