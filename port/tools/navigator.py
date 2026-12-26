@@ -164,6 +164,8 @@ GAP_LONG = 4            # this far only to a tile no higher than the start, and
                         # Walk, 3 holes: Square at the edge, still moving, flies
                         # ~360 and grabs the far edge (exp/walk34.py)
 GAP_UP = 256            # highest target above the start
+GAP_LONG_UP = 64        # a GAP_LONG jump's highest target above the start (32/10 Forcas
+                        # Rise: the walkthrough's leap across the rooftops, -704 -> -768)
 GAP_DIAG_RUN = 24       # a diagonal gap jump: pressed this far past the tile's centre
 GAP_DIAG_BACK = 40      # ...after a run-up from this far behind it
 GAP_DOWN = 256          # deepest target below the start (40/23: onto a rock 128 down)
@@ -656,7 +658,12 @@ class Navigator:
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
         # An unlocked door object on a tile the map has as a wall (32/6, the
         # gate (1,14) down to Undercity West): Cross opens it (walk step).
-        gates = {(o[0], o[1]) for o in room.lockdoors if o[2] not in (1, 3)}
+        # A locked one too when Ashley carries its key or sigil, or its "used"
+        # flag is set (146C.c func_80073E30; 32/13 Rue Morgue: the Bronze Key
+        # gate (13, 6) to the Mines B2 was a wall, the bot stood still).
+        gates = {(o[0], o[1]) for o in room.lockdoors if o[2] not in (1, 3)
+                 or o[3] in self.items
+                 or (o[3] + 0x1B6 < len(self.flags or []) and self.flags[o[3] + 0x1B6])}
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
             nxt = (x + dx, z + dz)
             if nxt in levers:
@@ -730,7 +737,7 @@ class Navigator:
                 # stack (9, 10), 256 up; walkthrough: "jumping and grabbing
                 # when the Cloudstone is lined up against the right-hand wall").
                 if (room.walkable(*t) and (-GAP_DOWN if n < GAP_LONG else 0) <= h - room.height(*t)
-                        <= (0 if n >= GAP_LONG and not free else GAP_UP)
+                        <= (GAP_LONG_UP if n >= GAP_LONG and not free else GAP_UP)
                         and (free or all(m in room.pits for m in mids)
                              or room.height(*mids[-1]) - room.height(*t) > JUMP)):
                     yield t
