@@ -365,7 +365,7 @@ BOARD_WINDOW = 28       # platform centre this close to the jump line at landing
 BOARD_TRIES = 3         # falls before the jump is given up
 LIFTABLE = (4, 5, 6)    # cube types Cross lifts (38C1C.c func_800A3E6C)
 PLAN_TIMEOUT = 1800     # frames for one crate plan
-RECIPE_FALLS = 6        # falls during a room's recipe before it is given up
+RECIPE_STARTS = 8       # starts of a room's recipe without finishing it before it is given up
 # Facing quadrants (38C1C.c func_800A38E0) and the tile step in front.
 QUAD_STEP = {0: (0, -1), 1: (-1, 0), 2: (0, 1), 3: (1, 0)}
 
@@ -399,7 +399,7 @@ class Room:
         self.crates = []             # crate actors as in the state (not the carried one)
         self.failed_plans = set()    # crate plans that did not work
         self.recipe_step = 0         # next step of this room's RECIPES entry
-        self.recipe_falls = 0        # falls during its recipe (RECIPE_FALLS: given up)
+        self.recipe_starts = 0       # starts of its recipe not finished (RECIPE_STARTS: given up)
         self.entry_door = None       # door tile Ashley came in by (RECIPES_FROM)
         self.crate_moves = 0         # crates put down in this room (cap: MAX_CRATE_MOVES)
         self.pushes = 0              # crates pushed in this room (cap: MAX_PUSHES)
@@ -627,18 +627,7 @@ class Navigator:
             # Every fall puts Ashley back at the door and the room's crates
             # back in place: its recipe starts over (the pit itself is
             # learnt once, below; 15/8 fell twice in the torrent).
-            steps = self.recipe_steps(key, room)
-            if room.recipe_step > 0 and room.recipe_step < len(steps):
-                room.recipe_falls += 1
-                if room.recipe_falls >= RECIPE_FALLS:
-                    # The same fall again and again (god31: 53/21's leap
-                    # fell 1000000 frames long): give the recipe up.
-                    self.log(s["frame"], "crate recipe of zone %d room %d: %d falls, given up"
-                             % (key[0], key[1], room.recipe_falls))
-                    room.recipe_step = len(steps)
-                else:
-                    room.recipe_step = 0
-            elif room.recipe_step < len(steps):
+            if room.recipe_step < len(self.recipe_steps(key, room)):
                 room.recipe_step = 0
             self.plan = None
             if self.gap is not None:
@@ -2043,7 +2032,19 @@ class Navigator:
         the crates are where it expects; else None (back to the planner)."""
         steps = self.recipe_steps(key, room)
         if room.recipe_step >= len(steps):
+            if room.recipe_starts < RECIPE_STARTS:
+                room.recipe_starts = 0  # finished: the next visit starts afresh
             return None
+        if room.recipe_step == 0:
+            room.recipe_starts += 1
+            if room.recipe_starts > RECIPE_STARTS:
+                # Started over and over without finishing (god31: 53/21's
+                # leap fell for 1000000 frames; god32: 53/28's jump off the
+                # cloudstone fell short 1000000 frames): give it up.
+                self.log(self.frame, "crate recipe of zone %d room %d: %d starts, given up"
+                         % (tuple(key) + (RECIPE_STARTS,)))
+                room.recipe_step = len(steps)
+                return None
         st = steps[room.recipe_step]
         if st[0] == "leap" and len(st) > 3:
             # From the floor (no crate under the stand tile), Square at
