@@ -134,8 +134,17 @@ RECIPES = {
     # closest ledge on the other side"). Actor type 5 is blue, 6 red: blue
     # on red glues (the first try put (9, 6) on red (9, 7): stuck there).
     (53, 12): [("carry", (9, 6), (8, 7), (8, 6), (8, 6))],
+    # 53/21 The Laborer's Bonfire, from the east (53/16): the two blue cubes
+    # stacked on the bank's edge, a jumping point hovering at -768 (the
+    # walkthrough's); the leap from its west edge lands on the island
+    # (9, 9) (exp/hopjump.py: ~400 diagonally; jumping before the edge
+    # falls short); 3 of the stack's 6 crates broken (the bottom two are
+    # "Cube Indestructable"), up on the 3 left and across to the west bank
+    # (the navigator's gap jump). From the west: RECIPES_FROM.
     (53, 21): [("carry", (14, 11), (13, 11), (14, 12), (13, 12)),
-               ("carry", (15, 11), (13, 11), (15, 12), (13, 12))],
+               ("carry", (15, 11), (13, 11), (15, 12), (13, 12)),
+               ("leap", (13, 11), (9, 9)),
+               ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9))],
     (51, 28): [("push", (4, 11), (5, 11), (3, 11)), ("break", (5, 12), (4, 12)),
                ("carry", (5, 12), (12, 10), (5, 11), (12, 11)),
                ("carry", (10, 13), (12, 10), (11, 13), (12, 11))],
@@ -161,6 +170,11 @@ RECIPES = {
                ("push", (5, 3), (6, 3), (4, 3)), ("push", (6, 3), (7, 3), (5, 3)),
                ("push", (7, 3), (8, 3), (6, 3))],
 }
+# Recipes for a room entered by a given door tile (instead of RECIPES):
+# 53/21 from the west door (back from 53/22, the crates back to 6): two
+# crates broken with a spear's reach across the pit (4 left, -640), then
+# the navigator's gap jumps onto them and on to the upper floor (6, 7).
+RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))]}
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
@@ -273,6 +287,7 @@ class Room:
         self.crates = []             # crate actors as in the state (not the carried one)
         self.failed_plans = set()    # crate plans that did not work
         self.recipe_step = 0         # next step of this room's RECIPES entry
+        self.entry_door = None       # door tile Ashley came in by (RECIPES_FROM)
         self.crate_moves = 0         # crates put down in this room (cap: MAX_CRATE_MOVES)
         self.pushes = 0              # crates pushed in this room (cap: MAX_PUSHES)
         self.blocked_steps = set()   # ((x, z), (x, z)) learned to be impassable
@@ -333,6 +348,7 @@ class Navigator:
         self.bounce = None        # room left only to reset its crates: go straight back
         self.max_up = JUMP        # highest step a path may take (CLIMB: no jumps)
         self.items = set()        # ids of the misc items carried (keys, sigils)
+        self.break_failed = False  # a crate plan timed out striking a crate
         self.flags = b""          # vs_main_stateFlags (the state sends them on change)
         self.no_plan = None       # situation in which plan_crate found nothing
         self.last_hp = None
@@ -559,6 +575,13 @@ class Navigator:
         if hp:
             self.last_hp = hp[0]
         room.doors = s.get("doors", room.doors)
+        if (room.entry_door is None and "pos" in s and room.doors and key == self.last_room
+                and s["frame"] - self.entered >= 10 and s.get("ui") == 1):  # (the old room's position at first)
+            here = self.tile_of(s["pos"])
+            near = min(((abs(d[0] - here[0]) + abs(d[1] - here[1]), (d[0], d[1])) for d in room.doors))
+            room.entry_door = near[1] if near[0] <= 2 else ()
+            if (tuple(key), room.entry_door) in RECIPES_FROM:
+                self.log(s["frame"], "came in by the door on %s: its own crate recipe" % (room.entry_door,))
         room.cloudstones = s.get("cloudstones", room.cloudstones)
         room.lockdoors = s.get("lockdoors", room.lockdoors)
         room.chests = s.get("chests", room.chests)
@@ -572,11 +595,13 @@ class Navigator:
                 self.rooms[self.last_room].reset_wanted = False
                 self.bounce = tuple(self.last_room)
             self.last_room, self.last_door = key, None
+            self.break_failed = False
             # The game puts a room's crates back in place each time Ashley
             # comes in: a recipe done before must be done again (15/0 on the
             # way back from 13/12: the door to 15/1 is up on the crates; the
             # crate search for it took 30000 frames of CPU).
             room.recipe_step = 0
+            room.entry_door = None  # set from the first position (RECIPES_FROM)
             self.path, self.goal, self.push, self.step_start = [], None, None, None
             self.entered = s["frame"]
             self.idle_until = 0
@@ -1329,7 +1354,7 @@ class Navigator:
             # A room with a crate recipe still to do joins its parts once it
             # is done (15/8: the cloudstone across the torrent is reached
             # from a crate): count its doors as reachable.
-            if r.recipe_step < len(RECIPES.get(tuple(cur), ())):
+            if r.recipe_step < len(self.recipe_steps(cur, r)):
                 return True
             # loose (nothing found otherwise): a room with crates may be
             # joined by a crate plan (13/15 from 13/16: the door to 13/13 is
@@ -1867,10 +1892,14 @@ class Navigator:
                                       if self.plan["breaks"] else ""))
         return True
 
+    def recipe_steps(self, key, room):
+        """The room's recipe: by the door tile Ashley came in by, else RECIPES."""
+        return RECIPES_FROM.get((tuple(key), room.entry_door), RECIPES.get(tuple(key), ()))
+
     def recipe_plan(self, key, room):
         """The next step of a hand-written crate solution (RECIPES), while
         the crates are where it expects; else None (back to the planner)."""
-        steps = RECIPES.get(tuple(key), ())
+        steps = self.recipe_steps(key, room)
         if room.recipe_step >= len(steps):
             return None
         st = steps[room.recipe_step]
@@ -1908,6 +1937,11 @@ class Navigator:
             _, src, stand = st
             plan = dict(src=src, dst=src, lift_from=stand, drop_from=stand,
                         target="recipe step %d" % room.recipe_step, breaks=1, break_only=True)
+        elif st[0] == "leap":
+            _, stand, to = st
+            src = stand
+            plan = dict(src=stand, dst=to, lift_from=stand, drop_from=stand,
+                        target="recipe step %d" % room.recipe_step, breaks=0, leap=True)
         else:
             _, src, dst, lift_from, drop_from = st
             plan = dict(src=src, dst=dst, lift_from=lift_from, drop_from=drop_from,
@@ -2168,6 +2202,8 @@ class Navigator:
             p["paused"] = p.get("paused", 0) + 1
         if frame - p["start"] > PLAN_TIMEOUT:
             self.log(frame, "crate plan failed in phase %s" % p["phase"])
+            if p["phase"] == "break":
+                self.break_failed = True  # bot.py: a longer weapon for the next try
             room.failed_plans.add((p["src"], p["dst"]))
             if p.get("recipe"):
                 # 50/18 entered again from above (the crates reset, Ashley on
@@ -2176,10 +2212,33 @@ class Navigator:
                 room.recipe_fails = getattr(room, "recipe_fails", 0) + 1
                 if room.recipe_fails >= 2:
                     self.log(frame, "crate recipe of zone %d room %d given up" % tuple(key))
-                    room.recipe_step = len(RECIPES.get(tuple(key), ()))
+                    room.recipe_step = len(self.recipe_steps(key, room))
             self.plan, self.path, self.goal = None, [], None
             return 0
         ph = p["phase"]
+        if ph == "leap":
+            # Walk at the target until the edge stops Ashley, then Square
+            # with the direction held (gap_air's way); landed on it: done.
+            tx, tz = p["dst"][0] * TILE + TILE // 2, p["dst"][1] * TILE + TILE // 2
+            pad = self.move_toward(s, frame, tx, tz)
+            pos = tuple(s["pos"])
+            if p.get("jumped") is None:
+                p["still"] = p.get("still", 0) + 1 if pos == p.get("last") else 0
+                p["moved"] = p.get("moved", 0) + (pos != p.get("last") and p.get("last") is not None)
+                p["last"] = pos
+                if p["still"] >= GAP_STILL and p["moved"] >= 3:  # (not still at the start)
+                    p["jumped"] = frame
+                    self.log(frame, "leap from %s to %s" % (p["src"], p["dst"]))
+                return pad
+            if frame - p["jumped"] < 3:
+                return pad | SQUARE
+            if frame - p["jumped"] > GAP_AIR and here == p["dst"]:
+                self.log(frame, "leap landed on %s" % (p["dst"],))
+                if p.get("recipe"):
+                    room.recipe_step += 1
+                self.plan, self.path, self.goal = None, [], None
+                return 0
+            return pad if frame - p["jumped"] < GAP_AIR else 0
         if ph == "break" and here != p["lift_from"]:
             p["phase"] = "to_lift"  # moved off the stand tile (a fight): walk back
             return 0
@@ -2197,8 +2256,9 @@ class Navigator:
                     return CROSS  # sheathe
                 p["phase"] = "face_lift"
                 return CROSS  # sheathe: crates are lifted bare-handed
+            ddx, ddz = p["src"][0] - p["lift_from"][0], p["src"][1] - p["lift_from"][1]
             q = [k for k, v in QUAD_STEP.items()
-                 if v == (p["src"][0] - p["lift_from"][0], p["src"][1] - p["lift_from"][1])][0]
+                 if v == ((ddx > 0) - (ddx < 0), (ddz > 0) - (ddz < 0))][0]
             pad = self.face(s, q, frame)
             if pad is not None:
                 return pad
@@ -2215,7 +2275,9 @@ class Navigator:
             if t == 0:
                 snap = dict(room.objects)
                 if p.get("snap") == snap:
-                    p["k"] = (p.get("k", 0) + 1) % 3
+                    # (0-3 Ups: 53/21's sphere lists two indestructible
+                    # cubes and two crates.)
+                    p["k"] = (p.get("k", 0) + 1) % 4
                 p["snap"] = snap
             k = p.get("k", 0)
             if t == 0 or t == 20 + 12 * k:
@@ -2229,7 +2291,9 @@ class Navigator:
                 cx, cz = want[0] * TILE + TILE // 2, want[1] * TILE + TILE // 2
                 tol = 8 if p.get("tight") else 20
                 if abs(s["pos"][0] - cx) < tol and abs(s["pos"][2] - cz) < tol:
-                    if ph == "to_lift" and p["breaks"] and room.objects.get(p["src"], 0) > p["left"]:
+                    if ph == "to_lift" and p.get("leap"):
+                        p["phase"] = "leap"
+                    elif ph == "to_lift" and p["breaks"] and room.objects.get(p["src"], 0) > p["left"]:
                         p["phase"] = "break"
                     else:
                         p["phase"] = "face_lift" if ph == "to_lift" else "face_drop"

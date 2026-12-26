@@ -273,6 +273,7 @@ HIT_LANDS = 60          # frames after an attack in which its damage shows
 CASTER_PROBE, CASTER_MIN_HIT = 4, 15  # hits to judge a caster by, least mean damage  # an enemy this low is finished before the casters
 TARGET_SWAP_GAIN = 8     # estimated damage a hit to gain before swapping
 TARGET_SWAP_GAP = 900    # frames between mid-fight swaps
+BREAK_REACH = (8, 9)     # Polearm, Crossbow (best last): weapons for crates out of reach
 NO_WEAPON_ROW = 1       # equip list row of the first weapon when none is worn (row 0: the empty hand)
 TARGET_SWAP_SKIP = (9,)  # crossbow: its reach is not the bot's
 CHAIN_EARLIEST = 2      # press when the timer reads window + this ...
@@ -1127,6 +1128,23 @@ class Bot:
                 return 0  # a boss behind the door: the shield on (navigator.BOSS_ROOMS)
             return (ASHLEY_STR + b[5] + hand) * (100 + (WEAPON_BASE - loss) // 4)
         worn = [w for w in weapons if w[3]]
+        if self.nav.break_failed:
+            # A crate strike that broke nothing for a whole plan (53/21:
+            # the stack's breakable crates sit 256+ above the island, out of
+            # the Sabre Mace's reach; walkthrough: "a spear or crossbow to
+            # pick them off, aiming high"): the longest reach for the next try.
+            if worn and worn[0][1] in BREAK_REACH:
+                return None
+            far = [w for w in weapons if not w[3] and w[1] in BREAK_REACH]
+            if not far:
+                self.nav.break_failed = False
+                return None
+            best = max(far, key=lambda w: BREAK_REACH.index(w[1]))
+            bid = best[0]
+            rest = [w for w in weapons if not w[3]]
+            return ("weapon %d (reach)" % bid, 0, lambda e: True,
+                    lambda e, bid=bid: any(w[0] == bid and w[3] for w in self.cur.get("weapons") or []),
+                    (1 if worn else NO_WEAPON_ROW) + rest.index(best), bid)
         free = [w for w in weapons if not w[3] and w[1] not in WORN_SWAP_SKIP]
         if not free:
             return None
