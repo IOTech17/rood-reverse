@@ -1528,7 +1528,17 @@ class Navigator:
         if self.later_ok is not False and self.frame - self.later_ok > RETRY_EVERY:
             self.later_ok = False
         target = None
-        for goal in sorted(self.unlocked):
+        # A door locked by a key or sigil Ashley carries, into a room not
+        # visited yet: where the walkthrough goes next (g41: with the
+        # Laurel Sigil carried, 24/5's door to the Arch Dragon never came
+        # first; nearest-first chose forest and town leftovers for 400000
+        # frames, then "no work left").
+        for goal in self.key_door_rooms():
+            if goal != tuple(key):
+                target = self.route_to_room(key, goal, here=here)
+                if target is not None:
+                    break
+        for goal in sorted(self.unlocked) if target is None else ():
             if goal != tuple(key) and self.known(goal):
                 target = self.route_to_room(key, goal, here=here)
                 if target is not None:
@@ -1588,6 +1598,21 @@ class Navigator:
             room.unreachable.add(target)
             self.plan_failed.add(tuple(key))
         return None, None
+
+    def key_door_rooms(self):
+        """Known rooms with a door locked by an item Ashley carries that
+        leads to a room not visited yet (bot_state.c lockdoors: [x, z,
+        state, item, ...])."""
+        out = []
+        for k, r in sorted(self.rooms.items()):
+            if k in LATER_ROOMS or not self.known(k):
+                continue
+            locked = {(ld[0], ld[1]) for ld in r.lockdoors or [] if ld[3] and ld[3] in self.items}
+            if any((d[0], d[1]) in locked and not self.known(self.dest(k, i, d))
+                   and (self.later_ok is not False or self.dest(k, i, d) not in LATER_ROOMS)
+                   for i, d in self.open_doors(r)):
+                out.append(k)
+        return out
 
     def route_to_room(self, key, goal, skip=(), here=None):
         """First door to take from `key` toward the known room `goal`
