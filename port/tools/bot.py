@@ -530,6 +530,7 @@ class Bot:
 
     def log(self, frame, text):
         self.events.append("%d: %s" % (frame, text))
+        print("E %s" % self.events[-1], flush=True)  # live, for long runs (report.md comes at the end)
 
     def track(self, s, frame):
         """Bookkeeping: damage, kills, deaths, fight start/end, rooms."""
