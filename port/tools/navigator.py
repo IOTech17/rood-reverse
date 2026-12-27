@@ -318,7 +318,12 @@ RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9
                 ((23, 1), (2, 0)): [("leap", (4, 2), (6, 2), 54), ("leap", (7, 2), (7, 4), 54),
                                     ("leap", (7, 6), (4, 7), 54, (4, 6), True),
                                     ("leap", (7, 16), (4, 18), 54, (4, 16), True)],
-                ((23, 1), (9, 10)): [("leap", (7, 16), (4, 18), 54, (4, 16), True)]}
+                ((23, 1), (9, 10)): [("leap", (7, 16), (4, 18), 54, (4, 16), True)],
+                # From 24/9 (the SW ledge): north-east onto the south part,
+                # then the mirror of the north part's way back (exp/back231.py).
+                ((23, 1), (2, 20)): [("leap", (4, 18), (7, 16), 54, (6, 16), True),
+                                     ("leap", (7, 14), (4, 13), 54, (4, 14), True)]}
+STEER_IN = 40           # a "steer" leap turns once this far inside the target's column or row
 ENTRY_LOOK = 120        # frames after entering to find the door came in by (RECIPES_FROM)
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
@@ -736,7 +741,7 @@ class Navigator:
         if hp:
             self.last_hp = hp[0]
         room.doors = s.get("doors", room.doors)
-        if (room.entry_door is None and "pos" in s and room.doors and key == self.last_room
+        if (room.entry_door is None and "pos" in s and room.doors and key == self.last_room and not stale
                 and s["frame"] - self.entered >= 10 and s.get("ui") == 1):  # (the old room's position at first)
             here = self.tile_of(s["pos"])
             near = min(((abs(d[0] - here[0]) + abs(d[1] - here[1]), (d[0], d[1])) for d in room.doors))
@@ -2564,9 +2569,13 @@ class Navigator:
             # the target tile's column or row, then at its centre (23/1:
             # steered at it at once, the leap ran into the rim's corner and
             # a blocked move in the air loses all speed).
+            # (STEER_IN inside it: 23/1 from 24/9, turned at 31 in, his
+            # diagonal collision point still caught the rim tile, he stopped
+            # 40 short of the ledge, too far to grab it, and fell.)
+            m = STEER_IN
             late = (p.get("steer") and p.get("jumped") is not None
-                    and not (p["dst"][0] * TILE < pos[0] < p["dst"][0] * TILE + TILE
-                             or p["dst"][1] * TILE < pos[2] < p["dst"][1] * TILE + TILE))
+                    and not (p["dst"][0] * TILE + m < pos[0] < p["dst"][0] * TILE + TILE - m
+                             or p["dst"][1] * TILE + m < pos[2] < p["dst"][1] * TILE + TILE - m))
             pad = self.move_toward(s, frame, tx, tz)
             if p.get("aim") and (p.get("jumped") is None or late):
                 # Run-up toward "aim" (straight, at full speed), then steer
