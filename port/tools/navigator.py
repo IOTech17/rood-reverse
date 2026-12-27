@@ -80,6 +80,7 @@ PROBE_ORDER = [UP, RIGHT, DOWN, LEFT]
 MIN_STEP = 3           # world units per frame that count as walking freely
 DECAY = 0.9            # weight of older camera samples, per sample
 SETTLE_FRAMES = 45     # frames to wait in a new room for its map
+UI_TARGET = 2           # state "ui": the target sphere is open (bot.py)
 PIT_FALL_Y = 1200       # Ashley's y (downward) past this: falling into a pit
 CLIMB = 256            # highest step Ashley climbs by walking into it (measured)
 CORNER_RISE = 64       # a diagonal step passes corners at most this much higher
@@ -88,6 +89,7 @@ CRATE_HEIGHT = 128     # a crate raises its tile by this much
 MAX_CRATE_MOVES = 6     # crate put-downs per room before giving up on crate plans
 STACK_MAX = 2           # plan_stack: crates per stack (a crate on a crate)
 PUSHABLE = (0, 1, 2)    # cube types Cross pushes one tile (type 3 slides)
+BREAKABLE = (2,)        # the wooden push crate (55/5: ~23 strikes on a type 1 cube, unbroken)
 # Hand-written crate solutions for rooms the planner cannot solve (several
 # crates working together), from the walkthroughs and the game's rules:
 # ("push", crate, to, stand) / ("carry", crate, to, lift from, put down from).
@@ -524,6 +526,7 @@ class Navigator:
         self.last_door = None     # (room, door index) last taken
         self.idle_until = 0       # nothing to do: frame of the next look
         self.fights_open = set()  # rooms whose fight bot.py gave up (kept in the memory)
+        self.last_fall = None  # frame of the last fall into a new pit (bot.py: chases)
         self.plan_failed = set()  # rooms where no crate plan reached the way on (this run)
         self.bosses_done = set()  # BOSS_ROOMS whose boss is beaten (bot.py)
         self.unlocked = set()     # UNLOCKS rooms not entered since their boss fell
@@ -724,6 +727,7 @@ class Navigator:
                     pit = {tile}
                 room.traps |= pit
                 room.pits |= pit
+                self.last_fall = s["frame"]
                 self.path, self.goal = [], None
                 self.log(s["frame"], "pit at %s in zone %d room %d (%d tiles)"
                          % ((tile,) + key + (len(pit),)))
@@ -1568,6 +1572,8 @@ class Navigator:
             node = queue.popleft()
             cur, entry = node
             if cur == goal:
+                if node == start:
+                    return None  # already there
                 while prev[node][0] != start:
                     node = prev[node][0]
                 return prev[node][1]
@@ -1605,6 +1611,13 @@ class Navigator:
                 return True
             if cur in self.unlocked:
                 return True  # a boss opened a way here (UNLOCKS)
+            if (((tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES)
+                    and tuple(cur) not in self.plan_failed):
+                # Jumps from there (as route_reached: from 53/7 the way back
+                # to 24/5's Laurel door goes over 23/1's and 23/3's leaps;
+                # with none, "no work left" for 120000 frames), unless given
+                # up in this run (53/12: back to its crate recipe for good).
+                return True
             # loose (nothing found otherwise): a room with crates may be
             # joined by a crate plan (13/15 from 13/16: the door to 13/13 is
             # 640 up, a stack of crates there reaches it), unless a plan
@@ -1632,6 +1645,7 @@ class Navigator:
                                    and reach(r, entry, (d[0], d[1]))
                                    for i, d in self.open_doors(r))
                                or (cur in self.fights_open and cur not in self.fights_skip)):
+                self.unfinished_room = cur  # (for traces)
                 step = node
                 while prev[step][0] != start:
                     step = prev[step][0]
@@ -2378,7 +2392,7 @@ class Navigator:
                             # Only for the first push: break a lone push
                             # crate standing there.
                             if (q != p0 or room.objects[stand] != CRATE_HEIGHT
-                                    or types.get(stand) not in PUSHABLE):
+                                    or types.get(stand) not in BREAKABLE):
                                 continue
                             brk = stand
                             room.objects.pop(stand)
@@ -2684,7 +2698,7 @@ class Navigator:
                     and want is not None and any(e[0] & 0x1F == want for e in sph[1])):
                 if sph[1][sph[2]][0] & 0x1F == want:
                     return CIRCLE if t % 6 == 0 else 0
-                return UP if t % 12 == 0 else 0
+                return UP if t % 12 == 0 and s.get("ui") == UI_TARGET else 0
             if t == 0:
                 snap = dict(room.objects)
                 if p.get("snap") == snap:
@@ -2696,7 +2710,10 @@ class Navigator:
             if t == 0 or t == 20 + 12 * k:
                 return CIRCLE
             if 0 < t < 20 + 12 * k and t >= 20 and (t - 20) % 12 == 0:
-                return UP
+                # Only in the sphere: in free control Up walked Ashley off
+                # the stand tile (55/5 The Pear: the plan started over and
+                # over, and the crate never broke).
+                return UP if s.get("ui") == UI_TARGET else 0
             return 0
         if ph in ("to_lift", "to_drop"):
             want = p["lift_from"] if ph == "to_lift" else p["drop_from"]

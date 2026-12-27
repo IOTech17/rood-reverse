@@ -3646,6 +3646,15 @@ void func_8009F530(int actorId)
     int i;
     D_800F45E0_t* temp_s0 = D_800F45E0[actorId];
 
+#ifdef PLATFORM_PC
+    /* Game bug: a model-only actor can have no object (seen leaving 55/5
+     * The Pear in the Iron Maiden: removeActorById on its room-exit
+     * cleanup). The PS1 writes and reads on through NULL in low RAM; do
+     * the same at the KSEG0 mirror, where the port maps RAM. */
+    if (temp_s0 == NULL) {
+        temp_s0 = (D_800F45E0_t*)0x80000000;
+    }
+#endif
     temp_s0->unk16C.unk0_3 = 1;
     temp_s4 = func_800A91DC(temp_s0->unk0.currentTile.x, temp_s0->unk0.currentTile.z, 0);
     temp_v0 = func_8009F794(temp_s0);

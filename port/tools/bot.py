@@ -164,6 +164,7 @@ ALLIES = ("Sydney",)
 ROOM_SETTLE = 60        # frames after a room change before its fight state counts
 FLEE_BELOW = 0.6        # with no HP item and no MP for Heal, leave a fight below this share of HP
 REST_MP, REST_HP = 40, 0.9  # with no HP item, rest up to this MP and share of HP
+BREAK_REST_RISK = 50    # no --rest-risk rest below this while breaking a crate for a plan
 HEAL_BOSS_BELOW = 0.9   # with a boss (SHIELD_FOE_HP) alive, heal below this share
 HEAL_HIT_MARGIN = 10    # heal below the biggest hit seen in the room + this
 HEAL_CRITICAL = 0.3     # in a fight below this share of max HP: a strong item before the Heal spell
@@ -521,6 +522,7 @@ class Bot:
         self.heal_spell_off = 0    # no Heal casts before this frame (one failed)
         self.out_of_cures = False
         self.ignored = {}          # enemy slot -> frame until which it is ignored
+        self.pit_ignored = set()   # (room, enemy slot) Ashley fell into a pit going for
         self.last_hurt = -10 ** 9  # frame Ashley last lost HP
         self.room_now, self.room_frame = None, 0  # room of the last state, since when
 
@@ -1605,7 +1607,13 @@ class Bot:
         # stay shut until the bosses fall).
         weak = weak or ("risk" in s and self.nav.next_to_boss(tuple(s.get("room") or ()))
                         and (mp[0] < mp[1] or hp[0] < hp[1]))
-        if ((s["risk"] <= self.rest_risk and not weak) or self.hostile(s, frame) or s.get("carrying")
+        # Not in the middle of breaking a crate for a plan, below
+        # BREAK_REST_RISK (55/5 The Pear: each strike raised RISK 2, the
+        # rest came before the crate broke, 48000 frames of strike-rest).
+        plan = self.nav.plan
+        breaking = (plan is not None and plan.get("phase") == "break"
+                    and s["risk"] < BREAK_REST_RISK and not weak)
+        if ((s["risk"] <= self.rest_risk and not weak) or breaking or self.hostile(s, frame) or s.get("carrying")
                 or tuple(s.get("room") or ()) in self.left_rooms  # still attacked there
                 # Nor with an enemy alive that the fight ignores (40/13: a
                 # Fire Elemental "out of reach" cast at Ashley while he rested).
@@ -1750,7 +1758,8 @@ class Bot:
         """Enemies to fight (none in a room given up, FIGHT_GIVE_UP): alive, placed, not a lever, not ignored as out
         of reach, and not a story actor (999 max HP and not hurting Ashley:
         after the Minotaur one stands on 9/17's save point)."""
-        if tuple(s.get("room") or ()) in self.left_rooms:
+        room = tuple(s.get("room") or ())
+        if room in self.left_rooms:
             return []
         ax, ay, az = s.get("pos", (0, 0, 0))
 
@@ -1762,6 +1771,7 @@ class Bot:
         return [e for e in s.get("enemies", []) if e[1] > 0 and e[3] is not None
                 and e[6] != ROLE_LEVER and not e[6] & HIDDEN_ROLE
                 and (self.ignored.get(e[0], -1) < frame or near(e))
+                and ((room, e[0]) not in self.pit_ignored or near(e))
                 and not (e[2] >= STORY_HP and frame - self.last_hurt > HURT_RECENT)]
 
     def chain(self, s, frame):
@@ -2327,6 +2337,11 @@ class Bot:
         if t > SAVE_TIMEOUT or self.save_downs > SAVE_MAX_DOWNS:
             self.save_done = True
             self.log(frame, "save failed: no save file after %d frames" % t)
+            if self.save_every is not None:
+                # Not again on this save point (a card with no container
+                # file asks "all container contents will be lost": from a
+                # save state with a blank card, 207000 frames of tries).
+                self.saved_rooms.add(tuple(s.get("room") or ()))
             self.backing_out = HEAL_BACK_OUT * 10
             return 0
         if t % SAVE_STEP != 0:
@@ -2702,6 +2717,18 @@ class Bot:
         # play: some wait inside walls) is ignored for a while.
         if self.chase is None or self.chase[0] != target[0]:
             self.chase = [target[0], frame, dist]
+        elif (self.nav.last_fall is not None and self.nav.last_fall >= self.chase[1]
+              and dist > self.reach):
+            # Fell into a pit going for it (15/6: a Lizardman across the
+            # torrent; each fall washed Ashley out, one tile learnt, and the
+            # chase began again for 150000 frames): not again in this run
+            # (for IGNORE_FRAMES it came back to it 15 times; until leaving
+            # the room, it went 15/1 -> 15/6 and chased it again).
+            self.pit_ignored.add((tuple(s.get("room") or ()), target[0]))
+            self.log(frame, "enemy in slot %d: fell into a pit on the way, ignored from now on"
+                     % target[0])
+            self.chase = None
+            return 0
         elif dist < self.chase[2] - 32:
             self.chase = [target[0], frame, dist]
         elif (frame - self.chase[1] > CHASE_GIVE_UP and dist > self.reach
@@ -3188,7 +3215,7 @@ def open_fifo(path, mode, game):
 EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_stateFlags", "VSync",
                                    "vs_main_actions", "vs_main_settings",
                                    "vs_main_inventoryIndices", "vs_main_artsStatus",
-                                   "vs_main_artsPointsRequirements"],
+                                   "vs_main_artsPointsRequirements", "vs_main_actionsLearned"],
                # File statics of 58EC.c (the item lists' cursor), LOCAL
                # symbols; other statics share the name selectedRow (ABS).
                "MENU/MAINMENU.PRG.elf": ["itemsText", "selectedRow", "subMenuPage"],
@@ -3197,6 +3224,19 @@ EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_state
                                          "vs_battle_menuState", "D_800F5230", "vs_battle_roomData",
                                          "D_800F45E0", "D_800F19CC", "vs_battle_menuItems"]}
 EMU_DIR = os.path.join(ROOT, "build-pc", "qa", "emu")
+
+
+def qa_learn_ids(spec):
+    """--qa-learn "22-53,96" (or "all") as a list of action ids (the
+    emulator bridge does what bot_state.c qa_learn does)."""
+    ids = []
+    for part in (spec or "").split(","):
+        if "-" in part:
+            a, b = part.split("-")
+            ids += range(int(a), int(b) + 1)
+        elif part.strip().isdigit():
+            ids.append(int(part))
+    return [i for i in ids if 0 < i < 256] or None
 
 
 def emu_command(args, state_path, input_path):
@@ -3238,7 +3278,9 @@ def emu_command(args, state_path, input_path):
     shots = os.path.abspath(os.path.join(args.out, "frames")) if args.shots > 0 else None
     cfg = {"state": state_path, "input": input_path, "max_frames": args.frames,
            "shots_dir": shots, "shots_every": max(args.shots, 1),
-           "shots_from": args.shots_from, "qa_arts_ready": args.qa_arts_ready, "qa_hp": args.qa_hp, "layout": layout, "addr": addr}
+           "shots_from": args.shots_from, "qa_arts_ready": args.qa_arts_ready, "qa_hp": args.qa_hp,
+           "qa_learn": qa_learn_ids(args.qa_learn), "qa_learn_all": bool(args.qa_learn and "all" in args.qa_learn),
+           "layout": layout, "addr": addr}
     with open(os.path.join(EMU_DIR, "bridge_config.lua"), "w") as f:
         f.write("BRIDGE = %s\n" % lua(cfg))
     shutil.copy(os.path.join(ROOT, "port", "tools", "emu", "bridge.lua"), EMU_DIR)
@@ -3305,6 +3347,9 @@ def main():
     p.add_argument("--fast", action="store_true",
                    help="test mode: the game skips drawing except before screenshots "
                         "(about 10x faster; game, sound and timing unchanged)")
+    p.add_argument("--qa-learn", metavar="LIST",
+                   help="QA only (cheat): these action ids are learned, e.g. 22-53,96 (spells, "
+                        "abilities, break arts 184-223) or all (port and emulator)")
     p.add_argument("--qa-arts-ready", action="store_true",
                    help="QA only: the next kill that counts teaches the next break art of "
                         "the equipped weapon type (port and emulator)")
@@ -3383,6 +3428,8 @@ def main():
         cmd.append("--fast")
     if args.qa_arts_ready:
         cmd.append("--qa-arts-ready")
+    if args.qa_learn:
+        cmd += ["--qa-learn", args.qa_learn]
     if args.qa_hp:
         cmd += ["--qa-hp", str(args.qa_hp)]
     if args.qa_hp_room:
