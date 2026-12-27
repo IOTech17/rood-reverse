@@ -48,7 +48,11 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),), (53, 2): ((53, 4),)}
 # cloudstone at the last moment (its momentum added), the way back a crate
 # pushed to the lip of the chasm, and up a rolled cube (walkthrough); the
 # bot does none of these yet.
-LATER_ROOMS = {(51, 3), (28, 16), (55, 5)}
+# 55/0 The Cage, the way into Iron Maiden B1 (optional): it goes down a
+# drop at 55/2 Wooden Horse whose way back up is a cube-and-crate puzzle
+# (walkthrough); without it g40 was shut in there from frame 300000 on,
+# with the Laurel Sigil in hand and 24/5's door to the Arch Dragon open.
+LATER_ROOMS = {(51, 3), (28, 16), (55, 5), (55, 0)}
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
 # (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
