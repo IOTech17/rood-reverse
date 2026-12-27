@@ -303,6 +303,11 @@ RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9
                 # diagonal leap of 3 tiles from the balcony's corner
                 # (walkthrough: "make the jump quite easily from this side").
                 ((23, 3), (7, 20)): [("leap", (6, 14), (3, 11), 54)],
+                # And back from 24/11 (the guide's way to 24/6 Sin and
+                # Punishment after the Liches): from the ledge's corner
+                # south-east, steered at the balcony over its row, a ledge
+                # grab (exp/back233.py).
+                ((23, 3), (0, 10)): [("leap", (3, 12), (6, 14), 54, (5, 14), True)],
                 # 23/1 He Screams for Mercy from 24/10 (Monk's Leap, Laurel
                 # Sigil): the north part (row 2, column 7 rows 4-6, -512) is
                 # entered by a 512 drop off the middle's rim; back is the
@@ -1373,6 +1378,10 @@ class Navigator:
         way to the nearest room that has such a door. Each door's entry
         names the room it leads to, so a door to a known room is never
         taken just to find out."""
+        if not room.doors:
+            # Still loading (24/7 -> 22/7 down the elevator shaft: no doors
+            # for a few frames; "no work left" then sent Ashley to town).
+            return None, None
         if self.bounce is not None:
             back = [(i, d) for i, d in self.open_doors(room) if self.dest(key, i, d) == self.bounce]
             self.bounce = None
@@ -1543,6 +1552,11 @@ class Navigator:
         def reach(cur, entry, door):
             r = self.rooms[cur]
             if entry is None or entry == door or not r.w:
+                return True
+            if (cur, entry) == start and r.recipe_step < len(self.recipe_steps(cur, r)):
+                # Here with a recipe to do: choose_goal runs it toward the
+                # door (23/1 from 24/9: only the door back looked reachable,
+                # out and in again for good).
                 return True
             if (tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES:
                 return True
