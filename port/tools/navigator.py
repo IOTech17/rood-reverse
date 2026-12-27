@@ -53,7 +53,7 @@ SHUT_DOORS = {(51, 4): ((0, 2),)}
 # his 265 HP before the first hit.
 BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
               (22, 4): "Ifrit", (22, 6): "Marid", (22, 0): "Iron Crab", (24, 0): "Djinn",
-              (24, 11): "Flame Dragon"}
+              (24, 11): "Flame Dragon", (24, 1): "Lich"}
 # Rooms a boss's death opens a way in (walkthrough), by boss room: they count
 # as unfinished until Ashley is back in them, as their remembered map still
 # has the way shut. Great Cathedral B1: Marid (22/6) starts the cloudstone
@@ -61,7 +61,8 @@ BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
 # Crab (22/0) the one of 24/8 Into Holy Battle (god33 had both beaten, saw
 # both ways shut from before, and went back to town for 450000 frames).
 # The Djinn (24/0) starts the cloudstone bridge of 24/5 The Poisoned Chapel.
-UNLOCKS = {(22, 6): ((22, 7),), (22, 0): ((24, 8),), (24, 0): ((24, 5),)}
+# The Lich of 24/1 Monk's Leap gives the Laurel Sigil, for 24/5's far door.
+UNLOCKS = {(22, 6): ((22, 7),), (22, 0): ((24, 8),), (24, 0): ((24, 5),), (24, 1): ((24, 5),)}
 BOARD_FALLS = 8         # falls into the pit from a jump onto a cloudstone before that step is blocked
 RETRY_EVERY = 20000     # frames between retries of failed doors when no work is left
 PLAN_MISS_MAX = 12      # failed crate searches per room and crate layout before giving up

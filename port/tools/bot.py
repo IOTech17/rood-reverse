@@ -2706,6 +2706,11 @@ class Bot:
             self.chase = [target[0], frame, dist]
         elif (frame - self.chase[1] > CHASE_GIVE_UP and dist > self.reach
               and dist > NEVER_IGNORE
+              # Never a boss in its room (24/1: the Lich teleports, each
+              # jump away "out of reach"; ignored, the bot walked out and
+              # never came back for the Laurel Sigil).
+              and not (tuple(s.get("room") or ()) in navigator.BOSS_ROOMS
+                       and tuple(s.get("room") or ()) not in self.nav.bosses_done)
               and not (dist < HURT_NEAR and frame - self.last_hurt < HURT_RECENT)
               # While a path leads to it keep going (a Ghost across a room
               # of walls, 13/4, has to be killed in time), up to a limit.
