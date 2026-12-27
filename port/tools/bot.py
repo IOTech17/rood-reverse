@@ -3363,6 +3363,8 @@ def main():
     p.add_argument("--fast", action="store_true",
                    help="test mode: the game skips drawing except before screenshots "
                         "(about 10x faster; game, sound and timing unchanged)")
+    p.add_argument("--qa-one-hit", action="store_true",
+                   help="QA only (cheat): enemies' HP held at 1, any hit kills (port only)")
     p.add_argument("--qa-mp", type=int, metavar="N",
                    help="QA only (cheat): Ashley's max and current MP set to N (port and emulator)")
     p.add_argument("--qa-learn", metavar="LIST",
@@ -3450,6 +3452,8 @@ def main():
         cmd += ["--qa-learn", args.qa_learn]
     if args.qa_mp:
         cmd += ["--qa-mp", str(args.qa_mp)]
+    if args.qa_one_hit:
+        cmd += ["--qa-one-hit"]
     if args.qa_hp:
         cmd += ["--qa-hp", str(args.qa_hp)]
     if args.qa_hp_room:

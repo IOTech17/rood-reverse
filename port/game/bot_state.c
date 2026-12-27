@@ -432,6 +432,7 @@ static void qa_learn(void)
  * current MP become N whenever max MP is not N or MP falls below N / 2.
  * The bridge does the same. PC_HOST: a run option. */
 PC_HOST int pc_qa_mp;
+PC_HOST int pc_qa_one_hit;
 PC_HOST int pc_qa_hp;
 PC_HOST int pc_qa_hp_zone = -1, pc_qa_hp_room = -1;
 static int qa_hp_real; /* max HP before --qa-hp-room changed it, 0 = untouched */
@@ -472,6 +473,18 @@ int pc_bot_state(char* buf, int cap, long frame)
     }
     if (pc_qa_arts_ready && in_ram(ashley, sizeof *ashley)) {
         qa_arts_ready(ashley->equippedWeaponCategory % 10);
+    }
+    if (pc_qa_one_hit) {
+        /* Enemies at 1 HP: any hit kills, through the game's own damage
+         * and death code (drops, boss rewards and unlocks as usual). */
+        for (i = 1; i < 16; ++i) {
+            Actor* a = vs_battle_actors[i];
+            if (in_ram(a, sizeof *a) && in_ram(a->stats, sizeof *a->stats)
+                && (a->role & (actorRoleEngagedEnemy | actorRoleDisengagedEnemy))
+                && a->stats->currentHP > 1) {
+                a->stats->currentHP = 1;
+            }
+        }
     }
     if (pc_qa_mp > 0 && in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)
         && (ashley->stats->maxMP != pc_qa_mp || ashley->stats->currentMP < pc_qa_mp / 2)) {

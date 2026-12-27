@@ -252,6 +252,7 @@ static void usage(const char* argv0)
         "  --qa-arts-ready    QA only: the next kill that counts teaches the next\n"
         "                     break art of the equipped weapon type\n"
         "  --qa-mp N          QA only (cheat): Ashley's max and current MP set to N\n"
+        "  --qa-one-hit       QA only (cheat): enemies' HP held at 1 (any hit kills)\n"
         "  --qa-learn LIST    QA only (cheat): learn these action ids, e.g.\n"
         "                     22-53,96 (spells, abilities, break arts) or all\n"
         "  --qa-dump-actions  QA only: print the 256 actions once in game\n"
@@ -481,6 +482,7 @@ extern int pc_qa_hp;                               /* port/game/bot_state.c */
 extern int pc_qa_hp_zone, pc_qa_hp_room;           /* port/game/bot_state.c */
 extern int pc_qa_dump_actions;                     /* port/game/bot_state.c */
 extern int pc_qa_mp;                               /* port/game/bot_state.c */
+extern int pc_qa_one_hit;                          /* port/game/bot_state.c */
 void pc_qa_learn_parse(const char* list);          /* port/game/bot_state.c */
 int pc_emu_layout(char* buf, int cap); /* port/game/emu_layout.c */
 void pc_overlay_data_init(void); /* overlay_data.c */
@@ -645,6 +647,8 @@ int main(int argc, char** argv)
             }
         } else if (strcmp(argv[i], "--qa-arts-ready") == 0) {
             pc_qa_arts_ready = 1; /* port/game/bot_state.c */
+        } else if (strcmp(argv[i], "--qa-one-hit") == 0) {
+            pc_qa_one_hit = 1; /* port/game/bot_state.c */
         } else if (strcmp(argv[i], "--qa-mp") == 0 && i + 1 < argc) {
             pc_qa_mp = atoi(argv[++i]); /* port/game/bot_state.c */
         } else if (strcmp(argv[i], "--qa-learn") == 0 && i + 1 < argc) {
