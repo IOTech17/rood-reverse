@@ -17,6 +17,8 @@ import math
 
 TILE = 128
 PROBE_FRAMES = 10      # frames a probe direction is held
+SHORT_VISIT = 300       # frames: a room left this soon, back to the room came from, ...
+SHORT_VISITS_MAX = 4    # ... this many times in a row is not a goal any more (55/5)
 STALE_MAX = 120         # frames after a room change the old room's data may still show
 STEP_WALK = 12          # frames a plain walk to the next tile takes at most
 TILE_GIVE_UP = 2        # step timeouts of tries (any start) before a tile counts as out of reach
@@ -41,7 +43,11 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),), (53, 2): ((53, 4),)}
 # 20 s) that shuts both doors until won; walking in early (from 28/15)
 # Ashley did 1-2 a hit to it, 53-59 a chain, and stayed shut in for 780000
 # frames. The walkthrough comes here after Undercity East.
-LATER_ROOMS = {(51, 3), (28, 16)}
+# 55/5 The Pear (Iron Maiden B1): the way west is a jump off the moving
+# cloudstone at the last moment (its momentum added), the way back a crate
+# pushed to the lip of the chasm, and up a rolled cube (walkthrough); the
+# bot does none of these yet.
+LATER_ROOMS = {(51, 3), (28, 16), (55, 5)}
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
 # (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
@@ -506,6 +512,9 @@ class Navigator:
         self.hidden = False       # the room has enemies not targetable yet
         self.route_want = None    # door of a known room on the route, out of reach
         self.bounce = None        # room left only to reset its crates: go straight back
+        self.came_from = None     # room before the current one
+        self.short_visits = {}    # room -> in-and-straight-back-out visits in a row
+        self.dead_rooms = set()   # rooms bounced off SHORT_VISITS_MAX times: not goals (this run)
         self.max_up = JUMP        # highest step a path may take (CLIMB: no jumps)
         self.items = set()        # ids of the misc items carried (keys, sigils)
         self.break_failed = False  # a crate plan timed out striking a crate
@@ -773,6 +782,21 @@ class Navigator:
                     self.rooms[self.last_room].reset_wanted:
                 self.rooms[self.last_room].reset_wanted = False
                 self.bounce = tuple(self.last_room)
+            # In and straight back out to the room came from, again and
+            # again: the room looks unfinished from outside but nothing in
+            # it is reachable from that door (55/5 The Pear, from 55/4:
+            # ~10800 crossings in 685000 frames). Not a goal for this run.
+            prev = self.last_room
+            if (prev is not None and key == self.came_from and self.bounce is None
+                    and s["frame"] - self.entered < SHORT_VISIT):
+                self.short_visits[prev] = self.short_visits.get(prev, 0) + 1
+                if self.short_visits[prev] == SHORT_VISITS_MAX:
+                    self.dead_rooms.add(tuple(prev))
+                    self.log(s["frame"], "zone %d room %d: in and out %d times, nothing reachable: "
+                             "not a goal from now on" % (tuple(prev) + (SHORT_VISITS_MAX,)))
+            elif prev is not None:
+                self.short_visits[prev] = 0
+            self.came_from = prev
             self.last_room, self.last_door = key, None
             self.break_failed = False
             # The game puts a room's crates back in place each time Ashley
@@ -1639,7 +1663,7 @@ class Navigator:
             # (New Game run: the 14/0 Lizardmen fight was lost; their chest,
             # which appears when they die, holds the Lily Sigil for 13/12's
             # door: with every door known the bot stood still for good).
-            if cur != key and (any(not self.known(self.dest(cur, i, d))
+            if cur != key and tuple(cur) not in self.dead_rooms and (any(not self.known(self.dest(cur, i, d))
                                    and (self.later_ok or self.dest(cur, i, d) not in LATER_ROOMS)
                                    and (i not in r.unreachable or entry is not None)
                                    and reach(r, entry, (d[0], d[1]))
