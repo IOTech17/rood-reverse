@@ -80,6 +80,7 @@ BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
 UNLOCKS = {(22, 6): ((22, 7),), (22, 0): ((24, 8),), (24, 0): ((24, 5),), (24, 1): ((24, 5),)}
 BOARD_FALLS = 8         # falls into the pit from a jump onto a cloudstone before that step is blocked
 RETRY_EVERY = 20000     # frames between retries of failed doors when no work is left
+TELEPORTS_PER_GOAL = 3  # teleports planned toward one key-door room per run
 PLAN_MISS_MAX = 12      # failed crate searches per room and crate layout before giving up
 STEP_TIMEOUT = 40      # frames without reaching the next tile: that step is blocked
 DOOR_PUSH_FRAMES = 90  # frames pushing out of a door tile before giving up on it
@@ -411,7 +412,16 @@ BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)
                # 51/7: the platform shuttles z 1344-1600 without stopping
                # (docked 1 frame at each end): jump on from the bank's
                # middle row as it passes.
-               (51, 7): [((3, 11), 0, (1, 0), False)]}  # (RECIPES: two crates
+               (51, 7): [((3, 11), 0, (1, 0), False)]}
+# Cloudstones grabbed from below: {room: [(tile, platform)]}. A jump
+# straight up from the tile's centre, then the platform's way held: Ashley
+# catches its edge and climbs on (a running jump passes under it).
+# 24/13 Free from Base Desires: the lift to 23/5 waits at -1024 over
+# (9, 3), 384 over the boxes (10, 3) (guide: "jump to the Cloudstone from
+# the tall boxes"; exp/lift.py: Square, the pad from 4 frames later).
+BOARD_GRABS = {(24, 13): [((10, 3), 1)]}
+GRAB_PAD_DELAY = 4      # frames after the Square press before the pad is held
+GRAB_HOLD = 30          # frames the pad is held toward the platform  # (RECIPES: two crates
                # there; from one, -512, the jump peaked at -647 under its -896)
 # Rooms whose cloudstone never waits at its stops (51/7 Subtellurian
 # Horrors: it shuttles its 256 in ~32 frames, docked a frame or two): a jump
@@ -541,6 +551,8 @@ class Navigator:
         self.save_points = []     # state save_points: the teleport list [[id, state, zone, room], ...]
         self.teleport_want = None  # save point id to teleport to (bot.py teleport job)
         self.teleport_failed = set()  # save point ids a teleport to failed (this run)
+        self.stall_tp_frame = -RETRY_EVERY  # last teleport_plan with no work on foot
+        self.teleports_for = {}   # key-door room -> teleports planned toward it (this run)
         self.big_hits = {}        # bot.py: enemy model ids present -> biggest hit on Ashley
         self.path = []
         self.goal = None          # ("door", index) or ("tile", (x, z))
@@ -588,6 +600,9 @@ class Navigator:
     def load(self, data):
         for k, fields in data.get("rooms", []):
             room = self.rooms[tuple(k)]
+            # (key: BOARD_JUMPS/BOARD_GRABS steps count in routes planned
+            # through rooms not entered yet in this run)
+            room.key = tuple(k)
             for f, v in fields.items():
                 if f == "objects":  # crates as last seen (route planning)
                     v = {(t[0], t[1]): t[2] for t in v}
@@ -999,6 +1014,10 @@ class Navigator:
                     CRATE_HEIGHT if crate is True else crate)) and i < len(room.cloudstones):
                 yield ("cs", i, 0)
                 yield ("cs", i, 1)
+        for bt, i in BOARD_GRABS.get(room.key, ()):
+            if cur == bt and i < len(room.cloudstones):
+                yield ("cs", i, 0)
+                yield ("cs", i, 1)
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
         # An unlocked door object on a tile the map has as a wall (32/6, the
         # gate (1,14) down to Undercity West): Cross opens it (walk step).
@@ -1253,11 +1272,20 @@ class Navigator:
             # Off the map (40/24: the boss scene moved Ashley before the
             # room's map came; height() read past the list and crashed).
             return None
+        # An elevator door under a cloudstone that stops high over its tile
+        # (24/13: the lift up to 23/5 waits 640 over the floor, boarded
+        # from the boxes beside it): its upper stop is the goal.
+        lifts = set()
+        for i, k, t, ph in self.docks(room):
+            if (t in goals and room.walkable(*t) and room.height(*t) - ph > CLIMB
+                    and ph <= min(p for j, _, _, p in self.docks(room) if j == i)):
+                lifts.add(("cs", i, k))
+                goals = set(goals) - {t}  # (its floor tile is no way out)
         prev = {start: None}
         queue = collections.deque([start])
         while queue:
             cur = queue.popleft()
-            if cur in goals:
+            if cur in goals or cur in lifts:
                 path = []
                 while cur is not None and cur != start:
                     path.append(cur)
@@ -1550,15 +1578,26 @@ class Navigator:
                 target = self.route_to_room(key, goal, here=here)
                 if target is not None:
                     break
-        if target is None and keyed and self.teleport_want is None:
+        tp_goals = [g for g in keyed if self.teleports_for.get(g, 0) < TELEPORTS_PER_GOAL]
+        if target is None and tp_goals and self.teleport_want is None:
             # No way there on foot from here: by teleport, from a save point
             # (g45: 38/0's climb toward the town and 53/12's toward the Keep
             # both out of reach, Ashley went back to the Wine Cellar).
-            tp = self.teleport_plan(key, keyed)
+            # A few times per goal (23/4's key door is across its cloudstone
+            # abyss: teleports 39/0 -> 24/6 -> 30/0 ..., none led there).
+            tp = self.teleport_plan(key, tp_goals)
             if tp is not None:
+                for g in tp_goals:
+                    self.teleports_for[g] = self.teleports_for.get(g, 0) + 1
                 self.teleport_want = tp
                 self.log(self.frame, "no way on foot to zone %d room %d: teleport to save point %d "
-                         "(zone %d room %d)" % (keyed[0] + (tp,) + self.save_room_of(tp)))
+                         "(zone %d room %d)" % (tp_goals[0] + (tp,) + self.save_room_of(tp)))
+        if self.teleport_want is not None and self.save_room_of(self.teleport_want) == tuple(key):
+            # There on foot (39/0: the walk to a save point room ended in the
+            # target's own room; picking it in the list did nothing).
+            self.log(self.frame, "in the room of save point %d: no teleport" % self.teleport_want)
+            self.teleport_want = None
+            return self.choose_goal(key, room, here)
         if self.teleport_want is not None:
             here_sp = tuple(key) in self.save_tiles or any(
                 tuple(p[2:]) == tuple(key) for p in self.save_points)
@@ -1609,6 +1648,20 @@ class Navigator:
                 r.board_fails = r.board_falls = 0
                 r.gap_fails.clear()
             target = self.route_to_unfinished(key, here)
+        if (target is None and self.teleport_want is None and self.save_points
+                and self.frame - self.stall_tp_frame > RETRY_EVERY):
+            # No work on foot from here: teleport to a save point with work
+            # on foot from it (g46: shut on 53/28's north bank, its leap
+            # back a walking jump, 950000 frames).
+            self.stall_tp_frame = self.frame
+            goals = [k for k, r in self.rooms.items() if r.controlled and k != tuple(key) and any(
+                not self.known(self.dest(k, i, d)) for i, d in self.open_doors(r))]
+            tp = self.teleport_plan(key, goals)
+            if tp is not None:
+                self.teleport_want = tp
+                self.log(self.frame, "no work on foot from here: teleport to save point %d "
+                         "(zone %d room %d)" % ((tp,) + self.save_room_of(tp)))
+                return self.choose_goal(key, room, here)
         if target is None and self.later_ok is False:
             # LATER_ROOMS are work for RETRY_EVERY frames, then normal goals
             # again (a ping-pong's given-up doors could leave "no work" for a
@@ -1631,30 +1684,26 @@ class Navigator:
         return None, None
 
     def save_room_of(self, sp):
-        return next(tuple(p[2:]) for p in self.save_points if p[0] == sp)
+        return next((tuple(p[2:]) for p in self.save_points if p[0] == sp), None)
 
     def teleport_plan(self, key, goals):
         """A usable save point (teleport list) in a known room other than
         this one, from whose circle a way on foot leads to one of `goals`
         (route_reached; the circle's tile once stood on, else anywhere in
         that room): the one with the fewest rooms on the way."""
-        best = None
+        best, goals = None, set(goals)
         for p in self.save_points:
             sp, st, room = p[0], p[1], tuple(p[2:])
             if st != 1 or sp in self.teleport_failed or room == tuple(key) or not self.known(room):
                 continue
-            tile = self.save_tiles.get(room)
-            for g in goals:
-                if self.route_reached(room, g, tile) is None and room != g:
-                    continue
-                n, cur = 0, room
-                while cur != g and n < 60:  # rooms on the way (plain route)
-                    t = self.route_to_room(cur, g)
-                    if t is None:
-                        break
-                    cur, n = self.dest(cur, t, self.rooms[cur].doors[t]), n + 1
-                if best is None or n < best[0]:
-                    best = (n, sp)
+            if room in goals:
+                n = 0
+            elif self.route_reached(room, goals, self.save_tiles.get(room)) is not None:
+                n = self.reached[1]
+            else:
+                continue
+            if best is None or n < best[0]:
+                best = (n, sp)
         return best and best[1]
 
     def key_door_rooms(self):
@@ -1732,22 +1781,25 @@ class Navigator:
                 self.reach_memo[memo] = self.find_path(r, entry, [door]) is not None
             return self.reach_memo[memo]
         start = (tuple(key), here)
+        goals = goal if isinstance(goal, (set, frozenset)) else {goal}  # (teleport_plan: any of them)
         prev = {start: None}
         queue = collections.deque([start])
         while queue:
             node = queue.popleft()
             cur, entry = node
-            if cur == goal:
+            if cur in goals:
                 if node == start:
                     return None  # already there
+                hops = 1
                 while prev[node][0] != start:
-                    node = prev[node][0]
+                    node, hops = prev[node][0], hops + 1
+                self.reached = (cur, hops)
                 return prev[node][1]
             for i, d in self.open_doors(self.rooms[cur]):
                 dest = self.dest(cur, i, d)
-                if dest != goal and not self.known(dest):
+                if dest not in goals and not self.known(dest):
                     continue
-                if dest != goal and dest in LATER_ROOMS and self.later_ok is False:
+                if dest not in goals and dest in LATER_ROOMS and self.later_ok is False:
                     continue  # (g44: to 24/5 by 51/26's drop into Bandits' Hollow)
                 if not reach(cur, entry, (d[0], d[1])):
                     continue
@@ -2102,6 +2154,44 @@ class Navigator:
         self.gap["board"] = nxt
         return pad
 
+    def grab_step(self, s, frame, room, here, nxt):
+        """A BOARD_GRABS boarding: to the tile's centre, still, Square, then
+        the pad toward the platform: on once Ashley is higher than a jump
+        goes; back on the tile: tried again, given up after BOARD_TRIES."""
+        c = room.cloudstones[nxt[1]]
+        p = s["pos"]
+        g = self.gap if self.gap is not None and self.gap.get("grab") == nxt else None
+        if g is None:
+            g = self.gap = {"grab": nxt, "start": here, "nxt": nxt, "t0": None, "tries": 0,
+                            "jumped": None}
+        ctile = (c[0] // TILE, c[2] // TILE)
+        if p[1] < room.height(*here) - 180:  # (a jump peaks ~135 up; on it he hangs over this tile)
+            self.riding, self.gap, self.step_start = nxt, None, None
+            self.path.pop(0)
+            self.log(frame, "grabbed the cloudstone over %s" % (ctile,))
+            return 0
+        cx, cz = here[0] * TILE + TILE // 2, here[1] * TILE + TILE // 2
+        if g["t0"] is None:
+            if math.hypot(p[0] - cx, p[2] - cz) > 12:
+                return self.move_toward(s, frame, cx, cz) if frame % 4 else 0
+            g["t0"] = frame
+            return 0
+        t = frame - g["t0"]
+        if t < 4:
+            return 0
+        if t < 7:
+            return SQUARE
+        if t < 7 + GRAB_PAD_DELAY + GRAB_HOLD:
+            return self.move_toward(s, frame, c[0], c[2]) if t >= 4 + GRAB_PAD_DELAY else 0
+        if t > 120:
+            g["tries"] += 1
+            g["t0"] = None
+            if g["tries"] >= BOARD_TRIES:
+                room.blocked_steps.add((here, nxt))
+                self.log(frame, "cloudstone grab from %s given up" % (here,))
+                self.goal, self.path, self.gap = None, [], None
+        return 0
+
     def platform_step(self, s, frame, room, here):
         """Boards, rides or leaves a cloudstone: only while it is docked."""
         nxt = self.path[0]
@@ -2109,6 +2199,9 @@ class Navigator:
             for bt, i, d, _ in BOARD_JUMPS.get(room.key, ()):
                 if here == bt and nxt[1] == i:
                     return self.board_step(s, frame, room, here, nxt, d)
+            for bt, i in BOARD_GRABS.get(room.key, ()):
+                if here == bt and nxt[1] == i:
+                    return self.grab_step(s, frame, room, here, nxt)
         target = nxt if nxt[0] == "cs" else here
         i, k = target[1], target[2]
         c = room.cloudstones[i]

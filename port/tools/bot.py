@@ -1973,6 +1973,12 @@ class Bot:
             self.tp_job = None
             return None
         if self.tp_job is None:
+            if room == nav.save_room_of(want):
+                # There on foot (39/0: the walk to a room with a save point
+                # ended in the target's; picking it did nothing).
+                self.log(frame, "in the room of save point %d: no teleport" % want)
+                nav.teleport_want = None
+                return None
             if s.get("ui") != UI_FREE or self.hostile(s, frame) or "pos" not in s:
                 return None
             if not (room in self.save_tiles or any(tuple(p[2:]) == room for p in nav.save_points)):
