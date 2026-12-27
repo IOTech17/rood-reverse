@@ -440,6 +440,10 @@ local function state(frame)
         end
         parts[#parts + 1] = ',"rows":[' .. table.concat(rows, ",") .. "]"
     end
+    -- As bot_state.c ability_first (MENU2's static; menu 3 runs MENU2).
+    if bit.band(field(A.vs_battle_menuState, "menu.currentMenu"), 0x3F) == 3 then
+        parts[#parts + 1] = string.format(',"ability_first":%d', rd(A.firstAbility, 1, true))
+    end
     -- As bot_state.c misc_list, while the items shortcut list is open (menu
     -- 4: MAINMENU, whose statics these are, is loaded).
     local text, row = rd(A.itemsText, 4, false), rd(A.selectedRow, 4, true)

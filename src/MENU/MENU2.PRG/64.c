@@ -854,4 +854,10 @@ int vs_menu2_exec(u_char* state)
     return 0;
 }
 
+#ifdef PLATFORM_PC
+/* For the test bot (port/game/bot_state.c): the first ability row on
+ * screen of the scrolling Chain/Defense Abilities list (8 rows shown). */
+int pc_ability_first(void) { return firstAbility; }
+#endif
+
 VS_HIDDEN(battleAbilityStrings);

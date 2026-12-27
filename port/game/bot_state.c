@@ -60,6 +60,7 @@ static int save_point_id(void)
 
 int pc_chain_state(int (*valid)(const void*, unsigned long), int* out); /* 146C.c */
 int pc_menu_cursor(void); /* MAINMENU 58EC.c */
+int pc_ability_first(void); /* MENU2 64.c */
 static int in_ram(const void* p, unsigned long size)
 {
     unsigned long a = (unsigned long)p;
@@ -894,6 +895,13 @@ int pc_bot_state(char* buf, int cap, long frame)
          * (the list follows vs_main_inventoryIndices, not the inventory
          * slots, and remembers its cursor; MAINMENU C48.c). */
         int row = pc_menu_cursor();
+        if ((vs_battle_menuState.currentMenu & 0x3F) == 3) {
+            /* Menu 3 runs MENU2 (MAINMENU C48.c submenuEntrypoints: Battle
+             * Abilities): the ability list scrolls; its first row on
+             * screen, so row 20 + k is ability k + this. */
+            snprintf(item, sizeof item, ",\"ability_first\":%d", pc_ability_first());
+            len = put(buf, len, cap, item);
+        }
         if (row >= 0) {
             snprintf(item, sizeof item, ",\"misc_list\":[%d,[", row);
             len = put(buf, len, cap, item);

@@ -320,6 +320,7 @@ DEFENSE_PREFER = (46, 43, 40)  # Impact Guard, Reflect Damage, Ward: first mappe
 DEFENSE_PREFER_SPELL = (40, 43, 46)
 ACTION_SPELL = 1  # actions.h actionTypeSpell
 MAP_TRIES = 2
+LIST_SETTLE = 8         # frames the ability list must stay unchanged before a press
 MAP_STEP_TIMEOUT = 300  # frames for one mapping step before backing out
 MENU_SETTLE = 25        # frames between a menu move and the next press
 MENU_TAP = 20           # frames between taps while moving a menu cursor
@@ -445,6 +446,7 @@ class Bot:
         self.stop_reason = None    # set: end the run now
         self.zero_hp_since = None  # frame Ashley's HP first read 0 (-1: death counted)
         self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
+        self.list_seen = (None, 0)  # (ability list scroll, rows, cursor), frame first seen
         self.map_tries = [0, 0]    # chain, defense
         self.equip_wanted = True   # a chest was looted (or start): try the equipment
         self.equip_job = None      # [slot index, try, start frame, sequence]
@@ -1912,7 +1914,19 @@ class Bot:
         rows = [r for r in s.get("rows") or [] if lo <= r[0] <= hi]
         ids = sorted(r[0] for r in rows)
         cursor = [ids.index(r[0]) for r in rows if r[2]]
-        if not cursor or want >= len(ids):
+        first = s.get("ability_first") if lo == 20 else None
+        if first is not None and cursor:
+            # Not on the frames the list is being set up (the scroll is
+            # stale then: an Up from "row 13" wrapped to the last ability).
+            seen = (first, tuple(ids), cursor[0])
+            if seen != self.list_seen[0]:
+                self.list_seen = (seen, frame)
+            if frame - self.list_seen[1] < LIST_SETTLE:
+                return 0
+            # The ability list shows 8 rows and scrolls: the logical row
+            # (with all 14 chain abilities, want 7+ was off screen).
+            cursor = [cursor[0] + first]
+        elif not cursor or want >= len(ids):
             return 0
         if cursor[0] == want:
             return True
@@ -3219,6 +3233,7 @@ EMU_SYMBOLS = {"SLUS_010.40.elf": ["inGame", "vs_main_inventory", "vs_main_state
                # File statics of 58EC.c (the item lists' cursor), LOCAL
                # symbols; other statics share the name selectedRow (ABS).
                "MENU/MAINMENU.PRG.elf": ["itemsText", "selectedRow", "subMenuPage"],
+               "MENU/MENU2.PRG.elf": ["firstAbility"],
                "BATTLE/BATTLE.PRG.elf": ["eventState", "D_800F196C", "D_800F55F8", "D_800F55F0",
                                          "vs_battle_actors", "D_800F4538", "vs_battle_spawnPoint",
                                          "vs_battle_menuState", "D_800F5230", "vs_battle_roomData",
