@@ -17,6 +17,7 @@ import math
 
 TILE = 128
 PROBE_FRAMES = 10      # frames a probe direction is held
+PING_PONG = 8           # rooms entered alternating between the same two: stop going back
 SHORT_VISIT = 300       # frames: a room left this soon, back to the room came from, ...
 SHORT_VISITS_MAX = 4    # ... this many times in a row is not a goal any more (55/5)
 STALE_MAX = 120         # frames after a room change the old room's data may still show
@@ -457,6 +458,7 @@ class Room:
         self.pushes = 0              # crates pushed in this room (cap: MAX_PUSHES)
         self.blocked_steps = set()   # ((x, z), (x, z)) learned to be impassable
         self.failed_doors = set()    # door indexes that could not be taken
+        self.pong_doors = set()      # doors back in a ping-pong (navigator PING_PONG)
         self.unreachable = set()     # door indexes with no path (until the room changes)
         self.visited = set()
         self.controlled = False      # Ashley had free control here
@@ -511,8 +513,10 @@ class Navigator:
         self.plan = None          # crate plan being carried out (see plan_crate)
         self.hidden = False       # the room has enemies not targetable yet
         self.route_want = None    # door of a known room on the route, out of reach
+        self.route_keep = None    # door route_to_unfinished chose in this room visit
         self.bounce = None        # room left only to reset its crates: go straight back
         self.came_from = None     # room before the current one
+        self.hops = []            # the last PING_PONG rooms entered
         self.short_visits = {}    # room -> in-and-straight-back-out visits in a row
         self.dead_rooms = set()   # rooms bounced off SHORT_VISITS_MAX times: not goals (this run)
         self.max_up = JUMP        # highest step a path may take (CLIMB: no jumps)
@@ -543,7 +547,7 @@ class Navigator:
         self.plan_misses = {}     # crate layout -> failed plan searches (PLAN_MISS_MAX)
         self.fights_skip = set()  # ... given up in this run (not worth going back yet)
         self.falling = False      # Ashley below every floor (a fall) last frame
-        self.later_ok = False     # LATER_ROOMS count as work (nothing else left)
+        self.later_ok = False     # frame since LATER_ROOMS count as work (nothing else left), or False
         self.boss_ready = True    # bot.py: HP and MP full (a boss room's door waits for it)
         self.boss_wait = False    # standing still until boss_ready
         self.goal_room = None     # (zone, room) to walk to through known rooms (--goal-room)
@@ -797,6 +801,19 @@ class Navigator:
             elif prev is not None:
                 self.short_visits[prev] = 0
             self.came_from = prev
+            # Ping-pong between two rooms (15/6 <-> 17/0, and 15/6 <-> 15/1:
+            # from each, the other room's far side looked reachable): take
+            # this room's doors back to the other one no more (until "no
+            # work left" retries; failed_doors is cleared when the map comes).
+            self.hops = (self.hops + [tuple(key)])[-PING_PONG:]
+            if (len(self.hops) == PING_PONG and len(set(self.hops)) == 2
+                    and all(a != b for a, b in zip(self.hops, self.hops[1:]))):
+                back = {i for i, d in enumerate(room.doors) if self.dest(key, i, d) == tuple(prev)}
+                if back - room.pong_doors:
+                    room.pong_doors |= back
+                    self.log(s["frame"], "ping-pong between zone %d room %d and zone %d room %d: "
+                             "doors %s back not taken" % (tuple(key) + tuple(prev) + (sorted(back),)))
+                self.hops = []
             self.last_room, self.last_door = key, None
             self.break_failed = False
             # The game puts a room's crates back in place each time Ashley
@@ -814,6 +831,7 @@ class Navigator:
             self.entered = s["frame"]
             self.idle_until = 0
             self.route_want = None
+            self.route_keep = None
             self.riding = None
             self.plan = None
             # The camera may differ here: keep the estimate, but let new
@@ -1397,7 +1415,7 @@ class Navigator:
             if flag_locked(d) or tuple(d[:3]) in taken or (d[0], d[1]) in SHUT_DOORS.get(tuple(room.key or ()), ()):
                 continue
             taken.add(tuple(d[:3]))
-            if i not in room.failed_doors and not object_locked(d):
+            if i not in room.failed_doors and i not in room.pong_doors and not object_locked(d):
                 doors.append((i, d))
         return doors
 
@@ -1481,7 +1499,7 @@ class Navigator:
             if self.try_plan(key, room, here):
                 return ("plan",), []
         unknown = [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))
-                   and (self.later_ok or self.dest(key, i, d) not in LATER_ROOMS)]
+                   and (self.later_ok is not False or self.dest(key, i, d) not in LATER_ROOMS)]
         first = DOORS_FIRST.get(tuple(key), ())
         best = None
         for i, d in unknown:
@@ -1503,33 +1521,56 @@ class Navigator:
         # Head for a room a boss opened (UNLOCKS) first, else the nearest
         # room with work left (god33: from 24/8, the town through 39/0 was
         # nearer than 22/7's new elevator).
+        if self.later_ok is not False and self.frame - self.later_ok > RETRY_EVERY:
+            self.later_ok = False
         target = None
         for goal in sorted(self.unlocked):
             if goal != tuple(key) and self.known(goal):
                 target = self.route_to_room(key, goal, here=here)
                 if target is not None:
                     break
+        if target is None and self.route_keep is not None and self.route_keep < len(room.doors):
+            # The door chosen before in this visit, while still in reach:
+            # the nearest unfinished room can change with Ashley's tile
+            # (15/6 Advent Ground: door 0 toward 15/12 from (11, 21), door
+            # 6 toward 48/11 from (11, 22); with each new goal he turned
+            # around, ~800 times through 15/1 in 180000 frames).
+            d = room.doors[self.route_keep]
+            if self.find_path(room, here, [(d[0], d[1])]) is not None:
+                target = self.route_keep
         if target is None:
             target = self.route_to_unfinished(key, here)
         if target is None:
             target = self.route_to_unfinished(key, here, loose=True)
-        if target is None and not self.later_ok:
-            self.later_ok = True  # (for good: LATER_ROOMS are work from now on)
-            self.log(self.frame, "no work left but LATER_ROOMS: going there")
-            return self.choose_goal(key, room, here)
+        self.route_keep = target
         if target is None and self.frame - self.retry_frame > RETRY_EVERY and any(
-                r.failed_doors or r.blocked_steps for r in self.rooms.values()):
+                r.failed_doors or r.pong_doors or r.blocked_steps for r in self.rooms.values()):
             # Nothing left with doors and steps that once failed: try them
             # again (50/11's door back to 50/9 "did not open" once; the rest
             # of Mines B1 beyond it was a dead end without the Fern Sigil).
+            # Before LATER_ROOMS (from 17/0 with its door back to 15/6 given
+            # up in a ping-pong, nothing was left: LATER_ROOMS, 28/16's
+            # shut-in challenge among them, went on for good; the retry
+            # found the way on). The ping-pong doors stay given up unless
+            # nothing else is to retry.
             self.retry_frame = self.frame
             self.log(self.frame, "no work left: retrying failed doors and blocked steps")
+            others = any(r.failed_doors or r.blocked_steps for r in self.rooms.values())
             for r in self.rooms.values():
                 r.failed_doors.clear()
+                if not others:
+                    r.pong_doors.clear()
                 r.blocked_steps.clear()
                 r.board_fails = r.board_falls = 0
                 r.gap_fails.clear()
             target = self.route_to_unfinished(key, here)
+        if target is None and self.later_ok is False:
+            # LATER_ROOMS are work for RETRY_EVERY frames, then normal goals
+            # again (a ping-pong's given-up doors could leave "no work" for a
+            # while; 28/16 shuts Ashley in, 55/5 is not solved).
+            self.later_ok = self.frame
+            self.log(self.frame, "no work left but LATER_ROOMS: going there")
+            return self.choose_goal(key, room, here)
         if target is not None:
             d = room.doors[target]
             path = self.find_path(room, here, [(d[0], d[1])])
@@ -1664,7 +1705,7 @@ class Navigator:
             # which appears when they die, holds the Lily Sigil for 13/12's
             # door: with every door known the bot stood still for good).
             if cur != key and tuple(cur) not in self.dead_rooms and (any(not self.known(self.dest(cur, i, d))
-                                   and (self.later_ok or self.dest(cur, i, d) not in LATER_ROOMS)
+                                   and (self.later_ok is not False or self.dest(cur, i, d) not in LATER_ROOMS)
                                    and (i not in r.unreachable or entry is not None)
                                    and reach(r, entry, (d[0], d[1]))
                                    for i, d in self.open_doors(r))
@@ -1676,7 +1717,7 @@ class Navigator:
                 return prev[step][1]
             for i, d in self.open_doors(r):
                 dest = self.dest(cur, i, d)
-                if not self.known(dest) or (dest in LATER_ROOMS and not self.later_ok and dest != key):
+                if not self.known(dest) or (dest in LATER_ROOMS and self.later_ok is False and dest != key):
                     continue
                 if cur == key and i in r.unreachable and (
                         here is None or self.find_path(r, here, [(d[0], d[1])]) is None):
@@ -1699,6 +1740,12 @@ class Navigator:
                 for entry_tile in back or [None]:
                     nxt = (dest, entry_tile)
                     if nxt in prev or any(n[0] == dest and n[1] is None for n in prev):
+                        continue
+                    if (dest == key and here is not None and entry_tile is not None
+                            and self.find_path(self.rooms[key], here, [entry_tile]) is not None):
+                        # Back into the start room by a door Ashley can walk
+                        # to anyway: no other part of it (15/6 -> 17/0 -> 15/6
+                        # from beside 17/0's door, ~110 times in 48000 frames).
                         continue
                     prev[nxt] = (node, i)
                     queue.append(nxt)
