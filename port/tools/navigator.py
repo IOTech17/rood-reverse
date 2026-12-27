@@ -1659,7 +1659,12 @@ class Navigator:
                 # door (23/1 from 24/9: only the door back looked reachable,
                 # out and in again for good).
                 return True
-            if (tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES:
+            if (((tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES)
+                    and tuple(cur) not in self.plan_failed):
+                # (unless given up in this run, as route_to_unfinished: g43,
+                # the key-door route to 24/5 went through 53/12's door 0
+                # after its climb failed; no goal, and bot.py's wander walked
+                # Ashley into the pits for 730000 frames)
                 return True
             if tuple(cur) == tuple(key):
                 return self.find_path(r, entry, [door]) is not None
