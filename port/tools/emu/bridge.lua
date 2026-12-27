@@ -220,6 +220,30 @@ local function state(frame)
             parts[#parts + 1] = string.format(',"equip":[%d,%d,[%s]]',
                 field(stats, "stats.shieldId"), field(stats, "stats.accessoryId"),
                 table.concat(limbs, ","))
+            if B.qa_learn or B.qa_learn_all then
+                -- As bot_state.c qa_learn (--qa-learn): unlocked bit, the
+                -- saved bitmap, and the arts count of a break art's category.
+                local want = {}
+                for _, i in ipairs(B.qa_learn or {}) do want[i] = true end
+                local f = L["action.unlocked"]
+                for i = 1, 255 do
+                    local base = A.vs_main_actions + i * L["action.size"]
+                    local art = i >= 184 and i < 224
+                    local t = bf(base, "action.type")
+                    if want[i] or (B.qa_learn_all and (art or (i < 141 and (t == 1 or t == 2)))) then
+                        local o = base + f[1] - 0x80000000 + math.floor(f[2] / 8)
+                        mem[o] = bit.bor(mem[o], bit.lshift(1, f[2] % 8))
+                        local m = A.vs_main_actionsLearned + math.floor(i / 8) - 0x80000000
+                        mem[m] = bit.bor(mem[m], bit.rshift(0x80, i % 8))
+                        if art then
+                            local cat = (math.floor((i - 184) / 4) + 1) % 10
+                            local level = (i - 184) % 4 + 1
+                            local o2 = A.vs_main_artsStatus + L["arts.learned"][1] + cat - 0x80000000
+                            if mem[o2] < level then mem[o2] = level end
+                        end
+                    end
+                end
+            end
             -- As bot_state.c: learned actions, mapped abilities, chain timing.
             local learned = {}
             for i = 0, 255 do

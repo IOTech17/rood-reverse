@@ -365,6 +365,68 @@ static void qa_arts_ready(int cat)
  * slowed Ashley's run-up and 53/21's leap fell short, god31).
  * --qa-hp-room Z/R: only in that room; on leaving it his real max HP comes
  * back (current HP capped to it), so the rest of the run is fair. */
+/* QA only (--qa-learn LIST, a cheat code to test faster): the action ids
+ * in LIST ("22-53,96" or "all") are learned, as when the game teaches them
+ * (146C.c setActionUnlocked, MENU2 143C.c breakArtUnlocked): unlocked bit,
+ * the saved bitmap vs_main_actionsLearned (INITBTL 18.c reads it back),
+ * and for a break art (184 + 4 * (weapon category - 1) + level) the
+ * category's arts count. "all" = Ashley's abilities (22-53, type 2),
+ * spells (54-140, type 1: 141+ are enemy abilities) and break arts
+ * (184-223, type 3). --qa-dump-actions prints id, type and name
+ * of all 256 actions once in game (to pick lists). PC_HOST: run options. */
+PC_HOST char pc_qa_learn_ids[256];
+PC_HOST int pc_qa_learn_all, pc_qa_dump_actions;
+
+void pc_qa_learn_parse(const char* list)
+{
+    while (*list) {
+        int a, b, n = 0;
+        if (strncmp(list, "all", 3) == 0) {
+            pc_qa_learn_all = 1;
+            list += 3;
+        } else if (sscanf(list, "%d-%d%n", &a, &b, &n) == 2 && n > 0) {
+            for (; a <= b; ++a) {
+                if (a > 0 && a < 256) {
+                    pc_qa_learn_ids[a] = 1;
+                }
+            }
+            list += n;
+        } else if (sscanf(list, "%d%n", &a, &n) == 1 && n > 0) {
+            if (a > 0 && a < 256) {
+                pc_qa_learn_ids[a] = 1;
+            }
+            list += n;
+        } else {
+            ++list;
+        }
+        if (*list == ',') {
+            ++list;
+        }
+    }
+}
+
+static void qa_learn(void)
+{
+    int i;
+    for (i = 1; i < 256; ++i) {
+        int art = i >= 184 && i < 224;
+        int want = pc_qa_learn_ids[i]
+                || (pc_qa_learn_all && (art || (i < 141 && (vs_main_actions[i].type == 1
+                                                             || vs_main_actions[i].type == 2))));
+        if (!want) {
+            continue;
+        }
+        vs_main_actions[i].unlocked = 1;
+        vs_main_actionsLearned[i >> 3] |= 0x80 >> (i & 7);
+        if (art) {
+            int cat = ((i - 184) / 4 + 1) % 10, level = (i - 184) % 4 + 1;
+            if (vs_main_artsStatus.artsLearned[cat] < level) {
+                vs_main_artsStatus.artsLearned[cat] = level;
+            }
+        }
+    }
+}
+
 PC_HOST int pc_qa_hp;
 PC_HOST int pc_qa_hp_zone = -1, pc_qa_hp_room = -1;
 static int qa_hp_real; /* max HP before --qa-hp-room changed it, 0 = untouched */
@@ -392,6 +454,17 @@ int pc_bot_state(char* buf, int cap, long frame)
     len = put(buf, len, cap, item);
 
     ashley = vs_battle_actors[0];
+    if (pc_qa_dump_actions == 1 && in_ram(ashley, sizeof *ashley)) {
+        for (i = 0; i < 256; ++i) {
+            pc_log("action %d type %d unlocked %d cost %d %.24s", i,
+                vs_main_actions[i].type, vs_main_actions[i].unlocked, vs_main_actions[i].cost,
+                vs_main_actions[i].name);
+        }
+        pc_qa_dump_actions = 2;
+    }
+    if (in_ram(ashley, sizeof *ashley)) {
+        qa_learn();
+    }
     if (pc_qa_arts_ready && in_ram(ashley, sizeof *ashley)) {
         qa_arts_ready(ashley->equippedWeaponCategory % 10);
     }
