@@ -518,6 +518,7 @@ class Navigator:
         self.hidden = False       # the room has enemies not targetable yet
         self.route_want = None    # door of a known room on the route, out of reach
         self.route_keep = None    # door route_to_unfinished chose in this room visit
+        self.reach_memo = {}      # route_reached: (room, entry, door) -> reachable, other rooms
         self.bounce = None        # room left only to reset its crates: go straight back
         self.came_from = None     # room before the current one
         self.hops = []            # the last PING_PONG rooms entered
@@ -836,6 +837,8 @@ class Navigator:
             self.idle_until = 0
             self.route_want = None
             self.route_keep = None
+            # (its own entries only: a room's data change while Ashley is in it)
+            self.reach_memo = {m: v for m, v in self.reach_memo.items() if m[0] != tuple(key)}
             self.riding = None
             self.plan = None
             # The camera may differ here: keep the estimate, but let new
@@ -1658,7 +1661,15 @@ class Navigator:
                 return True
             if (tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES:
                 return True
-            return self.find_path(r, entry, [door]) is not None
+            if tuple(cur) == tuple(key):
+                return self.find_path(r, entry, [door]) is not None
+            # Other rooms do not change while Ashley is elsewhere: cached
+            # until he enters that room (key_door_rooms routes from every
+            # goal choice; g42 ran at 23 fps, 3-5 s a route).
+            memo = (tuple(cur), entry, door)
+            if memo not in self.reach_memo:
+                self.reach_memo[memo] = self.find_path(r, entry, [door]) is not None
+            return self.reach_memo[memo]
         start = (tuple(key), here)
         prev = {start: None}
         queue = collections.deque([start])
