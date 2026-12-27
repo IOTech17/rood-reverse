@@ -53,7 +53,7 @@ SHUT_DOORS = {(51, 4): ((0, 2),)}
 # his 265 HP before the first hit.
 BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
               (22, 4): "Ifrit", (22, 6): "Marid", (22, 0): "Iron Crab", (24, 0): "Djinn",
-              (24, 11): "Flame Dragon", (24, 1): "Lich"}
+              (24, 11): "Flame Dragon", (24, 1): "Lich", (24, 9): "Lich Lord"}
 # Rooms a boss's death opens a way in (walkthrough), by boss room: they count
 # as unfinished until Ashley is back in them, as their remembered map still
 # has the way shut. Great Cathedral B1: Marid (22/6) starts the cloudstone
@@ -302,7 +302,23 @@ RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9
                 # is on the west ledge, -512, over the hall 512 down; a
                 # diagonal leap of 3 tiles from the balcony's corner
                 # (walkthrough: "make the jump quite easily from this side").
-                ((23, 3), (7, 20)): [("leap", (6, 14), (3, 11), 54)]}
+                ((23, 3), (7, 20)): [("leap", (6, 14), (3, 11), 54)],
+                # 23/1 He Screams for Mercy from 24/10 (Monk's Leap, Laurel
+                # Sigil): the north part (row 2, column 7 rows 4-6, -512) is
+                # entered by a 512 drop off the middle's rim; back is the
+                # guide's "nasty jump": across row 2's two gaps, then west
+                # off (7, 6) past the rim's corner (5, 7), steered at (4, 7)
+                # once over its column; short of it, Ashley grabs its ledge
+                # and climbs up (exp/steer231.py). Then (only when 24/9 is
+                # wanted: recipes run from try_plan) the other "nasty jump",
+                # to the door to 24/9 (Lich Lord): from the south part
+                # (dropped into off the rim (7, 13)), west off (7, 16), steered
+                # at (4, 18) over its column, the same ledge grab
+                # (exp/south231.py).
+                ((23, 1), (2, 0)): [("leap", (4, 2), (6, 2), 54), ("leap", (7, 2), (7, 4), 54),
+                                    ("leap", (7, 6), (4, 7), 54, (4, 6), True),
+                                    ("leap", (7, 16), (4, 18), 54, (4, 16), True)],
+                ((23, 1), (9, 10)): [("leap", (7, 16), (4, 18), 54, (4, 16), True)]}
 ENTRY_LOOK = 120        # frames after entering to find the door came in by (RECIPES_FROM)
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
@@ -635,7 +651,11 @@ class Navigator:
         # A pit: Ashley falls (y grows downward far below any floor; 13/17:
         # y 3000, then -20 HP and back at the room entrance). x and z stay
         # put while falling, so that tile is the hole's: avoid it as a trap.
-        falling = "pos" in s and s["pos"][1] > PIT_FALL_Y and key == self.last_room
+        # Not just in (24/2 from 25/0's elevator shaft: still falling from
+        # the room above, the door tile became a "pit" and the room's only
+        # door was out of reach for good).
+        falling = ("pos" in s and s["pos"][1] > PIT_FALL_Y and key == self.last_room
+                   and s["frame"] - self.entered > ENTRY_LOOK)
         if falling and not self.falling and self.gap is not None and self.gap.get("board"):
             # A jump onto the cloudstone that fell into the pit (50/18 from
             # the north: 20 HP a fall, again and again until Ashley died).
@@ -1444,7 +1464,7 @@ class Navigator:
         target = None
         for goal in sorted(self.unlocked):
             if goal != tuple(key) and self.known(goal):
-                target = self.route_to_room(key, goal)
+                target = self.route_to_room(key, goal, here=here)
                 if target is not None:
                     break
         if target is None:
@@ -1482,10 +1502,13 @@ class Navigator:
             self.plan_failed.add(tuple(key))
         return None, None
 
-    def route_to_room(self, key, goal, skip=()):
+    def route_to_room(self, key, goal, skip=(), here=None):
         """First door to take from `key` toward the known room `goal`
         (breadth-first over the open doors to known rooms), or None.
-        Doors of `key` in `skip` are left out."""
+        Doors of `key` in `skip` are left out. With `here`, only doors
+        reached from where Ashley stands or comes in count."""
+        if here is not None:
+            return self.route_reached(key, goal, here)
         prev = {key: None}
         queue = collections.deque([key])
         while queue:
@@ -1504,6 +1527,47 @@ class Navigator:
                 elif dest not in prev and self.known(dest):
                     prev[dest] = (cur, i)
                     queue.append(dest)
+        return None
+
+    def route_reached(self, key, goal, here):
+        """route_to_room through rooms by (room, door tile came in by): a
+        door counts only with a path to it from there, or an entry recipe
+        (god37: the Laurel Sigil's 24/5 was routed from 24/11 through 23/3's
+        side door, whose ledge reaches no other door; with no goal there,
+        bot.py's wander walked Ashley into the pit for 80000 frames)."""
+        def reach(cur, entry, door):
+            r = self.rooms[cur]
+            if entry is None or entry == door or not r.w:
+                return True
+            if (tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES:
+                return True
+            return self.find_path(r, entry, [door]) is not None
+        start = (tuple(key), here)
+        prev = {start: None}
+        queue = collections.deque([start])
+        while queue:
+            node = queue.popleft()
+            cur, entry = node
+            if cur == goal:
+                while prev[node][0] != start:
+                    node = prev[node][0]
+                return prev[node][1]
+            for i, d in self.open_doors(self.rooms[cur]):
+                dest = self.dest(cur, i, d)
+                if dest != goal and not self.known(dest):
+                    continue
+                if not reach(cur, entry, (d[0], d[1])):
+                    continue
+                dr = self.rooms.get(dest)
+                # In by an elevator (door kind 2 or 3): the map has its
+                # shaft, not where it stops (25/0 from 24/2): anywhere.
+                back = [(e[0], e[1]) if e[2] not in (2, 3) else None for j, e in enumerate(dr.doors)
+                        if self.dest(dest, j, e) == cur] if dr is not None else []
+                for entry_tile in back or [None]:
+                    nxt = (dest, entry_tile)
+                    if nxt not in prev:
+                        prev[nxt] = (node, i)
+                        queue.append(nxt)
         return None
 
     def route_to_unfinished(self, key, here=None, loose=False):
@@ -2093,6 +2157,7 @@ class Navigator:
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
                         target="recipe step %d" % room.recipe_step, leap=True, edge=st[3],
                         aim=st[4] if len(st) > 4 else None,
+                        steer=st[5] if len(st) > 5 else 0,
                         recipe=True, phase="to_lift", start=self.frame, left=0)
         if st[0] == "runjump":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
@@ -2494,9 +2559,16 @@ class Navigator:
             # Walk at the target until the edge stops Ashley, then Square
             # with the direction held (gap_air's way); landed on it: done.
             tx, tz = p["dst"][0] * TILE + TILE // 2, p["dst"][1] * TILE + TILE // 2
-            pad = self.move_toward(s, frame, tx, tz)
             pos = tuple(s["pos"])
-            if p.get("aim") and p.get("jumped") is None:
+            # "steer": in the air, on toward "aim" until the centre is over
+            # the target tile's column or row, then at its centre (23/1:
+            # steered at it at once, the leap ran into the rim's corner and
+            # a blocked move in the air loses all speed).
+            late = (p.get("steer") and p.get("jumped") is not None
+                    and not (p["dst"][0] * TILE < pos[0] < p["dst"][0] * TILE + TILE
+                             or p["dst"][1] * TILE < pos[2] < p["dst"][1] * TILE + TILE))
+            pad = self.move_toward(s, frame, tx, tz)
+            if p.get("aim") and (p.get("jumped") is None or late):
                 # Run-up toward "aim" (straight, at full speed), then steer
                 # at the target in the air (53/21: diagonal into the wall
                 # behind the stand tile he only crept along it, and fell).
