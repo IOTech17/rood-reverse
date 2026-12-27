@@ -445,9 +445,11 @@ local function state(frame)
         parts[#parts + 1] = string.format(',"ability_first":%d', rd(A.firstAbility, 1, true))
     end
     -- As bot_state.c misc_list, while the items shortcut list is open (menu
-    -- 4: MAINMENU, whose statics these are, is loaded).
+    -- 4: MAINMENU, whose statics these are, is loaded; also menu 1, the
+    -- spell lists of MENU0, which are MAINMENU item lists).
     local text, row = rd(A.itemsText, 4, false), rd(A.selectedRow, 4, true)
-    if field(A.vs_battle_menuState, "menu.currentMenu") == 4 and in_ram(text) and row >= 0 then
+    local menu = field(A.vs_battle_menuState, "menu.currentMenu")
+    if (menu == 4 or bit.band(menu, 0x3F) == 1) and in_ram(text) and row >= 0 then
         local ids = {}
         local order = A.vs_main_inventoryIndices + L["indices.misc"][1]
         for i = 0, 63 do
