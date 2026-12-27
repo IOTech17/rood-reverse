@@ -205,6 +205,14 @@ local function state(frame)
                 mem[o], mem[o + 1] = B.qa_hp % 256, math.floor(B.qa_hp / 256)
             end
         end
+        if B.qa_mp and in_ram(stats, L["stats.size"]) and (field(stats, "stats.maxMP") ~= B.qa_mp
+                or field(stats, "stats.currentMP") < math.floor(B.qa_mp / 2)) then
+            -- As bot_state.c (--qa-mp N): max and current MP become N.
+            for _, f in ipairs({"stats.maxMP", "stats.currentMP"}) do
+                local o = stats + L[f][1] - 0x80000000
+                mem[o], mem[o + 1] = B.qa_mp % 256, math.floor(B.qa_mp / 256)
+            end
+        end
         if in_ram(stats, L["stats.size"]) then
             parts[#parts + 1] = string.format(',"hp":[%d,%d],"mp":[%d,%d],"delay":%d,"risk":%d,"status":%d',
                 field(stats, "stats.currentHP"), field(stats, "stats.maxHP"),

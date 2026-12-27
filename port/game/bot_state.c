@@ -427,6 +427,10 @@ static void qa_learn(void)
     }
 }
 
+/* QA only (--qa-mp N, a cheat to test every spell): Ashley's max and
+ * current MP become N whenever max MP is not N or MP falls below N / 2.
+ * The bridge does the same. PC_HOST: a run option. */
+PC_HOST int pc_qa_mp;
 PC_HOST int pc_qa_hp;
 PC_HOST int pc_qa_hp_zone = -1, pc_qa_hp_room = -1;
 static int qa_hp_real; /* max HP before --qa-hp-room changed it, 0 = untouched */
@@ -467,6 +471,10 @@ int pc_bot_state(char* buf, int cap, long frame)
     }
     if (pc_qa_arts_ready && in_ram(ashley, sizeof *ashley)) {
         qa_arts_ready(ashley->equippedWeaponCategory % 10);
+    }
+    if (pc_qa_mp > 0 && in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)
+        && (ashley->stats->maxMP != pc_qa_mp || ashley->stats->currentMP < pc_qa_mp / 2)) {
+        ashley->stats->maxMP = ashley->stats->currentMP = pc_qa_mp;
     }
     if (pc_qa_hp > 0 && in_ram(ashley, sizeof *ashley) && in_ram(ashley->stats, sizeof *ashley->stats)) {
         int here = pc_qa_hp_zone < 0 || (vs_battle_spawnPoint.zndId == pc_qa_hp_zone
