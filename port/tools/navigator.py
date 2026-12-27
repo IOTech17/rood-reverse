@@ -52,7 +52,11 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),), (53, 2): ((53, 4),)}
 # drop at 55/2 Wooden Horse whose way back up is a cube-and-crate puzzle
 # (walkthrough); without it g40 was shut in there from frame 300000 on,
 # with the Laurel Sigil in hand and 24/5's door to the Arch Dragon open.
-LATER_ROOMS = {(51, 3), (28, 16), (55, 5), (55, 0)}
+# 51/26 The Lunatic Veins: also a drop to 51/4's floor, whose way on is
+# 51/7 Subtellurian Horrors' jump-grab off the moving cloudstone into the
+# gap of a crate wall (walkthrough); g44 fell in there and was shut in on
+# 51/4's floor (its climb's crate gone) from frame 86000 on.
+LATER_ROOMS = {(51, 3), (28, 16), (55, 5), (55, 0), (51, 26)}
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
 # (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
@@ -1639,7 +1643,8 @@ class Navigator:
                 if dest == goal and dest not in prev:
                     prev[dest] = (cur, i)  # the goal itself need not be known yet
                     queue.appendleft(dest)
-                elif dest not in prev and self.known(dest):
+                elif (dest not in prev and self.known(dest)
+                      and (dest not in LATER_ROOMS or self.later_ok is not False)):
                     prev[dest] = (cur, i)
                     queue.append(dest)
         return None
@@ -1691,6 +1696,8 @@ class Navigator:
                 dest = self.dest(cur, i, d)
                 if dest != goal and not self.known(dest):
                     continue
+                if dest != goal and dest in LATER_ROOMS and self.later_ok is False:
+                    continue  # (g44: to 24/5 by 51/26's drop into Bandits' Hollow)
                 if not reach(cur, entry, (d[0], d[1])):
                     continue
                 dr = self.rooms.get(dest)
