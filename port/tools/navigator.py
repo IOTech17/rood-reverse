@@ -303,6 +303,7 @@ RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9
                 # diagonal leap of 3 tiles from the balcony's corner
                 # (walkthrough: "make the jump quite easily from this side").
                 ((23, 3), (7, 20)): [("leap", (6, 14), (3, 11), 54)]}
+ENTRY_LOOK = 120        # frames after entering to find the door came in by (RECIPES_FROM)
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
@@ -719,7 +720,11 @@ class Navigator:
                 and s["frame"] - self.entered >= 10 and s.get("ui") == 1):  # (the old room's position at first)
             here = self.tile_of(s["pos"])
             near = min(((abs(d[0] - here[0]) + abs(d[1] - here[1]), (d[0], d[1])) for d in room.doors))
-            room.entry_door = near[1] if near[0] <= 2 else ()
+            # No door near: maybe still the old room's position (24/10 ->
+            # 23/1: (4, 10) for 50 frames, then (2, 2) by the door), so
+            # looked at again for a while.
+            room.entry_door = (near[1] if near[0] <= 2
+                               else () if s["frame"] - self.entered > ENTRY_LOOK else None)
             if (tuple(key), room.entry_door) in RECIPES_FROM:
                 self.log(s["frame"], "came in by the door on %s: its own crate recipe" % (room.entry_door,))
         room.cloudstones = s.get("cloudstones", room.cloudstones)
