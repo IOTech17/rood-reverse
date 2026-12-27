@@ -538,6 +538,9 @@ class Navigator:
         self.last_hp = None
         self.chests_done = set()  # (room, chest flag) given up on
         self.save_tiles = {}      # room -> tile of its save point, once stood on
+        self.save_points = []     # state save_points: the teleport list [[id, state, zone, room], ...]
+        self.teleport_want = None  # save point id to teleport to (bot.py teleport job)
+        self.teleport_failed = set()  # save point ids a teleport to failed (this run)
         self.big_hits = {}        # bot.py: enemy model ids present -> biggest hit on Ashley
         self.path = []
         self.goal = None          # ("door", index) or ("tile", (x, z))
@@ -772,6 +775,7 @@ class Navigator:
         if hp:
             self.last_hp = hp[0]
         room.doors = s.get("doors", room.doors)
+        self.save_points = s.get("save_points", self.save_points)
         if (room.entry_door is None and "pos" in s and room.doors and key == self.last_room and not stale
                 and s["frame"] - self.entered >= 10 and s.get("ui") == 1):  # (the old room's position at first)
             here = self.tile_of(s["pos"])
@@ -1540,10 +1544,30 @@ class Navigator:
         # Laurel Sigil carried, 24/5's door to the Arch Dragon never came
         # first; nearest-first chose forest and town leftovers for 400000
         # frames, then "no work left").
-        for goal in self.key_door_rooms():
+        keyed = [g for g in self.key_door_rooms() if g != tuple(key)]
+        for goal in keyed:
             if goal != tuple(key):
                 target = self.route_to_room(key, goal, here=here)
                 if target is not None:
+                    break
+        if target is None and keyed and self.teleport_want is None:
+            # No way there on foot from here: by teleport, from a save point
+            # (g45: 38/0's climb toward the town and 53/12's toward the Keep
+            # both out of reach, Ashley went back to the Wine Cellar).
+            tp = self.teleport_plan(key, keyed)
+            if tp is not None:
+                self.teleport_want = tp
+                self.log(self.frame, "no way on foot to zone %d room %d: teleport to save point %d "
+                         "(zone %d room %d)" % (keyed[0] + (tp,) + self.save_room_of(tp)))
+        if self.teleport_want is not None:
+            here_sp = tuple(key) in self.save_tiles or any(
+                tuple(p[2:]) == tuple(key) for p in self.save_points)
+            if here_sp:
+                return None, None  # bot.py's teleport job (on this room's save point)
+            for p in self.save_points:
+                t = self.route_to_room(key, tuple(p[2:]), here=here)
+                if p[1] == 1 and t is not None and self.known(tuple(p[2:])):
+                    target = t  # to the nearest room with a save point
                     break
         for goal in sorted(self.unlocked) if target is None else ():
             if goal != tuple(key) and self.known(goal):
@@ -1605,6 +1629,33 @@ class Navigator:
             room.unreachable.add(target)
             self.plan_failed.add(tuple(key))
         return None, None
+
+    def save_room_of(self, sp):
+        return next(tuple(p[2:]) for p in self.save_points if p[0] == sp)
+
+    def teleport_plan(self, key, goals):
+        """A usable save point (teleport list) in a known room other than
+        this one, from whose circle a way on foot leads to one of `goals`
+        (route_reached; the circle's tile once stood on, else anywhere in
+        that room): the one with the fewest rooms on the way."""
+        best = None
+        for p in self.save_points:
+            sp, st, room = p[0], p[1], tuple(p[2:])
+            if st != 1 or sp in self.teleport_failed or room == tuple(key) or not self.known(room):
+                continue
+            tile = self.save_tiles.get(room)
+            for g in goals:
+                if self.route_reached(room, g, tile) is None and room != g:
+                    continue
+                n, cur = 0, room
+                while cur != g and n < 60:  # rooms on the way (plain route)
+                    t = self.route_to_room(cur, g)
+                    if t is None:
+                        break
+                    cur, n = self.dest(cur, t, self.rooms[cur].doors[t]), n + 1
+                if best is None or n < best[0]:
+                    best = (n, sp)
+        return best and best[1]
 
     def key_door_rooms(self):
         """Known rooms with a door locked by an item Ashley carries that

@@ -60,6 +60,8 @@ static int save_point_id(void)
 
 int pc_chain_state(int (*valid)(const void*, unsigned long), int* out); /* 146C.c */
 int pc_menu_cursor(void); /* MAINMENU 58EC.c */
+extern int savePointData[48];               /* MENU0 84.c: teleport destinations */
+extern u_char vs_main_locationZoneMapIds[]; /* SLUS zones.h */
 int pc_ability_first(void); /* MENU2 64.c */
 static int in_ram(const void* p, unsigned long size)
 {
@@ -264,6 +266,7 @@ static int room_state(char* buf, int len, int cap)
  *   menu      submenu open in the main menu (vs_battle_menuState.currentMenu:
  *             7 = Data; 0x3F = none)
  *   save_tiles the room's save points [[x, z, surface, id], ...] (section 9)
+ *   save_points the teleport list: [[id, state, zone, room], ...]
  *   save_point id of the save point Ashley stands on (0 = none; only
  *             read with free control, when the room is loaded)
  *   enemies   [[slot, hp, maxHp, x, y, z, role], ...] for enemy actors
@@ -537,6 +540,23 @@ int pc_bot_state(char* buf, int cap, long frame)
         snprintf(item, sizeof item, ",\"save_point\":%d", save_point_id());
         len = put(buf, len, cap, item);
     }
+    /* The teleport list (MENU0 15AC.c teleportMenu): the save points with a
+     * state (1 usable, 2 shown disabled), in index order, as [id, state,
+     * zone, room] (id = index + 1, as save_point; room from savePointData's
+     * location id, 146C.c getLocationId's table). */
+    len = put(buf, len, cap, ",\"save_points\":[");
+    for (i = 0, first = 1; i < 48; ++i) {
+        int st = vs_main_stateFlags.savePointStates[i], loc = savePointData[i] & 0xFFFF;
+        if (st == 0 || loc == 0) {
+            continue;
+        }
+        snprintf(item, sizeof item, "%s[%d,%d,%d,%d]", first ? "" : ",", i + 1, st,
+            vs_main_locationZoneMapIds[loc * 2], vs_main_locationZoneMapIds[loc * 2 + 1]);
+        len = put(buf, len, cap, item);
+        first = 0;
+    }
+    len = put(buf, len, cap, "]");
+    first = 1;
     /* The room's save points (func_8008A4FC: a section 9 entry with unk6
        16 on the tile; unkA = its id): [x, z, surface, id]. */
     {

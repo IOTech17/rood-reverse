@@ -324,6 +324,7 @@ LIST_SETTLE = 8         # frames the ability list must stay unchanged before a p
 MAP_STEP_TIMEOUT = 300  # frames for one mapping step before backing out
 MENU_SETTLE = 25        # frames between a menu move and the next press
 MENU_TAP = 20           # frames between taps while moving a menu cursor
+TELEPORT_TIMEOUT = 1500  # frames for the teleport menus and scene
 EQUIP_STEP = 60         # frames between presses in the equip menus (lists slide in ~60)
 EQUIP_TRIES = 2
 # Time challenges: entering the first room starts a clock to the second
@@ -478,6 +479,7 @@ class Bot:
         self.save_card_before = None  # card bytes before saving
         self.save_seek = set()     # tiles of the save room walked while seeking
         self.save_walk = None      # (room, frame of the last new tile, tiles) of a walk to a save point
+        self.tp_job = None         # [start frame, room, phase, phase frame] of a teleport
         self.save_unreach = set()  # rooms whose save point was out of reach (in saved_rooms)
         self.load_card = None      # --load: card image to continue from
         self.load_logged = False
@@ -1959,6 +1961,79 @@ class Bot:
         return ((bool(self.untouchable) and risk >= UNTOUCH_RISK_DROP + 20 or risk >= RISK_FIGHT_MAX)
                 and any(it[0] in RISK_ITEMS for it in s.get("items") or []))
 
+    def teleport(self, s, frame):
+        """The navigator's teleport_want: on this room's save point, COMMAND
+        (Triangle) -> Magic (row 0) -> Teleport (row 14, there once the story
+        flag is set) -> the save point's row of the list (MENU0 15AC.c: the
+        save points with a state, in id order; cursor = misc_list[0]) ->
+        Circle. Buttons to hold, or None when not teleporting."""
+        nav = self.nav
+        want, room = nav.teleport_want, tuple(s.get("room") or ())
+        if want is None:
+            self.tp_job = None
+            return None
+        if self.tp_job is None:
+            if s.get("ui") != UI_FREE or self.hostile(s, frame) or "pos" not in s:
+                return None
+            if not (room in self.save_tiles or any(tuple(p[2:]) == room for p in nav.save_points)):
+                return None  # (the navigator walks to a room with one)
+            if not (s.get("save_point") and s.get("delay") == 0):
+                return self.seek_save_point(s, frame)
+            self.tp_job = [frame, room, 0, frame]
+            self.log(frame, "teleport: menu on save point %d toward %d" % (s["save_point"], want))
+        start, room0, phase, since = self.tp_job
+        if room != room0:
+            self.log(frame, "teleported to zone %d room %d (save point %d)" % (room + (want,)))
+            nav.teleport_want, self.tp_job = None, None
+            return None
+        if frame - start > TELEPORT_TIMEOUT:
+            self.log(frame, "teleport to save point %d failed (phase %d)" % (want, phase))
+            nav.teleport_failed.add(want)
+            nav.teleport_want, self.tp_job = None, None
+            return buttons("cross") if frame % 20 < 3 else 0
+        ids = {r[0] for r in s.get("rows") or []}
+        tap = frame % MENU_TAP < 3
+        if phase == 0:  # COMMAND
+            if ids and max(ids) <= 9:
+                self.tp_job[2:] = [1, None]
+                return 0
+            return buttons("triangle") if frame - since < 3 else 0
+        if phase == 1:  # Magic, row 0
+            if 10 in ids and self.tp_job[3] is None:
+                self.tp_job[3] = frame  # (its rows come one a frame)
+            if 10 in ids and frame - self.tp_job[3] > 30:
+                if 14 not in ids:
+                    self.log(frame, "teleport: no Teleport row in Magic (not unlocked)")
+                    nav.teleport_failed.add(want)
+                    self.tp_job[0] = frame - TELEPORT_TIMEOUT  # back out
+                    return 0
+                self.tp_job[2:] = [2, frame]
+                return 0
+            if 10 in ids:
+                return 0
+            there = self.menu_cursor(s, frame, 0, 9, 0)
+            return (buttons("circle") if tap else 0) if there is True else there
+        if phase == 2:  # Teleport, row 14
+            if any(i >= 20 for i in ids):
+                self.tp_job[2:] = [3, frame]
+                return 0
+            there = self.menu_cursor(s, frame, 10, 14, 4)
+            return (buttons("circle") if tap else 0) if there is True else there
+        if phase == 3:  # the list
+            order = [p[0] for p in nav.save_points if p[1]]
+            ml = s.get("misc_list")
+            if want not in order or not ml:
+                return 0
+            row, cur = order.index(want), ml[0]
+            if cur != row:
+                self.tp_job[3] = frame
+                return buttons("down" if row > cur else "up") if tap else 0
+            if frame - since > 10:
+                self.tp_job[2:] = [4, frame]
+                return buttons("circle")
+            return 0
+        return 0  # phase 4: the teleport plays
+
     def seek_save_point(self, s, frame):
         """In the --save-room room: walk to the nearest tile not walked yet
         until Ashley stands on the save point. None while fighting or when
@@ -2473,6 +2548,9 @@ class Bot:
             saving = self.save(s, frame)
             if saving is not None:
                 return saving
+            tp = self.teleport(s, frame)
+            if tp is not None:
+                return tp
             hp = s.get("hp") or [1, 1]
             qa_hp = self.qa_hp and (self.qa_hp_room is None or tuple(s.get("room") or ()) == self.qa_hp_room)
             if s.get("carrying") and hp[0] < hp[1] * HEAL_BELOW and s.get("ui") == UI_FREE and not qa_hp:
