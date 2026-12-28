@@ -2226,6 +2226,16 @@ class Bot:
         # "Combined items cannot be stored separately").
         return sorted(plan, key=lambda x: (x[0] != STORE_CATS["grips"], x[0]))
 
+    def crate_guard(self, s):
+        """In a room whose crate recipe needs base crates (navigator
+        RECIPE_BASES), not done yet: attack spells, not the weapon (ngp4,
+        15/0: strikes at the bats broke the push crate on (7, 2); the doors
+        stay shut until the barricade is climbed, no way to reset it)."""
+        room = tuple(s.get("room") or ())
+        r = self.nav.rooms.get(room)
+        return (room in navigator.RECIPE_BASES and r is not None
+                and r.recipe_step < len(navigator.RECIPES.get(room, ())))
+
     def store_wanted(self, s):
         """A container is open and something should go in it, or out of it
         for the forge (remove_due) (only with a card the bot may write: the
@@ -2958,7 +2968,8 @@ class Bot:
                      % (target[0], dist, s.get("mp")))
         if (self.art_job is None and self.attack_step == 0 and frame >= self.next_attack
                 and dist <= SPELL_RANGE
-                and (weak(target) or (self.element_spell(s, target[0]) is not None and dist <= ELEMENT_SPELL_RANGE)
+                and (weak(target) or self.crate_guard(s)
+                     or (self.element_spell(s, target[0]) is not None and dist <= ELEMENT_SPELL_RANGE)
                      or (dist > self.reach and frame - self.chase[1] > CHASE_GIVE_UP))):
             row = self.attack_spell(s, target[0], dist)
             if row is not None:

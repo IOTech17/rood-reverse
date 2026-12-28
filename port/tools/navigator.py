@@ -326,6 +326,11 @@ RECIPES = {
                ("push", (5, 3), (6, 3), (4, 3)), ("push", (6, 3), (7, 3), (5, 3)),
                ("push", (7, 3), (8, 3), (6, 3))],
 }
+# Crates a recipe stands on or stacks onto that no step moves: gone (a
+# strike at an enemy breaks crates), the crates are reset first.
+# 15/0: the push crates on (7, 1) and (7, 2) are the base of three
+# (Ashley stands on (7, 2) to put the last carry crate 256 up).
+RECIPE_BASES = {(15, 0): ((7, 1), (7, 2))}
 # A "csleap" recipe step: onto a moving cloudstone and off it, timed on its
 # position (53/28 Dust Shall Eat the Days; walkthrough: "use the
 # Cloudstone's forward momentum ... jump from it while it moves down-forward").
@@ -2648,6 +2653,22 @@ class Navigator:
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
                         target="recipe step %d" % room.recipe_step, csleap=True,
                         recipe=True, phase="cs_wait", start=self.frame, left=0)
+        base = [t for t in RECIPE_BASES.get(tuple(key), ()) if t not in room.objects]
+        if base:
+            # A base crate no step moves is gone (ngp4, 15/0: the bat fight
+            # broke the push crate on (7, 2); the last carry crate then had
+            # to go 256 up from the floor, which Cross never does).
+            if not room.reset_done:
+                self.log(self.frame, "crate recipe of zone %d room %d: no base crate on %s, "
+                         "leaving to reset the crates" % (tuple(key) + (base[0],)))
+                room.reset_done = True
+                room.reset_wanted = True
+                room.recipe_step = 0
+                return None
+            self.log(self.frame, "crate recipe of zone %d room %d: no base crate on %s, "
+                     "recipe dropped" % (tuple(key) + (base[0],)))
+            room.recipe_step = len(steps)
+            return None
         if st[1] not in room.objects and st[0] != "leap":
             # Done already (a fall restarts the recipe, but 50/8's fall
             # leaves the crates as they were): go on from the first later
