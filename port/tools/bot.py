@@ -345,6 +345,40 @@ RUSH_FRAMES = 3000      # give a rush up after this long
 ROOM_FREE_SLOTS = 2     # keep this many weapon slots free (Tircolas Flow drops 2 new kinds in a row)
 ROOM_STEP = 60          # frames between presses while disassembling
 ROOM_TIMEOUT = 2400     # give up disassembling after this many frames
+# The MISC bag holds 64 kinds; full, a chest's key stays in it (ngp14, 48/21:
+# the Gold Key, 461, left behind with 29 kinds of grimoire in the bag, every
+# spell known in New Game+). From this many kinds on, a grimoire that could
+# not be read (boost_given_up: its spell known) is discarded.
+MISC_FREE_AT = 62
+# Misc item -> action (MAINMENU 2D10.c vs_mainMenu_miscItemToActionMap, from
+# item 323): a grimoire's spell. Actions 106-133 come in tiers (C48.c: each
+# tier learned moves the grimoire on to the next, three at most).
+MISC_ACTION = bytes((
+    0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xF3, 0xF4, 0xF5, 0xF6, 0xE8, 0xE9, 0xEA,
+    0xEB, 0xEC, 0xED, 0xEF, 0xEE, 0xF0, 0xF2, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xF8, 0xF9,
+    0xFA, 0xFB, 0xFC, 0xF1, 0x00, 0xFE, 0xFD, 0xFB, 0xF4, 0xFE, 0xFB, 0xF6, 0xF3, 0xF3, 0xFC,
+    0xFD, 0xFF, 0xFB, 0xF5, 0xFE, 0xFD, 0xFF, 0xFD, 0xFD, 0xFF, 0xFD, 0xFE, 0xFE, 0xFF, 0xFE,
+    0xFC, 0xFF, 0xFD, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x00, 0x00,
+    0x00, 0x6E, 0x00, 0x00, 0x00, 0x72, 0x00, 0x00, 0x00, 0x76, 0x00, 0x00, 0x00, 0x7A, 0x00,
+    0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x82, 0x00, 0x00, 0x00, 0x5E, 0x5F, 0x60, 0x57, 0x58,
+    0x5A, 0x5B, 0x4D, 0x3C, 0x36, 0x3D, 0x37, 0x3E, 0x38, 0x3F, 0x39, 0x4B, 0x4C, 0x52, 0x53,
+    0x55, 0x4F, 0x50, 0x5C, 0x5D, 0x3A, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49))
+
+
+def grimoire_known(item, learned):
+    """A grimoire whose spell (its last tier) is learned already: reading it
+    teaches nothing."""
+    if item not in GRIMOIRES or not 0 <= item - 323 < len(MISC_ACTION):
+        return False
+    a = MISC_ACTION[item - 323]
+    if a == 0:
+        return False
+    if 106 <= a < 134:
+        for _ in range(3):
+            if a in learned:
+                a += 1
+    return a in learned
+MISC_TIMEOUT = 2400
 
 
 def x_name(weapon):
@@ -465,6 +499,8 @@ class Bot:
         self.equip_wanted = True   # a chest was looted (or start): try the equipment
         self.equip_job = None      # [slot index, try, start frame, sequence]
         self.room_job = None       # make_room: disassembling a weapon
+        self.misc_job = None       # misc_room: discarding a known grimoire
+        self.misc_failed = set()   # items misc_room could not discard
         self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
         self.fight_target = None   # slot of the enemy the fight aims at
@@ -1759,6 +1795,102 @@ class Bot:
             return buttons("down" if not lit or lit[0] < item else "up")
         return 0  # YES pressed: wait for the bag to shrink
 
+    def misc_room(self, s, frame):
+        """With MISC_FREE_AT kinds of misc item or more, discard a grimoire
+        whose spell is known (grimoire_known): COMMAND > ITEMS, Left to the MISC tab
+        (MENU3; the tab bar starts on OPTIONS: EQUIP/SETUP), the item's row
+        (misc_list: cursor row, ids in list order), Circle twice (the first
+        picks it up to move it, the second on the same row opens USE 32 /
+        DISCARD 33 / DISCARD ALL 34 / SORT 35), DISCARD ALL, then YES 32
+        (the cursor starts on NO 33). Returns the buttons, or None."""
+        items = s.get("items") or []
+        ids = [i for i, _ in items]
+        job = self.misc_job
+        if job is None:
+            if len(items) < MISC_FREE_AT or s.get("ui") != UI_FREE or "pos" not in s:
+                return None
+            if self.hostile(s, frame) or s.get("carrying") or self.nav.plan is not None:
+                return None
+            r = self.nav.rooms.get(tuple(s.get("room") or ()))
+            if r is not None and 0 < r.recipe_step < len(self.nav.recipe_steps(r.key or (), r)):
+                return None  # (48/21: between the two Faerie Wing jumps)
+            learned = set(s.get("learned") or [])
+            spare = [i for i in ids if (grimoire_known(i, learned) or i in self.boost_given_up)
+                     and i not in self.misc_failed]
+            if not spare:
+                return None
+            job = self.misc_job = {"item": spare[0], "t0": frame, "press": frame, "phase": "open"}
+            self.log(frame, "misc bag %d/64: discarding item %d (a grimoire already known)"
+                     % (len(items), spare[0]))
+        item = job["item"]
+        if item not in ids or frame - job["t0"] > MISC_TIMEOUT:
+            if s.get("ui") != UI_FREE:
+                if any(r[0] == 22 and len(r) > 3 and r[3] < 300 for r in s.get("rows") or []):
+                    # The tab is remembered: back to OPTIONS first (Right),
+                    # or equip and make_room find no EQUIP/SETUP there (equip
+                    # stuck for 2400 frames).
+                    return buttons("right") if frame % 30 == 0 else 0
+                return buttons("cross") if frame % 30 == 0 else 0  # back to the field
+            ok = item not in ids
+            if not ok:
+                self.misc_failed.add(item)
+            self.log(frame, "item %d: %s" % (item, "discarded" if ok else "discarding failed"))
+            self.misc_job = None
+            return 0
+        if job["phase"] == "open":
+            there = self.command_row(s, frame, "items")
+            if there is not True:
+                return there
+            job["phase"], job["press"] = "tab", frame
+            return buttons("circle")
+        if frame - job["press"] < STORE_STEP:
+            return 0
+        # (On screen only: a closed list's rows stay listed, parked at x 320.)
+        rows = {r[0]: r[2] for r in s.get("rows") or [] if len(r) < 4 or r[3] < 300}
+        def press(b, phase=None):
+            job["press"] = frame
+            if phase:
+                job["phase"] = phase
+            return buttons(b)
+        ph = job["phase"]
+        ml = s.get("misc_list")
+        if ph == "tab":
+            # The MISC list shows rows 20-27; OPTIONS only 20-21 (EQUIP,
+            # SETUP), with a misc_list too (its cursor there).
+            if ml is not None and 22 in rows:
+                # Let the list settle: it remembers its tab and cursor, and
+                # a Circle while it slides in is lost (then the second one
+                # only picked the item up: no actions).
+                job["phase"], job["press"] = "row", frame + 30
+                return 0
+            return press("left") if 31 in rows and 21 in rows else 0
+        if ph == "row":
+            if ml is None:
+                return 0
+            row, order = ml
+            if item not in order:
+                return 0
+            target = order.index(item)
+            if row != target:
+                down = (target - row) % len(order)
+                return press("down" if down <= len(order) - down else "up")
+            return press("circle", "pick")
+        if ph == "pick":
+            return press("circle", "action")         # the same row: the actions
+        if ph == "action":
+            if 34 not in rows:
+                return 0
+            if not rows[34]:
+                return press("down")
+            return press("circle", "confirm")        # DISCARD ALL
+        if ph == "confirm":
+            if 32 in rows and 33 in rows and 34 not in rows:
+                if not rows[32]:
+                    return press("up")
+                return press("circle", "done")       # YES
+            return 0
+        return 0                                     # wait for the item to go
+
     def command_row(self, s, frame, row):
         """Opens the COMMAND menu and puts its cursor on `row` ("items" or
         "abilities"). The menu remembers its cursor between openings; its
@@ -2712,6 +2844,9 @@ class Bot:
             if forging is not None:
                 return forging
             freeing = self.make_room(s, frame)
+            if freeing is not None:
+                return freeing
+            freeing = self.misc_room(s, frame)
             if freeing is not None:
                 return freeing
             mapping = self.map_abilities(s, frame)
