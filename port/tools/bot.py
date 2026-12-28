@@ -332,8 +332,12 @@ EQUIP_TRIES = 2
 # (50/11 The Passion of Lovers: 15 s to The Dark Tunnel through The Hall
 # of Hope; late, the Hall of Hope's door says "The door is locked!").
 # Only when coming in from the start side (from 50/12 it is the way back).
-TIME_CHALLENGES = {(50, 11): ((50, 9), (50, 13))}  # room: (entered from, None = any; target)
-RUSH_FRAMES = 1500      # give a rush up after this long
+# 13/1 The Last Blessing (guide): "get through both corridors to the
+# Persecution Hall before the timer expires and the door at the end shuts
+# tight" (ngp3: fought on, 13/2's door at (2, 15) never opened again).
+TIME_CHALLENGES = {(50, 11): ((50, 9), (50, 13)),  # room: (entered from, None = any; target)
+                   (13, 1): ((13, 0), (13, 3))}
+RUSH_FRAMES = 3000      # give a rush up after this long
 ROOM_FREE_SLOTS = 2     # keep this many weapon slots free (Tircolas Flow drops 2 new kinds in a row)
 ROOM_STEP = 60          # frames between presses while disassembling
 ROOM_TIMEOUT = 2400     # give up disassembling after this many frames
@@ -2040,7 +2044,10 @@ class Bot:
             self.log(frame, "teleport to save point %d failed (phase %d)" % (want, phase))
             nav.teleport_failed.add(want)
             nav.teleport_want, self.tp_job = None, None
-            return buttons("cross") if frame % 20 < 3 else 0
+            # Out of the menus until free control (ngp2, New Game+ 9/17: one
+            # Cross frame left the Magic menu open for 2900000 frames).
+            self.backing_out = HEAL_BACK_OUT * 10
+            return buttons("cross")
         ids = {r[0] for r in s.get("rows") or []}
         tap = frame % MENU_TAP < 3
         if phase == 0:  # COMMAND
