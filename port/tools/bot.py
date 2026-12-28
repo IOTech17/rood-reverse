@@ -2192,7 +2192,14 @@ class Bot:
             if not (room in self.save_tiles or any(tuple(p[2:]) == room for p in nav.save_points)):
                 return None  # (the navigator walks to a room with one)
             if not (s.get("save_point") and s.get("delay") == 0):
-                return self.seek_save_point(s, frame)
+                pad = self.seek_save_point(s, frame)
+                if pad is None and room in nav.save_out_of_reach:
+                    # (Beyond pits: the navigator walks to another room
+                    # with one; shut in with no door in reach, a pit first.)
+                    r = nav.rooms.get(room)
+                    if r is not None:
+                        return nav.drop_in_pit(s, frame, r, nav.tile_of(s["pos"]))
+                return pad
             self.tp_job = [frame, room, 0, frame]
             self.log(frame, "teleport: menu on save point %d toward %d" % (s["save_point"], want))
         start, room0, phase, since = self.tp_job
@@ -2284,8 +2291,10 @@ class Bot:
                 # No path, and walking straight at it crosses a hole (15/6:
                 # the save point beyond the pit; Ashley fell in 5 times, no
                 # heal in between, and died): no save in this room.
+                if tuple(s["room"]) not in self.nav.save_out_of_reach:
+                    self.log(s["frame"], "save point of zone %d room %d out of reach (pits)" % tuple(s["room"]))
                 self.saved_rooms.add(tuple(s["room"]))
-                self.log(s["frame"], "save point of zone %d room %d out of reach (pits)" % tuple(s["room"]))
+                self.nav.save_out_of_reach.add(tuple(s["room"]))
                 return None
             if self.nav.camera() is not None:
                 # No path in the map: walk straight at it (43/0: the circle

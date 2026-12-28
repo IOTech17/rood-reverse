@@ -690,6 +690,7 @@ class Navigator:
         self.save_tiles = {}      # room -> tile of its save point, once stood on
         self.save_points = []     # state save_points: the teleport list [[id, state, zone, room], ...]
         self.teleport_want = None  # save point id to teleport to (bot.py teleport job)
+        self.save_out_of_reach = set()  # rooms whose save point bot.py found beyond pits
         self.teleport_failed = set()  # save point ids a teleport to failed (this run)
         self.stall_tp_frame = -RETRY_EVERY  # last teleport_plan with no work on foot
         self.teleports_for = {}   # key-door room -> teleports planned toward it (this run)
@@ -1649,6 +1650,34 @@ class Navigator:
                 doors.append((i, d))
         return doors
 
+    def drop_in_pit(self, s, frame, room, here):
+        """Shut in, no door in reach (48/21: on the Gold Key ledge after the
+        two jumps, the save point beyond the pit, a teleport wanted): walk
+        into a pit; the fall puts Ashley back at the room's entrance.
+        Buttons, or None when a door is in reach or no pit borders here."""
+        if self.find_path(room, here, [(d[0], d[1]) for d in room.doors]) is not None:
+            return None
+        edge = {}
+        for x, z in room.pits:
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                t = (x + dx, z + dz)
+                if room.walkable(*t) and t not in room.pits:
+                    edge.setdefault(t, (x, z))
+        if not edge:
+            return None
+        if getattr(self, "drop_logged", None) != (room.key, self.entered):
+            self.drop_logged = (room.key, self.entered)
+            self.log(frame, "shut in on %s of zone %d room %d: into the pit, back to the entrance"
+                     % ((here,) + tuple(room.key)))
+        if here in edge:
+            t = edge[here]
+        else:
+            path = self.find_path(room, here, list(edge))
+            if not path or path[0][0] == "cs":
+                return None
+            t = path[0]
+        return self.move_toward(s, frame, t[0] * TILE + TILE // 2, t[1] * TILE + TILE // 2)
+
     def choose_goal(self, key, room, here):
         """Next door to take: one to a room not visited yet, else one on the
         way to the nearest room that has such a door. Each door's entry
@@ -1823,8 +1852,9 @@ class Navigator:
             self.teleport_want = None
             return self.choose_goal(key, room, here)
         if self.teleport_want is not None:
-            here_sp = tuple(key) in self.save_tiles or any(
-                tuple(p[2:]) == tuple(key) for p in self.save_points)
+            here_sp = (tuple(key) in self.save_tiles or any(
+                tuple(p[2:]) == tuple(key) for p in self.save_points)) \
+                and tuple(key) not in self.save_out_of_reach
             if here_sp:
                 return None, None  # bot.py's teleport job (on this room's save point)
             for p in self.save_points:
