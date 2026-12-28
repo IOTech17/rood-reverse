@@ -2075,6 +2075,17 @@ class Navigator:
                         queue.append(nxt)
         return None
 
+    def chest_recipe_left(self, key, r, entry):
+        """Coming in by entry, the room's own recipe (RECIPES_FROM) leads to
+        a chest not opened yet (48/21: the Gold Key ledge; every door known,
+        it was never gone back to). Not once that recipe failed or was
+        given up."""
+        key = tuple(key)
+        return (bool(RECIPES_FROM.get((key, entry))) and key not in self.plan_failed
+                and r.recipe_starts <= RECIPE_STARTS
+                and any(len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
+                        for c in r.chests))
+
     def route_to_unfinished(self, key, here=None, loose=False):
         """First door to take from `key` toward the nearest known room that
         still has a reachable-looking door to an unvisited room
@@ -2125,7 +2136,8 @@ class Navigator:
                                    and (i not in r.unreachable or entry is not None)
                                    and reach(r, entry, (d[0], d[1]))
                                    for i, d in self.open_doors(r))
-                               or (cur in self.fights_open and cur not in self.fights_skip)):
+                               or (cur in self.fights_open and cur not in self.fights_skip)
+                               or (entry is not None and self.chest_recipe_left(cur, r, entry))):
                 self.unfinished_room = cur  # (for traces)
                 step = node
                 while prev[step][0] != start:
