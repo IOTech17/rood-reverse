@@ -176,6 +176,17 @@ RECIPES = {
                # past the centre, steered at (9, 9) in the air.
                ("leap", (13, 11), (9, 9), 54, (9, 11)),
                ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9))],
+    # 24/12 The Melodics of Madness: up to the exit ledge (512 above the
+    # pit) from a sliding cube at (3, 4) (a 384 jump). Cubes stack: one
+    # in a hole is floor for the next (the guide's "bridge"). Found by
+    # exp/solve2412.py (BFS over the cube moves, stacking on), worked
+    # first time: the push crate east, the low cube north then west, the
+    # high cube onto it, over the crate to (2, 7), down to (2, 5), east,
+    # north against the ledge.
+    (24, 12): [("push", (1, 8), (2, 8), (0, 8)), ("push", (3, 10), (3, 9), (3, 11)),
+               ("push", (3, 9), (2, 9), (4, 9)), ("push", (2, 10), (2, 9), (2, 11)),
+               ("push", (2, 9), (2, 7), (2, 10)), ("push", (2, 7), (2, 5), (2, 8)),
+               ("push", (2, 5), (3, 5), (1, 5)), ("push", (3, 5), (3, 4), (3, 6))],
     # 53/28 Dust Shall Eat the Days: CS_LEAPS (on the cloudstone, off it
     # onto the far crates).
     (53, 28): [("csleap", (3, 3), (3, 9))],

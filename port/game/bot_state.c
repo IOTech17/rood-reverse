@@ -224,6 +224,26 @@ static int room_state(char* buf, int len, int cap)
                 len = put(buf, len, cap, item);
             }
             len = put(buf, len, cap, "]}");
+            if (getenv("BOT_SUBCELLS") != NULL) {
+                /* Debug: the 4x4 sub-cell heights of each layer-0 tile, to
+                 * stderr (a puzzle's steps and holes, 24/12). */
+                MpdRoomCollisionMapSection* m = r->collisionMapSection;
+                short* cells = (short*)(m + 1);
+                signed char* blocks = (signed char*)(m + 1) + m->unk6 * 4;
+                int k;
+                for (i = 0; i < w * h; ++i) {
+                    short cell = cells[i];
+                    char line[160];
+                    int n = snprintf(line, sizeof line, "SUB %d %d", i % w, i / w);
+                    for (k = 0; k < 16; ++k) {
+                        int sub = blocks[(cell & 0x7FF) * 16 + k];
+                        int v = (sub + ((cell & 0xF800) >> 9)) & 0x7F;
+                        n += snprintf(line + n, sizeof line - n, " %d",
+                            (short)((((m->unk4 - v * 2) * 8) & 0x7FFF) << 1) >> 1);
+                    }
+                    pc_log("%s", line);
+                }
+            }
         }
     }
     return len;
