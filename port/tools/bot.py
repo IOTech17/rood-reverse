@@ -350,7 +350,7 @@ ROOM_TIMEOUT = 2400     # give up disassembling after this many frames
 # the Gold Key, 461, left behind with 29 kinds of grimoire in the bag, every
 # spell known in New Game+). From this many kinds on, a grimoire that could
 # not be read (boost_given_up: its spell known) is discarded.
-MISC_FREE_AT = 62
+MISC_FREE_AT = 60
 # Misc item -> action (MAINMENU 2D10.c vs_mainMenu_miscItemToActionMap, from
 # item 323): a grimoire's spell. Actions 106-133 come in tiers (C48.c: each
 # tier learned moves the grimoire on to the next, three at most).
@@ -1830,11 +1830,22 @@ class Bot:
             learned = set(s.get("learned") or [])
             spare = [i for i in ids if (grimoire_known(i, learned) or i in self.boost_given_up)
                      and i not in self.misc_failed]
+            use = False
+            if not spare:
+                # Nothing known to spare: read a grimoire (im4, god track:
+                # heal() returns early with --qa-hp, so none was ever read;
+                # the bag filled, 56/10's chest held the Marigold Sigil,
+                # which the game will not leave behind: "You cannot discard
+                # Marigold Sigil", END and back for 100000+ frames).
+                spare = [i for i in ids if i in GRIMOIRES and i not in self.misc_failed]
+                use = True
             if not spare:
                 return None
-            job = self.misc_job = {"item": spare[0], "t0": frame, "press": frame, "phase": "open"}
-            self.log(frame, "misc bag %d/64: discarding item %d (a grimoire already known)"
-                     % (len(items), spare[0]))
+            job = self.misc_job = {"item": spare[0], "t0": frame, "press": frame, "phase": "open",
+                                   "use": use}
+            self.log(frame, "misc bag %d/64: %s item %d" % (
+                len(items), "reading the grimoire" if use else "discarding (a grimoire already known)",
+                spare[0]))
         item = job["item"]
         if item not in ids or frame - job["t0"] > MISC_TIMEOUT:
             if s.get("ui") != UI_FREE:
@@ -1847,7 +1858,8 @@ class Bot:
             ok = item not in ids
             if not ok:
                 self.misc_failed.add(item)
-            self.log(frame, "item %d: %s" % (item, "discarded" if ok else "discarding failed"))
+            self.log(frame, "item %d: %s" % (item, ("read" if job.get("use") else "discarded")
+                                             if ok else "failed"))
             self.misc_job = None
             return 0
         if job["phase"] == "open":
@@ -1893,9 +1905,21 @@ class Bot:
         if ph == "action":
             if 34 not in rows:
                 return 0
+            if job.get("use"):
+                if not rows.get(32):
+                    return press("up")
+                return press("circle", "used")       # USE
             if not rows[34]:
                 return press("down")
             return press("circle", "confirm")        # DISCARD ALL
+        if ph == "used":
+            if 34 in rows:
+                # The actions again, the item still there: read already
+                # (the game keeps a grimoire whose spell is known): discard.
+                job["use"], job["phase"] = False, "action"
+                return 0
+            # A message or a Yes/No may follow: Circle through it.
+            return press("circle") if s.get("ui") != UI_FREE else 0
         if ph == "confirm":
             if 32 in rows and 33 in rows and 34 not in rows:
                 if not rows[32]:
