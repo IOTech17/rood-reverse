@@ -66,7 +66,12 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),), (53, 2): ((53, 4),)}
 FINAL_ROOMS = {(25, 4)}
 SIGN_MIN = 0.9          # camera sign: consistency the winner needs
 FINAL_AFTER = 3         # "no work left" rounds before final_ok anyway
-LATER_ROOMS = {(51, 3), (28, 16), (55, 5), (55, 0), (51, 26)}
+# Iron Maiden B1: 55/2 Wooden Horse is a drop (its climb back is a cube
+# puzzle), and below it the way on needs the Steel and Platinum Keys (55/16
+# Hanging; the Platinum Key is the Damascus Crab's, 41/2, beyond City Walls
+# East, which NG+ reaches through 32/11's door for the Mandrake Sigil, won
+# in 55/1 before the drop). 55/0-55/1 are work at once, the drop last.
+LATER_ROOMS = {(51, 3), (28, 16), (55, 2), (51, 26)}
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
 # (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
@@ -555,7 +560,12 @@ GRAB_HOLD = 30          # frames the pad is held toward the platform  # (RECIPES
 # Rooms whose cloudstone never waits at its stops (51/7 Subtellurian
 # Horrors: it shuttles its 256 in ~32 frames, docked a frame or two): a jump
 # off it is timed on the move (moving_jump), not from a docked platform.
-MOVING_JUMPS = {(51, 7)}
+# 55/5 The Pear: the platform waits at its stops but runs north-west, the
+# jump goes west, 5 tiles to the far bank (guide: "making your leap at the
+# very last moment, just before it stops moving"): from the stopped platform
+# Ashley only caught the ledge's edge, or fell (exp/pear.py).
+MOVING_JUMPS = {(51, 7), (55, 5)}
+GAP_TILES_ROOM = {(55, 5): (2, 3, 4, 5)}
 MOVING_JUMP_ITEM = {(51, 7): 345}  # an item used before such a jump (Faerie Wing)
 MOVE_EDGE = 40          # this far from the platform's centre: at its edge (51/7: he stops at 46-58)
 MOVE_WINDOW = 48        # Ashley this close to the target's line to jump
@@ -1266,7 +1276,7 @@ class Navigator:
         free = h is not None
         h = room.height(x, z) if h is None else h
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0)):
-            for n in GAP_TILES:
+            for n in GAP_TILES_ROOM.get(room.key, GAP_TILES):
                 if n >= GAP_LONG and not self.long_gaps:
                     break
                 mids = [(x + dx * k, z + dz * k) for k in range(1, n)]
@@ -2656,8 +2666,9 @@ class Navigator:
             else:
                 self.want_item, g["item"] = None, "used"
         pa, pp = s["pos"][along], s["pos"][perp]
-        prev, g["prev"] = g["prev"], pa
-        if (pa - c[along]) * d < MOVE_EDGE:
+        rel = pa - c[along]  # (55/5: the platform also moves along the jump)
+        prev, g["prev"] = g["prev"], rel
+        if rel * d < MOVE_EDGE:
             # Not at the edge: there, on the platform the stop puts on the
             # line (51/7: Ashley rode 57 off its centre).
             want_p = c[perp] + line - stop[0 if perp == 0 else 1]
@@ -2665,9 +2676,17 @@ class Navigator:
                 v = ((c[along] + d * MOVE_EDGE // 2) - pa, want_p - pp)
                 return self.pad_toward(*(v if along == 0 else v[::-1]))
             return g["pad"]
-        if prev != pa:
+        if prev != rel:
             return 0  # stopping at the edge (let go: held, he walks off)
         err = ((s.get("facing", 0) - GAP_FACING[(dx, dz)] + 2048) & 0xFFF) - 2048
+        cprev, g["cprev"] = g.get("cprev"), (c[0], c[2])
+        if (c[3] or cprev is None or cprev == (c[0], c[2])
+                or (c[along] - cprev[along // 2]) * d < 0):
+            # Docked or still, or moving away from the target: no momentum (55/5
+            # waits 60 at a stop and runs north-west, the jump goes west:
+            # from the stopped platform Ashley caught the far ledge or fell;
+            # leaving it, he fell short): the next pass.
+            return 0
         if abs(pp - line) < MOVE_WINDOW and abs(err) <= GAP_FACING_ERR:
             g["jumped"] = frame
             return g["pad"] | SQUARE
