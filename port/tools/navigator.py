@@ -176,6 +176,16 @@ RECIPES = {
                # past the centre, steered at (9, 9) in the air.
                ("leap", (13, 11), (9, 9), 54, (9, 11)),
                ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9)), ("break", (8, 9), (9, 9))],
+    # 23/2 Light and Dark Wage War: the exit ledge is 448 above the middle
+    # floor. Guide: the path along the side wall, "one long jump". Over
+    # the one-tile gap from the entrance ledge, along column 2, then two
+    # 5-tile gaps with a Faerie Wing each (as 53/31): (2, 12) -> (2, 17),
+    # (4, 19) -> (9, 19) by the exit door. The guide's lever "to the left
+    # of the exit" (it opens 23/4's door to 25/2) is no object but a map
+    # trigger: Cross facing (3, 21), the wall south of that platform
+    # (event 0x58; BOT_TRIGGERS=1 dumps a room's triggers).
+    (23, 2): [("leap", (4, 6), (2, 6)), ("runjump", (2, 12), (2, 17), 345),
+              ("check", (3, 20), 2), ("runjump", (4, 19), (9, 19), 345)],
     # 24/12 The Melodics of Madness: up to the exit ledge (512 above the
     # pit) from a sliding cube at (3, 4) (a 384 jump). Cubes stack: one
     # in a hole is floor for the next (the guide's "bridge"). Found by
@@ -453,13 +463,24 @@ BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)
                # (docked 1 frame at each end): jump on from the bank's
                # middle row as it passes.
                (51, 7): [((3, 11), 0, (1, 0), False)]}
+# Elevator doors whose lift is not over the door tile: {room: {door tile:
+# (platform, stop)}}: that door is reached by riding to that stop. 24/2:
+# Ashley is let off on (13, 4), the lift hangs over (14, 4) and goes up
+# to 25/0 from its upper stop; walking onto (13, 4) does nothing.
+LIFT_DOORS = {(24, 2): {(13, 4): (0, 1)}}
+# 24/2's lift stops 512 above the floor at its lowest (Ashley rides it
+# down and is let off): grabbed from the crate beside it (BOARD_GRABS), 384
+# up; walking to the crate's edge for a running jump, he walked off it.
 # Cloudstones grabbed from below: {room: [(tile, platform)]}. A jump
 # straight up from the tile's centre, then the platform's way held: Ashley
 # catches its edge and climbs on (a running jump passes under it).
 # 24/13 Free from Base Desires: the lift to 23/5 waits at -1024 over
 # (9, 3), 384 over the boxes (10, 3) (guide: "jump to the Cloudstone from
 # the tall boxes"; exp/lift.py: Square, the pad from 4 frames later).
-BOARD_GRABS = {(24, 13): [((10, 3), 1)]}
+# A 3rd field: frames after Square before the pad (GRAB_PAD_DELAY): 24/2's
+# lift, 384 over the blue cube by the wall (the guide's way out), was
+# caught with 8 (exp/grab242.py; 0, 2, 4: the jump peaked under it).
+BOARD_GRABS = {(24, 13): [((10, 3), 1)], (24, 2): [((15, 4), 0, 8)]}
 GRAB_PAD_DELAY = 4      # frames after the Square press before the pad is held
 GRAB_HOLD = 30          # frames the pad is held toward the platform  # (RECIPES: two crates
                # there; from one, -512, the jump peaked at -647 under its -896)
@@ -718,6 +739,13 @@ class Navigator:
                 room.objects = objects
                 self.path, self.goal = [], None  # a crate moved: plan again
                 room.unreachable.clear()
+                if (self.plan is not None and not self.plan.get("recipe")
+                        and self.plan.get("phase") == "to_lift"):
+                    # Not begun: decide again (24/2: planned before the
+                    # room's crates were reported, the crate under the
+                    # lift jump missing, it pushed crates about for good).
+                    self.plan = None
+                    self.no_plan = None
         if "actors" in s:
             room.levers = [((a[6] // TILE, a[8] // TILE), a[7]) for a in s["actors"]
                            if a[3] == ROLE_LEVER and a[6] is not None]
@@ -1052,12 +1080,21 @@ class Navigator:
             # crate: True = a crate on the tile; a number = that stack height
             if cur == bt and (not crate or room.objects.get(cur, 0) >= (
                     CRATE_HEIGHT if crate is True else crate)) and i < len(room.cloudstones):
-                yield ("cs", i, 0)
-                yield ("cs", i, 1)
-        for bt, i in BOARD_GRABS.get(room.key, ()):
+                # Only the stops within a jump of the tile's top (24/2: the
+                # lift's upper stop is 768 over the crate; Ashley jumped
+                # at it docked there and fell).
+                top = room.height(*cur) - room.objects.get(cur, 0)
+                for k in (0, 1):
+                    if top - room.cloudstones[i][8][k][1] // -4096 <= JUMP:
+                        yield ("cs", i, k)
+        for bt, i, *_ in BOARD_GRABS.get(room.key, ()):
             if cur == bt and i < len(room.cloudstones):
-                yield ("cs", i, 0)
-                yield ("cs", i, 1)
+                c = room.cloudstones[i]
+                top = room.height(*cur) - room.objects.get(cur, 0)
+                for k in (0, 1):
+                    # A lift: only a stop within a jump (24/2, as BOARD_JUMPS).
+                    if c[8][0][1] == c[8][1][1] or top - c[8][k][1] // -4096 <= JUMP:
+                        yield ("cs", i, k)
         levers = {t for t, _ in room.levers}  # a lever blocks its tile
         # An unlocked door object on a tile the map has as a wall (32/6, the
         # gate (1,14) down to Undercity West): Cross opens it (walk step).
@@ -1086,6 +1123,11 @@ class Navigator:
                 if (room.height(x + dx, z) < top - CORNER_RISE
                         or room.height(x, z + dz) < top - CORNER_RISE):
                     continue  # nor between raised corners (13/10: two crates)
+                low = max(room.height(x, z), room.height(*nxt))
+                if (room.height(x + dx, z) > low + CLIMB
+                        or room.height(x, z + dz) > low + CLIMB):
+                    continue  # nor past a deep drop: the line between the centres
+                    # crosses its corner (23/2: (2,17) -> (3,18) fell 576 into (3,17))
             up = room.height(x, z) - room.height(*nxt)  # > 0: nxt is higher
             if carrying and up > CARRY_CLIMB:
                 continue  # with a crate in his arms Ashley neither climbs nor jumps
@@ -1321,6 +1363,10 @@ class Navigator:
                     and ph <= min(p for j, _, _, p in self.docks(room) if j == i)):
                 lifts.add(("cs", i, k))
                 goals = set(goals) - {t}  # (its floor tile is no way out)
+        for t, (i, k) in LIFT_DOORS.get(room.key, {}).items():
+            if t in goals:
+                lifts.add(("cs", i, k))
+                goals = set(goals) - {t}
         prev = {start: None}
         queue = collections.deque([start])
         while queue:
@@ -2180,6 +2226,9 @@ class Navigator:
         self.board_prev = (frame, c[along])
 
         def ready():
+            if c[8][0][1] != c[8][1][1]:
+                # A lift (24/2): only while it waits at the stop boarded.
+                return bool(c[3]) and abs(c[1] - c[8][nxt[2]][1] // 4096) < 24
             # Where it will be on landing, turned back at its stops (51/7:
             # it runs its 256-unit track in 32 frames, both ways).
             lo, hi = sorted(w[along] // 4096 for w in c[8][:2])
@@ -2194,7 +2243,7 @@ class Navigator:
         self.gap["board"] = nxt
         return pad
 
-    def grab_step(self, s, frame, room, here, nxt):
+    def grab_step(self, s, frame, room, here, nxt, delay=GRAB_PAD_DELAY):
         """A BOARD_GRABS boarding: to the tile's centre, still, Square, then
         the pad toward the platform: on once Ashley is higher than a jump
         goes; back on the tile: tried again, given up after BOARD_TRIES."""
@@ -2205,7 +2254,8 @@ class Navigator:
             g = self.gap = {"grab": nxt, "start": here, "nxt": nxt, "t0": None, "tries": 0,
                             "jumped": None}
         ctile = (c[0] // TILE, c[2] // TILE)
-        if p[1] < room.height(*here) - 180:  # (a jump peaks ~135 up; on it he hangs over this tile)
+        top = room.height(*here) - room.objects.get(here, 0)  # (24/2: from a crate)
+        if p[1] < top - 180:  # (a jump peaks ~135 up; on it he hangs over this tile)
             self.riding, self.gap, self.step_start = nxt, None, None
             self.path.pop(0)
             self.log(frame, "grabbed the cloudstone over %s" % (ctile,))
@@ -2214,6 +2264,8 @@ class Navigator:
         if g["t0"] is None:
             if math.hypot(p[0] - cx, p[2] - cz) > 12:
                 return self.move_toward(s, frame, cx, cz) if frame % 4 else 0
+            if c[8][0][1] != c[8][1][1] and not (c[3] and abs(c[1] - c[8][nxt[2]][1] // 4096) < 24):
+                return 0  # a lift (24/2): jump while it waits at the stop boarded
             g["t0"] = frame
             return 0
         t = frame - g["t0"]
@@ -2221,8 +2273,8 @@ class Navigator:
             return 0
         if t < 7:
             return SQUARE
-        if t < 7 + GRAB_PAD_DELAY + GRAB_HOLD:
-            return self.move_toward(s, frame, c[0], c[2]) if t >= 4 + GRAB_PAD_DELAY else 0
+        if t < 7 + delay + GRAB_HOLD:
+            return self.move_toward(s, frame, c[0], c[2]) if t >= 4 + delay else 0
         if t > 120:
             g["tries"] += 1
             g["t0"] = None
@@ -2239,9 +2291,9 @@ class Navigator:
             for bt, i, d, _ in BOARD_JUMPS.get(room.key, ()):
                 if here == bt and nxt[1] == i:
                     return self.board_step(s, frame, room, here, nxt, d)
-            for bt, i in BOARD_GRABS.get(room.key, ()):
+            for bt, i, *dly in BOARD_GRABS.get(room.key, ()):
                 if here == bt and nxt[1] == i:
-                    return self.grab_step(s, frame, room, here, nxt)
+                    return self.grab_step(s, frame, room, here, nxt, dly[0] if dly else GRAB_PAD_DELAY)
         target = nxt if nxt[0] == "cs" else here
         i, k = target[1], target[2]
         c = room.cloudstones[i]
@@ -2509,6 +2561,10 @@ class Navigator:
         if st[0] == "runjump":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
                         target="recipe step %d" % room.recipe_step, leap=True, item=st[3], edge=20,
+                        recipe=True, phase="to_lift", start=self.frame, left=0)
+        if st[0] == "check":
+            return dict(src=st[1], dst=st[1], lift_from=st[1], drop_from=st[1], breaks=0,
+                        target="recipe step %d" % room.recipe_step, check=st[2],
                         recipe=True, phase="to_lift", start=self.frame, left=0)
         if st[0] == "csrun":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
@@ -3014,6 +3070,26 @@ class Navigator:
             return self.csleap_step(s, frame, key, room, here, p)
         if ph.startswith("run_"):
             return self.csrun_step(s, frame, key, room, here, p)
+        if ph == "check":
+            # A map trigger (4DEA8.c requestEvent, "interact facing tile"):
+            # face it and press Cross a few times (23/2's lever).
+            pad = self.face(s, p["check"], frame)
+            if pad is not None:
+                return pad
+            p["presses"] = p.get("presses", 0) + (frame % 30 == 0)
+            if p["presses"] > 4:
+                self.log(frame, "checked the tile beside %s (quadrant %d)" % (p["src"], p["check"]))
+                room.recipe_step += 1
+                for r in self.rooms.values():
+                    # A trigger opens doors elsewhere (23/2's lever: 23/4's
+                    # door to 25/2, given up on before): try them again.
+                    r.failed_doors.clear()
+                    r.unreachable.clear()
+                    r.blocked_steps.clear()  # (a door object's failure blocks its steps too)
+                self.step_tries.clear()
+                self.plan, self.path, self.goal = None, [], None
+                return 0
+            return CROSS if frame % 30 == 0 else 0
         if ph == "leap":
             # Walk at the target until the edge stops Ashley, then Square
             # with the direction held (gap_air's way); landed on it: done.
@@ -3163,7 +3239,9 @@ class Navigator:
                         p["item_asked"] = None
                         p["phase"] = "leap"
                         return 0
-                    if ph == "to_lift" and p.get("leap"):
+                    if ph == "to_lift" and p.get("check") is not None:
+                        p["phase"] = "check"
+                    elif ph == "to_lift" and p.get("leap"):
                         p["phase"] = "leap"
                     elif ph == "to_lift" and p["breaks"] and room.objects.get(p["src"], 0) > p["left"]:
                         p["phase"] = "break"

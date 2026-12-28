@@ -63,6 +63,7 @@ int pc_menu_cursor(void); /* MAINMENU 58EC.c */
 extern int savePointData[48];               /* MENU0 84.c: teleport destinations */
 extern u_char vs_main_locationZoneMapIds[]; /* SLUS zones.h */
 int pc_ability_first(void); /* MENU2 64.c */
+extern void* mpdTriggerSection; /* 4DEA8.c: the room's event triggers */
 static int in_ram(const void* p, unsigned long size)
 {
     unsigned long a = (unsigned long)p;
@@ -224,6 +225,26 @@ static int room_state(char* buf, int len, int cap)
                 len = put(buf, len, cap, item);
             }
             len = put(buf, len, cap, "]}");
+            if (getenv("BOT_TRIGGERS") != NULL && mpdTriggerSection != NULL) {
+                /* Debug: the room's event triggers (4DEA8.c requestEvent):
+                 * kind mask, event id, then conditions, raw. */
+                int t, k;
+                for (t = 0; t < 16; ++t) {
+                    unsigned short off = ((unsigned short*)mpdTriggerSection)[t];
+                    unsigned char* d;
+                    char line[200];
+                    int n;
+                    if (off == 0xFFFF) {
+                        break;
+                    }
+                    d = (unsigned char*)mpdTriggerSection + off;
+                    n = snprintf(line, sizeof line, "TRIG %d:", t);
+                    for (k = 0; k < 40 && n < (int)sizeof line - 4; ++k) {
+                        n += snprintf(line + n, sizeof line - n, " %02x", d[k]);
+                    }
+                    pc_log("%s", line);
+                }
+            }
             if (getenv("BOT_SUBCELLS") != NULL) {
                 /* Debug: the 4x4 sub-cell heights of each layer-0 tile, to
                  * stderr (a puzzle's steps and holes, 24/12). */
