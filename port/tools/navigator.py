@@ -463,6 +463,11 @@ CIRCLE = 1 << 5        # draw the weapon; with it drawn, target then strike
 UP = 1 << 12           # in the target sphere: next target (Down, Left too; not Right, L1, R1)
 BREAK_PERIOD = 90      # frames per strike attempt at a crate
 DOOR_OPEN_FRAMES = 150  # frames to spend opening a door before giving up on it
+# A message right after Cross on a door ("The door will not open from this
+# side!", 48/16 -> 48/15): the frames under the message do not count
+# against DOOR_OPEN_FRAMES, and drifting off the tile restarted the step,
+# so ngp13 tried it for 100000+ frames. This many refusals: given up.
+DOOR_REFUSALS = 3
 CHEST_TIMEOUT = 300     # frames trying to open a chest before giving up on it
 CHEST_BELOW = 96        # a chest opens with Ashley's feet this far below its top
 IDLE_RETRY = 60         # frames between looks for a goal when there is none
@@ -644,6 +649,8 @@ class Navigator:
         self.prev_pos = None
         self.frame = 0
         self.entered = 0          # frame the current room was entered
+        self.door_press = None    # (door tile, frame) of the last Cross on a door step
+        self.door_refused = collections.Counter()  # door tile -> messages after Cross, this visit
         self.riding = None        # ("cs", platform, stop) while on a cloudstone
         self.plan = None          # crate plan being carried out (see plan_crate)
         self.hidden = False       # the room has enemies not targetable yet
@@ -988,6 +995,7 @@ class Navigator:
                 self.want_item = None
             self.path, self.goal, self.push, self.step_start = [], None, None, None
             self.entered = s["frame"]
+            self.door_refused.clear()
             self.idle_until = 0
             self.route_want = None
             self.route_keep = None
@@ -2150,6 +2158,17 @@ class Navigator:
         # after the door step began used up its time; the door was dropped).
         if self.step_start is not None and frame - self.frame > 2:
             self.step_start = (self.step_start[0], self.step_start[1] + frame - self.frame - 1)
+            sk = self.step_start[0]
+            if (self.door_press is not None and sk == ("door", self.door_press[0])
+                    and self.frame - self.door_press[1] < 15):
+                t = self.door_press[0]
+                self.door_refused[t] += 1
+                self.door_press = None
+                if self.door_refused[t] >= DOOR_REFUSALS:
+                    room.failed_doors |= {i for i, d in enumerate(room.doors) if (d[0], d[1]) == t}
+                    self.log(frame, "door object at %s of zone %d room %d refused %d times (opens "
+                             "from the other side?): given up" % ((t,) + key + (self.door_refused[t],)))
+                    self.goal, self.path, self.step_start = None, [], None
         self.frame = frame
         if room.w == 0 or frame - self.entered < SETTLE_FRAMES:
             return 0 if room.w else None
@@ -2369,6 +2388,7 @@ class Navigator:
             # func_80073AFC; a locked one only got here if open_doors found
             # its key or its "used" flag).
             pad = CROSS
+            self.door_press = (nxt, frame)
         if jump and not door:
             line = self.jump_line_up(s, frame, here, nxt)
             if line is not None:
