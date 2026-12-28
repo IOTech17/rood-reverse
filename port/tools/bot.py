@@ -286,6 +286,8 @@ FINISH_HP, FINISH_SHARE = 40, 0.2
 TARGET_STICK = 0.7      # a new nearest target must be this much nearer than the one fought
 CASTER_STICK = 15      # HP %: stay on the caster fought unless another is this much lower
 FIGHT_NO_DAMAGE = 9000  # frames of a fight with no enemy HP lost before leaving its enemies
+CROSSBOW = 9
+IMP_WAIT = {(51, 4): ((5, 5), 30000)}  # room: (crate tile the enemies break, frames to wait)
 FIGHT_RESET_MIN = 600   # a fight with no kill resets the room's blocked steps only if this long
 FIGHT_GIVE_UP = 20000   # frames of a fight without a kill before leaving its enemies
 SHIELD_PROBE = 3000      # frames of a boss fight with the shield kept on
@@ -536,6 +538,7 @@ class Bot:
         self.heal_spell_off = 0    # no Heal casts before this frame (one failed)
         self.out_of_cures = False
         self.ignored = {}          # enemy slot -> frame until which it is ignored
+        self.imp_wait_start = {}   # IMP_WAIT room -> frame the wait began
         self.pit_ignored = set()   # (room, enemy slot) Ashley fell into a pit going for
         self.last_hurt = -10 ** 9  # frame Ashley last lost HP
         self.room_now, self.room_frame = None, 0  # room of the last state, since when
@@ -1787,12 +1790,30 @@ class Bot:
         x, z = self.nav.tile_of(s["pos"])
         return any(abs(c[0] - x) <= 1 and abs(c[1] - z) <= 1 for c in room.chests)
 
+    def imp_wait(self, s, frame):
+        """IMP_WAIT room, its crate still there and no crossbow to shoot it:
+        stand still and let the enemies break it (guide, 51/4 Bandits'
+        Hollow: "the Imps will attack and destroy it if they consider it to
+        be in their way"; ngp6: killed at once, the crate stayed, shut in)."""
+        room = tuple(s.get("room") or ())
+        if room not in IMP_WAIT:
+            return False
+        tile, limit = IMP_WAIT[room]
+        r = self.nav.rooms.get(room)
+        if (r is None or tile not in r.objects
+                or any(w[1] == CROSSBOW for w in s.get("weapons") or [])):
+            return False
+        start = self.imp_wait_start.setdefault(room, frame)
+        if frame - start == 0:
+            self.log(frame, "waiting for the enemies to break the crate on %s (no crossbow)" % (tile,))
+        return frame - start < limit
+
     def hostile(self, s, frame):
         """Enemies to fight (none in a room given up, FIGHT_GIVE_UP): alive, placed, not a lever, not ignored as out
         of reach, and not a story actor (999 max HP and not hurting Ashley:
         after the Minotaur one stands on 9/17's save point)."""
         room = tuple(s.get("room") or ())
-        if room in self.left_rooms:
+        if room in self.left_rooms or self.imp_wait(s, frame):
             return []
         ax, ay, az = s.get("pos", (0, 0, 0))
 
@@ -2218,6 +2239,11 @@ class Bot:
                 return b[10] if b else 0
             order = sorted(range(len(weapons)), key=lambda i: score(weapons[i]), reverse=True)
             kept = {i for i, w in enumerate(weapons) if w[3]}
+            # One of each kept for its own use: the crossbow breaks crates out
+            # of reach (ngp6, 51/4: none left after the New Game+ storing, shut
+            # in), the staff has its own arts.
+            for cat in WORN_SWAP_SKIP:
+                kept |= set([i for i in order if weapons[i][1] == cat][:1])
             for d in (1, 2, 3):  # Blunt, Edged, Piercing
                 kept |= set([i for i in order if dtype(weapons[i]) == d][:1])
             for i in order:
@@ -2848,6 +2874,8 @@ class Bot:
                 # (Not next to a chest: there Cross opens it; 40/23, the
                 # container, opened and closed for 130000 frames.)
                 return buttons("cross") if frame % 20 < 3 else 0
+            if self.imp_wait(s, frame):
+                return 0
             return self.explore(s, frame)
         if not s.get("drawn"):
             return buttons("circle") if frame % 30 < 4 else 0

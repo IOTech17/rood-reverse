@@ -72,7 +72,7 @@ SHUT_DOORS = {(51, 4): ((0, 2),)}
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
 # his 265 HP before the first hit.
-BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
+BOSS_ROOMS = {(50, 6): "Wyvern", (51, 6): "Sky Dragon", (40, 22): "Earth Dragon", (40, 24): "Grissom",
               (22, 4): "Ifrit", (22, 6): "Marid", (22, 0): "Iron Crab", (24, 0): "Djinn",
               (24, 11): "Flame Dragon", (24, 1): "Lich", (24, 9): "Lich Lord",
               # The Paling (after The Atrium's stairs): Guildenstern, then
