@@ -56,6 +56,10 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),), (53, 2): ((53, 4),)}
 # 51/7 Subtellurian Horrors' jump-grab off the moving cloudstone into the
 # gap of a crate wall (walkthrough); g44 fell in there and was shut in on
 # 51/4's floor (its climb's crate gone) from frame 86000 on.
+# Rooms whose recipe ends the game (25/4's stairs start the final battle):
+# their steps wait until no other work is left (final_ok), else a
+# completion run would skip every optional room after reaching The Atrium.
+FINAL_ROOMS = {(25, 4)}
 LATER_ROOMS = {(51, 3), (28, 16), (55, 5), (55, 0), (51, 26)}
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
@@ -600,6 +604,7 @@ class Navigator:
         self.plan = None          # crate plan being carried out (see plan_crate)
         self.hidden = False       # the room has enemies not targetable yet
         self.route_want = None    # door of a known room on the route, out of reach
+        self.final_ok = False     # FINAL_ROOMS recipes allowed (no other work left)
         self.route_keep = None    # door route_to_unfinished chose in this room visit
         self.reach_memo = {}      # route_reached: (room, entry, door) -> reachable, other rooms
         self.bounce = None        # room left only to reset its crates: go straight back
@@ -1757,6 +1762,12 @@ class Navigator:
                 self.log(self.frame, "no work on foot from here: teleport to save point %d "
                          "(zone %d room %d)" % ((tp,) + self.save_room_of(tp)))
                 return self.choose_goal(key, room, here)
+        if target is None and self.later_ok is not False and not self.final_ok:
+            # Nothing left even with LATER_ROOMS: the game's ending now.
+            self.final_ok = True
+            self.log(self.frame, "no work left: on to the final battle (%s)"
+                     % ", ".join("zone %d room %d" % k for k in sorted(FINAL_ROOMS)))
+            return self.choose_goal(key, room, here)
         if target is None and self.later_ok is False:
             # LATER_ROOMS are work for RETRY_EVERY frames, then normal goals
             # again (a ping-pong's given-up doors could leave "no work" for a
@@ -1860,7 +1871,8 @@ class Navigator:
                 # out and in again for good).
                 return True
             if (((tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES)
-                    and tuple(cur) not in self.plan_failed):
+                    and tuple(cur) not in self.plan_failed
+                    and (tuple(cur) not in FINAL_ROOMS or self.final_ok)):
                 # (unless given up in this run, as route_to_unfinished: g43,
                 # the key-door route to 24/5 went through 53/12's door 0
                 # after its climb failed; no goal, and bot.py's wander walked
@@ -1927,7 +1939,8 @@ class Navigator:
             if cur in self.unlocked:
                 return True  # a boss opened a way here (UNLOCKS)
             if (((tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES)
-                    and tuple(cur) not in self.plan_failed):
+                    and tuple(cur) not in self.plan_failed
+                    and (tuple(cur) not in FINAL_ROOMS or self.final_ok)):
                 # Jumps from there (as route_reached: from 53/7 the way back
                 # to 24/5's Laurel door goes over 23/1's and 23/3's leaps;
                 # with none, "no work left" for 120000 frames), unless given
@@ -2539,6 +2552,8 @@ class Navigator:
 
     def recipe_steps(self, key, room):
         """The room's recipe: by the door tile Ashley came in by, else RECIPES."""
+        if tuple(key) in FINAL_ROOMS and not self.final_ok:
+            return ()
         return RECIPES_FROM.get((tuple(key), room.entry_door), RECIPES.get(tuple(key), ()))
 
     def recipe_plan(self, key, room):
