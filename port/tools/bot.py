@@ -2641,6 +2641,11 @@ class Bot:
                 j["phase"] = "ok"
                 j["press"] = frame + 60
                 return buttons("circle")
+            if frame - j["press"] > 90:
+                # No prompt: that Cross only left a list (im5, 15/6: the
+                # shields could not go, the container's 32/32; then given
+                # up here and Cross for ever outside the job): again.
+                return press("cross")
             return 0
         if ph == "ok":                       # back on the top menu, cursor on STORE
             if 32 in rows or 33 in rows:
@@ -3030,6 +3035,13 @@ class Bot:
             if self.loot_start is None:
                 self.loot_start = frame
                 self.nav.give_up_chest(s, frame, "a storage container, not a chest")
+            yes_no = {r[0]: r[2] for r in s.get("rows") or []
+                      if r[0] in (32, 33) and (len(r) < 4 or r[3] < 300)}
+            if len(yes_no) == 2 and (frame - self.loot_start) % 30 == 15:
+                # END's "Are these the items you want to store?": Cross
+                # cancels it, so Cross alone looped (im5, 15/6, 1200000
+                # frames): YES.
+                return buttons("circle" if yes_no[32] else "up")
             return buttons("cross") if (frame - self.loot_start) % 30 == 15 else 0
         if ui == UI_CHEST and s.get("menu") == MENU_NONE:
             # The lid is opening; still here after CHEST_MSG_WAIT frames: a
