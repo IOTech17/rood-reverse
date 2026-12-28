@@ -344,6 +344,7 @@ def x_name(weapon):
 
 SAVE_NAME = b"BASLUS-01040VAG1"
 MENU_DATA = 7
+CLEAR_SETTLE = 600      # frames the card stays unchanged before the clear save counts as done
 SAVE_STEP = 40          # frames between presses in the save menus
 SAVE_MAX_DOWNS = 10     # Data entry search: give up after this many tries
 SAVE_TIMEOUT = 3000     # frames for the whole save
@@ -445,6 +446,9 @@ class Bot:
         self.save_every = None     # --save-every: folder for a card copy per room saved in
         self.saved_rooms = set()   # rooms saved in (--save-every)
         self.stop_reason = None    # set: end the run now
+        self.credits_seen = False  # zone 68 (credits): the clear save follows
+        self.clear_presses = 0
+        self.clear_before = None
         self.zero_hp_since = None  # frame Ashley's HP first read 0 (-1: death counted)
         self.map_job = None        # [kind, state key, steps, step, since] while mapping abilities
         self.list_seen = (None, 0)  # (ability list scroll, rows, cursor), frame first seen
@@ -542,6 +546,9 @@ class Bot:
             self.stats["rooms"] = len(self.rooms)
             name = roomnames.name(*room)
             self.log(frame, "entered zone %d room %d%s" % (room + ((" (%s)" % name) if name else "",)))
+        if room and room[0] == 68 and not self.credits_seen:
+            self.credits_seen = True
+            self.log(frame, "credits: the clear-data save follows")
         if room != self.room_now:
             self.nav.unlocked.discard(room)  # in again: its map is fresh
             if self.room_now in self.nav.fights_open and self.room_now not in self.nav.fights_skip:
@@ -1935,6 +1942,32 @@ class Bot:
             return True
         return buttons("down" if want > cursor[0] else "up") if frame % MENU_TAP < 3 else 0
 
+    def clear_save(self, s, frame):
+        """After the credits: the clear-data save (the title's file list,
+        memcard.h). As for an in-game save: Circle (slot 1, file 1), then a
+        file already there asks "Overwrite?" with the cursor on NO, so Up
+        and Circle alternate. Pressing Circle alone answered NO for 40000
+        frames (t271)."""
+        card = self.card_bytes()
+        if self.clear_before is None:
+            self.clear_before, self.clear_changed = card or b"", None
+        elif self.save_card and card not in (None, self.clear_before):
+            # Written over many frames: done once the card stays the same
+            # (stopping at the first change left a "Corrupted file").
+            self.clear_before, self.clear_changed = card, frame
+            return 0
+        if self.clear_changed is not None:
+            if frame - self.clear_changed > CLEAR_SETTLE:
+                self.log(frame, "clear data saved on the card")
+                self.stop_reason = "clear data saved"
+            return 0
+        if frame % SAVE_STEP:
+            return 0
+        self.clear_presses += 1
+        if self.clear_presses > 3 and self.clear_presses % 2 == 0:
+            return buttons("up")
+        return buttons("circle")
+
     def card_bytes(self):
         try:
             with open(self.save_card, "rb") as f:
@@ -2598,6 +2631,8 @@ class Bot:
             resting = self.rest(s, frame)
             if resting is not None:
                 return resting
+        if self.credits_seen and not s.get("in_game"):
+            return self.clear_save(s, frame)
         if self.load_card is not None:
             if not s.get("in_game"):
                 # --load: Continue is preselected on the title when the card
