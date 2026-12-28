@@ -1717,6 +1717,22 @@ class Navigator:
                 if p[1] == 1 and t is not None and self.known(tuple(p[2:])):
                     target = t  # to the nearest room with a save point
                     break
+        if target is None and self.final_ok and tuple(key) not in FINAL_ROOMS:
+            # The ending decided: straight to the final room, on foot or by
+            # teleport (g56: off to zone 53's leftovers first, for hours).
+            for goal in sorted(FINAL_ROOMS):
+                target = self.route_to_room(key, goal, here=here)
+                if target is not None:
+                    break
+            if (target is None and self.teleport_want is None and self.save_points
+                    and self.frame - self.stall_tp_frame > RETRY_EVERY):
+                self.stall_tp_frame = self.frame
+                tp = self.teleport_plan(key, FINAL_ROOMS)
+                if tp is not None:
+                    self.teleport_want = tp
+                    self.log(self.frame, "on to the final room: teleport to save point %d "
+                             "(zone %d room %d)" % ((tp,) + self.save_room_of(tp)))
+                    return self.choose_goal(key, room, here)
         for goal in sorted(self.unlocked) if target is None else ():
             if goal != tuple(key) and self.known(goal):
                 target = self.route_to_room(key, goal, here=here)

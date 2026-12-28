@@ -635,7 +635,11 @@ class Bot:
         if not fight and nroom is not None and room in getattr(self, "locked_rooms", ()):
             self.locked_rooms.discard(room)
             nroom.failed_doors.clear()  # the enemies are dead: the doors open now
-        if (fight and self.in_fight and room not in self.left_rooms
+        # Never a boss not beaten yet: its arena is shut, and leaving only
+        # walked Ashley about (g56, 27/1: Guildenstern given up after 9000
+        # frames of missed spells, the ending never came).
+        boss = room in navigator.BOSS_ROOMS and room not in self.nav.bosses_done
+        if (fight and self.in_fight and room not in self.left_rooms and not boss
                 and frame - max(self.fight_start, self.last_kill, self.last_damage) > FIGHT_NO_DAMAGE):
             # Not one point of damage for that long (15/5 after the Golem:
             # two Skeletons stayed at full HP for 13000 frames while they
@@ -668,7 +672,7 @@ class Bot:
                 self.flee = (room, self.nav.goal_room, list(self.nav.goal_rooms))
                 self.nav.goal_room, self.nav.goal_rooms = self.came_from, []
                 self.log(frame, "back to zone %d room %d to rest" % self.came_from)
-        if (fight and self.in_fight and room not in self.left_rooms
+        if (fight and self.in_fight and room not in self.left_rooms and not boss
                 and frame - max(self.fight_start, self.last_kill) > FIGHT_GIVE_UP):
             # No kill for that long (50/10: a Goblin Leader on a 384 ledge
             # out of reach healed and paralysed Ashley for 37000 frames until
