@@ -184,6 +184,10 @@ RECIPES = {
     # of the exit" (it opens 23/4's door to 25/2) is no object but a map
     # trigger: Cross facing (3, 21), the wall south of that platform
     # (event 0x58; BOT_TRIGGERS=1 dumps a room's triggers).
+    # 25/4 The Atrium: the stairs up to The Paling (final bosses) are a map
+    # trigger, not a door: walking into x 10-11, z 2-3 (event 0x8000, once
+    # flag 130 allows; BOT_TRIGGERS dump). No door left to explore there.
+    (25, 4): [("check", (10, 2), 0)],
     (23, 2): [("leap", (4, 6), (2, 6)), ("runjump", (2, 12), (2, 17), 345),
               ("check", (3, 20), 2), ("runjump", (4, 19), (9, 19), 345)],
     # 24/12 The Melodics of Madness: up to the exit ledge (512 above the
@@ -1645,7 +1649,8 @@ class Navigator:
         # before going elsewhere.
         closed = any(len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
                      for c in room.chests)
-        if (unknown or closed) and self.try_plan(key, room, here):
+        check = any(st[0] == "check" for st in self.recipe_steps(key, room)[room.recipe_step:])
+        if (unknown or closed or check) and self.try_plan(key, room, here):
             return ("plan",), []
         # Head for a room a boss opened (UNLOCKS) first, else the nearest
         # room with work left (god33: from 24/8, the town through 39/0 was
@@ -2415,8 +2420,9 @@ class Navigator:
                    if len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
                    and not (self.chest_height_ok(room, c)
                             and self.find_path(room, here, [self.chest_stand(c)]) is not None)]
-        if not wanted:
-            return None
+        if not wanted and not any(st[0] == "check" for st in
+                                  self.recipe_steps(key, room)[room.recipe_step:]):
+            return None  # (a "check" is work of its own: 25/4's stairs trigger)
         plan = self.recipe_plan(key, room)  # (also in rooms with no crate: 30/0's leap)
         if plan is not None:
             return plan

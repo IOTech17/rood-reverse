@@ -375,6 +375,21 @@ int func_800A1B9C(int arg0, int arg1, SVECTOR* arg2, int arg3)
     return 0;
 }
 
+#ifdef PLATFORM_PC
+/* Game bug: D_800F4538 has 17 slots, D_800F45E0 16. With no actor 16, the
+ * final cutscene's locators (The Atrium -> zone 27) read D_800F45E0[16],
+ * past its end: on the PS1 the next global, vs_battle_commonWepBuffs[0], a
+ * 2048-byte heap buffer. Read the same (on PC another variable follows). */
+static D_800F45E0_t* objectSlot(int actorId)
+{
+    return actorId < 16 ? D_800F45E0[actorId]
+                        : (D_800F45E0_t*)vs_battle_commonWepBuffs[actorId - 16];
+}
+#define D_800F45E0_AT(id) objectSlot(id)
+#else
+#define D_800F45E0_AT(id) D_800F45E0[id]
+#endif
+
 static int getBonePosition(int actorId, int bone, SVECTOR* position, enum BonePoint point)
 {
     SVECTOR local;
@@ -391,7 +406,7 @@ static int getBonePosition(int actorId, int bone, SVECTOR* position, enum BonePo
     MATRIX* matrix;
 
     if (actor == NULL) {
-        D_800F45E0_t* object = D_800F45E0[actorId];
+        D_800F45E0_t* object = D_800F45E0_AT(actorId);
 
         if (object == NULL) {
             return -1;
@@ -456,7 +471,7 @@ static MATRIX* getBoneWorldMatrix(int actorId, int bone, MATRIX* unused)
     D_800F4538_t* actor = D_800F4538[actorId];
 
     if (actor == NULL) {
-        D_800F45E0_t* object = D_800F45E0[actorId];
+        D_800F45E0_t* object = D_800F45E0_AT(actorId);
 
         if (object == NULL) {
             return BONE_MATRIX_NONE;

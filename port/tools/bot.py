@@ -2057,7 +2057,15 @@ class Bot:
         known = self.save_tiles.get(tuple(s["room"]))
         if known is not None and known != here:
             # Seen on an earlier visit: go straight there.
+            if self.nav.riding is not None and self.nav.goal == ("tile", known):
+                return self.nav.explore(s, frame)  # on the lift, below
             path = self.nav.find_path(room, here, [known])
+            if path and any(st[0] == "cs" for st in path):
+                # By a cloudstone (25/4 The Atrium: the circle up the
+                # elevator): the navigator rides it; this walk cannot.
+                if self.nav.goal != ("tile", known) or not self.nav.path:
+                    self.nav.goal, self.nav.path, self.nav.step_start = ("tile", known), path, None
+                return self.nav.explore(s, frame)
             if path is None and room.pits:
                 # No path, and walking straight at it crosses a hole (15/6:
                 # the save point beyond the pit; Ashley fell in 5 times, no
