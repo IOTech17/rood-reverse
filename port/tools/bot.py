@@ -3024,6 +3024,7 @@ class Bot:
             self.loot_start = None
             self.equip_wanted = True
             self.log(frame, "chest closed; items now %s" % s.get("items"))
+            self.nav.chest_looted(s)
         breaking = self.nav.wants_weapon() and ui in UI_BATTLE  # striking a crate
         if (ui == UI_BATTLE[0] and not attacking and enemies and not breaking
                 and self.attack_hp is not None and frame - self.confirm_frame > 20):

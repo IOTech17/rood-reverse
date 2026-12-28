@@ -691,6 +691,7 @@ class Navigator:
         self.save_points = []     # state save_points: the teleport list [[id, state, zone, room], ...]
         self.teleport_want = None  # save point id to teleport to (bot.py teleport job)
         self.save_out_of_reach = set()  # rooms whose save point bot.py found beyond pits
+        self.chests_looted = set()  # (room, flag) opened by bot.py, items maybe left (bag full)
         self.teleport_failed = set()  # save point ids a teleport to failed (this run)
         self.stall_tp_frame = -RETRY_EVERY  # last teleport_plan with no work on foot
         self.teleports_for = {}   # key-door room -> teleports planned toward it (this run)
@@ -1591,6 +1592,16 @@ class Navigator:
             return pad
         return CROSS if frame % 30 == 0 else 0
 
+    def chest_looted(self, s):
+        """bot.py closed the chest next to Ashley: no recipe leads back to it
+        (48/21: an armour left for a full bag kept the Gold Key chest
+        "unopened"; after a fall the two Faerie Wing jumps were done again)."""
+        key = self.last_room
+        x, z = self.tile_of(s["pos"]) if "pos" in s else (-99, -99)
+        for c in self.rooms[key].chests:
+            if len(c) > 5 and abs(c[0] - x) <= 1 and abs(c[1] - z) <= 1:
+                self.chests_looted.add((key, c[5]))
+
     def give_up_chest(self, s, frame, why):
         """Never choose the chest next to Ashley again (bot.py found it is a
         container)."""
@@ -1729,7 +1740,7 @@ class Navigator:
             return chest
         if (room.recipe_step < len(self.recipe_steps(key, room))
                 and any(len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
-                        for c in room.chests)
+                        and (key, c[5]) not in self.chests_looted for c in room.chests)
                 and self.try_plan(key, room, here)):
             # A chest out of reach whose recipe leads to it (48/21: the
             # Gold Key ledge; the doors were taken first and the recipe,
@@ -2114,7 +2125,7 @@ class Navigator:
         return (bool(RECIPES_FROM.get((key, entry))) and key not in self.plan_failed
                 and r.recipe_starts <= RECIPE_STARTS
                 and any(len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
-                        for c in r.chests))
+                        and (key, c[5]) not in self.chests_looted for c in r.chests))
 
     def route_to_unfinished(self, key, here=None, loose=False):
         """First door to take from `key` toward the nearest known room that
@@ -2679,6 +2690,7 @@ class Navigator:
         wanted += [("lever at %s" % (v[0],), t, None) for t, v in self.lever_stands(room).items()]
         wanted += [("chest %d" % c[5], self.chest_stand(c), c) for c in room.chests
                    if len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
+                   and (key, c[5]) not in self.chests_looted
                    and not (self.chest_height_ok(room, c)
                             and self.find_path(room, here, [self.chest_stand(c)]) is not None)]
         if not wanted and not any(st[0] == "check" for st in
