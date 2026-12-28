@@ -2250,8 +2250,10 @@ class Navigator:
         # at the stop (an elevator waiting for a rider has the flag at 0:
         # 22/7's lift up to 24/7, Ashley waited beside it for good).
         wy = c[8][k][1] // 4096
+        # The height too: a lift's stops share x and z (25/1's lift to 25/3
+        # docked at the top read as docked at the bottom; Ashley stood under it).
         docked_here = ((c[3] or (c[0], c[1], c[2]) == (wx, wy, wz))
-                       and abs(c[0] - wx) < 24 and abs(c[2] - wz) < 24)
+                       and abs(c[0] - wx) < 24 and abs(c[2] - wz) < 24 and abs(c[1] - wy) < 48)
         if self.step_start is None or self.step_start[0] != (here, nxt):
             self.step_start = ((here, nxt), frame)
         elif frame - self.step_start[1] > PLATFORM_TIMEOUT:
