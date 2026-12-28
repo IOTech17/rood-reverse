@@ -61,6 +61,23 @@ void func_800D6CCC(int* arg0)
     arg0[7] = 0;
 }
 
+#ifdef PLATFORM_PC
+/* A texture animation slot the P file left unset is NULL: the PS1 then
+ * reads its frames from low RAM (24/15 Hopes of the Idealist, Dao's fight:
+ * effect 16 of the gravity rings (PLG084) steps to frame 29 of slot 0, a
+ * u16 firstRect read at 0x76; PCSX-Redux low RAM is zero from 0x69 to
+ * 0x81). The port reads zeroed frames instead. */
+static PFileTextureFrame* textureAnimation(int i)
+{
+    static PFileTextureFrame lowRam[0x10000];
+    PFileTextureFrame* frames = D_800F569C->textureAnimations[i];
+    return frames != NULL ? frames : lowRam;
+}
+#define TEXTURE_ANIMATION(i) textureAnimation(i)
+#else
+#define TEXTURE_ANIMATION(i) D_800F569C->textureAnimations[i]
+#endif
+
 void initTextureScript(TextureScriptState* state, int textureIndex, int scriptIndex)
 {
     state->textureIndex = textureIndex;
@@ -84,7 +101,7 @@ void stepTextureScript(TextureScriptState* state)
         switch (w & 0xF0000000) {
         case 0:
             state->textureFrame =
-                D_800F569C->textureAnimations[state->textureIndex] + (w & 0xFFFF);
+                TEXTURE_ANIMATION(state->textureIndex) + (w & 0xFFFF);
             *(short*)&state->duration = (w >> 16) & 0x3FFF;
             state->commandOffset += 4;
             return;
@@ -142,7 +159,7 @@ void func_800D6E44(func_800D2904_t* node)
                 switch (c & 0xF0000000) {
                 case 0:
                     node->unk3C.textureFrame =
-                        D_800F569C->textureAnimations[node->unk3C.textureIndex]
+                        TEXTURE_ANIMATION(node->unk3C.textureIndex)
                         + (c & 0xFFFF);
                     *(short*)&node->unk3C.duration = (c >> 16) & 0x3FFF;
                     node->unk3C.commandOffset += 4;
