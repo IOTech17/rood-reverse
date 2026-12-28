@@ -507,7 +507,8 @@ static void bot_detach(const char* why, int code)
 
 static void bot_exchange(long frame)
 {
-    static PC_HOST char line[16384]; /* a room's tile map can take 8 KiB */
+    static PC_HOST char line[65536]; /* a room's tile map can take 8 KiB; ending
+                                      * zone 66 overflowed 16 KiB */
     char* end;
     long buttons;
     pc_bot_state(line, (int)sizeof line, frame);

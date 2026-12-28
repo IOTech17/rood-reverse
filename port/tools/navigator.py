@@ -68,7 +68,11 @@ SHUT_DOORS = {(51, 4): ((0, 2),)}
 # his 265 HP before the first hit.
 BOSS_ROOMS = {(50, 6): "Wyvern", (40, 22): "Earth Dragon", (40, 24): "Grissom",
               (22, 4): "Ifrit", (22, 6): "Marid", (22, 0): "Iron Crab", (24, 0): "Djinn",
-              (24, 11): "Flame Dragon", (24, 1): "Lich", (24, 9): "Lich Lord"}
+              (24, 11): "Flame Dragon", (24, 1): "Lich", (24, 9): "Lich Lord",
+              # The Paling (after The Atrium's stairs): Guildenstern, then
+              # the dark angel, who hovers away between attacks (g53: given
+              # up as "out of reach", Ashley wandered for 15000 frames).
+              (27, 0): "Guildenstern", (27, 1): "Guildenstern"}
 # Rooms a boss's death opens a way in (walkthrough), by boss room: they count
 # as unfinished until Ashley is back in them, as their remembered map still
 # has the way shut. Great Cathedral B1: Marid (22/6) starts the cloudstone
