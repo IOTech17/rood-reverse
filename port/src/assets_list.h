@@ -25,6 +25,7 @@
     X(pc_asset_SLUS_010_40_nowLoading, 0x13B4, "SLUS_010.40", 0x39950) \
     X(pc_asset_TITLE_TITLE_PRG_debugFont, 0x4D00, "TITLE/TITLE.PRG", 0x54B68) \
     X(pc_asset_TITLE_TITLE_PRG_developer, 0x380, "TITLE/TITLE.PRG", 0xBF2C) \
+    X(pc_asset_TITLE_TITLE_PRG_fontTable, 0xE000, "TITLE/TITLE.PRG", 0x46B68) \
     X(pc_asset_TITLE_TITLE_PRG_menuCopyright, 0x21C0, "TITLE/TITLE.PRG", 0x449A8) \
     X(pc_asset_TITLE_TITLE_PRG_publisher, 0x1820, "TITLE/TITLE.PRG", 0xA70C) \
     X(pc_asset_TITLE_TITLE_PRG_saveMenuBg, 0xB600, "TITLE/TITLE.PRG", 0x68A68) \
@@ -41,6 +42,7 @@
     X(developer, pc_asset_TITLE_TITLE_PRG_developer, 0x0) \
     X(episodeLogo, pc_asset_ENDING_ENDING_PRG_episodeLogo, 0x0) \
     X(fin, pc_asset_ENDING_ENDING_PRG_fin, 0x0) \
+    X(fontTable, pc_asset_TITLE_TITLE_PRG_fontTable, 0x0) \
     X(glyphWidths, pc_asset_ENDING_ENDING_PRG_glyphWidths, 0x0) \
     X(illustDragon, pc_asset_ENDING_ENDING_PRG_illustDragon, 0x0) \
     X(illustDuane, pc_asset_ENDING_ENDING_PRG_illustDuane, 0x0) \

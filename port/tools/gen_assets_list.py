@@ -29,6 +29,11 @@ import sys
 import yaml
 
 
+# Assets the game indexes as an array running into the next asset(s): the
+# block spans through the named one (TITLE's fontTable[1] is fontTable1).
+SPANS = {("TITLE/TITLE.PRG", "fontTable"): "fontTable1"}
+
+
 def segment_entries(subsegments):
     """Yields (start, type, name) for each subsegment of a splat segment."""
     for s in subsegments:
@@ -62,7 +67,12 @@ def main():
             for i, (start, typ, name) in enumerate(entries):
                 if not name:
                     continue
-                end = next((e[0] for e in entries[i + 1:] if e[0] > start), None)
+                last = SPANS.get((disc_path(config_dir), name))
+                if last is not None:
+                    j = next(k for k, e in enumerate(entries) if e[2] == last)
+                    end = next((e[0] for e in entries[j + 1:] if e[0] > entries[j][0]), None)
+                else:
+                    end = next((e[0] for e in entries[i + 1:] if e[0] > start), None)
                 if end is None:
                     continue
                 # Symbols inside the asset (several for image + CLUT assets).

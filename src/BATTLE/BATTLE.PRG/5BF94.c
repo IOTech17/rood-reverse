@@ -48,6 +48,13 @@
 #include <libgte.h>
 #include <rand.h>
 #include <abs.h>
+
+#ifdef PLATFORM_PC
+/* The overlays share one namespace on PC: this font index would take the
+ * name of TITLE.PRG's fontTable image (title and ending memory card
+ * screens), whose glyphs then drew with an empty palette. */
+#define fontTable vs_battle_fontTableIndex
+#endif
 #undef VS_5BF94_INCLUDE
 
 typedef struct {
