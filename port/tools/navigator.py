@@ -2235,7 +2235,12 @@ class Navigator:
         i, k = target[1], target[2]
         c = room.cloudstones[i]
         wx, _, wz = (v // 4096 for v in c[8][k][:3])
-        docked_here = c[3] and abs(c[0] - wx) < 24 and abs(c[2] - wz) < 24
+        # Docked: its flag (a shuttle's pause at a stop), or resting right
+        # at the stop (an elevator waiting for a rider has the flag at 0:
+        # 22/7's lift up to 24/7, Ashley waited beside it for good).
+        wy = c[8][k][1] // 4096
+        docked_here = ((c[3] or (c[0], c[1], c[2]) == (wx, wy, wz))
+                       and abs(c[0] - wx) < 24 and abs(c[2] - wz) < 24)
         if self.step_start is None or self.step_start[0] != (here, nxt):
             self.step_start = ((here, nxt), frame)
         elif frame - self.step_start[1] > PLATFORM_TIMEOUT:
