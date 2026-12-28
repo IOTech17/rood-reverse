@@ -60,6 +60,8 @@ DOORS_FIRST = {(50, 9): ((50, 10),), (29, 0): ((44, 0),), (53, 2): ((53, 4),)}
 # their steps wait until no other work is left (final_ok), else a
 # completion run would skip every optional room after reaching The Atrium.
 FINAL_ROOMS = {(25, 4)}
+SIGN_MIN = 0.9          # camera sign: consistency the winner needs
+FINAL_AFTER = 3         # "no work left" rounds before final_ok anyway
 LATER_ROOMS = {(51, 3), (28, 16), (55, 5), (55, 0), (51, 26)}
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
@@ -605,6 +607,7 @@ class Navigator:
         self.hidden = False       # the room has enemies not targetable yet
         self.route_want = None    # door of a known room on the route, out of reach
         self.final_ok = False     # FINAL_ROOMS recipes allowed (no other work left)
+        self.no_work_rounds = 0   # "no work left" retries so far
         self.route_keep = None    # door route_to_unfinished chose in this room visit
         self.reach_memo = {}      # route_reached: (room, entry, door) -> reachable, other rooms
         self.bounce = None        # room left only to reset its crates: go straight back
@@ -996,7 +999,9 @@ class Navigator:
             self.seen_dirs.add(held)
             if len(self.seen_dirs) >= 2 and self.acc[1][2] > 6:  # weight tops out at 1/(1-DECAY)
                 r = {g: math.hypot(a[0], a[1]) / a[2] for g, a in self.acc.items()}
-                if abs(r[1] - r[-1]) > 0.2:
+                # The right sign gives ~1.00; real1 from a save state settled
+                # on the wrong one at 0.75 vs 0.53 and walked mirrored into walls.
+                if abs(r[1] - r[-1]) > 0.2 and max(r.values()) >= SIGN_MIN:
                     self.sign = 1 if r[1] > r[-1] else -1
                     self.log(self.frame, "camera: D-pad sign %+d (consistency %.2f vs %.2f)"
                              % (self.sign, r[self.sign], r[-self.sign]))
@@ -1743,6 +1748,13 @@ class Navigator:
             # nothing else is to retry.
             self.retry_frame = self.frame
             self.log(self.frame, "no work left: retrying failed doors and blocked steps")
+            self.no_work_rounds += 1
+            if self.no_work_rounds >= FINAL_AFTER and not self.final_ok:
+                # The retries and stall teleports keep finding the same
+                # unsolved rooms (g54: 6 rounds, 389000-502000): the ending.
+                self.final_ok = True
+                self.log(self.frame, "no work left %d times: on to the final battle"
+                         % self.no_work_rounds)
             others = any(r.failed_doors or r.blocked_steps for r in self.rooms.values())
             for r in self.rooms.values():
                 r.failed_doors.clear()
@@ -2170,6 +2182,23 @@ class Navigator:
                              % (step[0], nxt, here, room.gap_fails[step]))
                     if room.gap_fails[step] >= GAP_FAILS:
                         room.blocked_steps.add(step)
+                else:
+                    # Planned, yet no gap from this tile (the route search
+                    # and gaps() disagree): avoid it, or the same path comes
+                    # back next frame and every step clock restarts (real1,
+                    # 40/17: stuck on (7,4) for good, silently).
+                    room.blocked_steps.add((here, nxt))
+                    if self.step_start is not None and self.step_start[0] == ("step", nxt):
+                        # Bounced back off a walking step onto the tile before
+                        # (real1, 40/17: (14,8) -> (15,9) is a climb from the
+                        # tile's low edge): its time counts toward giving up
+                        # the tile, or each bounce restarts the clock for good.
+                        self.step_tries[nxt] += frame - self.step_start[1]
+                        if self.step_tries[nxt] > STEP_TIMEOUT * TILE_GIVE_UP:
+                            room.blocked_steps |= {((nxt[0] + dx, nxt[1] + dz), nxt)
+                                                   for dx in (-1, 0, 1) for dz in (-1, 0, 1)}
+                            self.log(frame, "tile %s of zone %d room %d out of reach (%d frames "
+                                     "of bounced tries)" % ((nxt,) + room.key + (self.step_tries[nxt],)))
                 self.goal, self.path, self.step_start, self.gap = None, [], None, None
                 return 0
             if self.step_start is None or self.step_start[0] != here:
