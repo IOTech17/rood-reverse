@@ -145,6 +145,7 @@ STORE_GRIPS_KEEP = 1     # loose grips kept per grip category (the rest stored)
 STORE_CATS = {"weapons": 0, "grips": 2, "shields": 3, "armor": 4}
 STORE_STEP = 30        # frames between presses
 STORE_TIMEOUT = 6000   # give the whole job up after this long (Cross out: nothing moves)
+STORE_ROW_FRAMES = 700  # more time for each row to store (scrolled to from row 0)
 CHEST_MSG_WAIT = 100   # frames a chest may show no list (a lid opens in 64; 50/1 magic lock: 155)
 HEAL_OPEN_FRAMES = 60   # give up if the menu has not opened by then
 HEAL_PRESS_GAP = 30     # frames between circle presses inside the menu
@@ -2296,7 +2297,19 @@ class Bot:
             if not ok:
                 self.backing_out = HEAL_BACK_OUT * 10
             return 0
-        if frame - j["t"] > STORE_TIMEOUT:
+        # Each row is picked from the top of its list again (the cursor goes
+        # back to row 0 after a STORE): time for every row (ngp1, 9/5: 16
+        # rows 12-15 down timed out after 4 of them).
+        rows_todo = sum(len(r) for _, r in j["plan"] if r)
+        if frame - j["t"] > STORE_TIMEOUT + STORE_ROW_FRAMES * j.setdefault("rows", rows_todo):
+            if j["phase"] in ("tab", "row", "open", "store") and not j.get("closing"):
+                # Given up inside the lists: close the transfer the way it
+                # ends (END, YES, OK, save); Cross only brings END's prompt
+                # back (ngp1, 9/5: 1000000 frames on "Are these the items
+                # you want to store?").
+                self.log(frame, "container: given up in phase %s: closing the transfer" % j["phase"])
+                j.update(closing=True, t=frame, phase="end", plan=[])
+                return 0
             return finish(False, "given up in phase %s" % j["phase"])
         if j["phase"] == "saved":
             if s.get("ui") == UI_FREE:
