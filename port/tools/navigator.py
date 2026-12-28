@@ -1456,15 +1456,34 @@ class Navigator:
 
     def find_path1(self, room, start, goals, carrying=False):
         goals = set(goals)
+        # The floor tile of a vertical lift (both stops over one tile) is
+        # crossed only when there is no other way: stepping on it is a ride
+        # (im8: 24/8's path to 22/8 went over the lift at (4, 5); it took
+        # Ashley up to 24/14, whose door back "does not open", and the
+        # Cathedral was given up).
+        # The platform reaches past its tile: Ashley was lifted on (5, 4),
+        # 93 and 71 off the centre of 24/8's (4, 5); its 3x3 tiles count.
+        lift = {(t[0] + dx, t[1] + dz) for i, k, t, ph in self.docks(room) if k == 0 and any(
+            j == i and kk == 1 and tt == t and abs(pp - ph) > CLIMB
+            for j, kk, tt, pp in self.docks(room)) for dx in (-1, 0, 1) for dz in (-1, 0, 1)}
+        lift -= goals | {start}
+        if lift:
+            path = self.find_path2(room, start, goals, carrying, lift)
+            if path is not None:
+                return path
+        return self.find_path2(room, start, goals, carrying, set())
+
+    def find_path2(self, room, start, goals, carrying, lift):
+        avoid = room.pits | lift
         if room.traps:
             # (never into a pit either: ngp11, 53/21 with its Paralysis
             # trap known, the walk to the save point dropped into the pit)
-            path = self.bfs(room, start, goals - room.pits, (room.traps - goals) | room.pits, carrying)
+            path = self.bfs(room, start, goals - room.pits, (room.traps - goals) | avoid, carrying)
             if path is not None:
                 return path
         # Across a trap panel only when there is no other way; never into
         # a pit (13/17: the floor left after the earthquake is one).
-        return self.bfs(room, start, goals - room.pits, room.pits, carrying)
+        return self.bfs(room, start, goals - room.pits, avoid, carrying)
 
     def bfs(self, room, start, goals, avoid, carrying=False):
         # A door tile is a way out, never a way through (40/16: the path to
@@ -1637,8 +1656,11 @@ class Navigator:
 
     def known(self, dest):
         """True once Ashley has walked in that room (free control there; a
-        room only seen in a cutscene does not count)."""
-        return dest in self.rooms and self.rooms[dest].controlled
+        room only seen in a cutscene does not count). Room 255 is none (a
+        door entry with no destination: 48/22 (1, 16), 6/0 (0, 0); never
+        led anywhere, yet im7's stall teleports went to 48/21 for it, the
+        nearest "untried door", instead of the Cathedral)."""
+        return (dest in self.rooms and self.rooms[dest].controlled) or dest[1] == 255
 
     def dest(self, key, i, d):
         """Room a door leads to: where it led last time, else its entry's
