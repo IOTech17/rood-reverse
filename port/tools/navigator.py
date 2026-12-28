@@ -309,13 +309,25 @@ CS_LEAPS = {(53, 28): dict(stand=(446, 470), x=448, on=440, board=8, spot=(-50, 
 # and 3 (960-1216, fast) restart together each time the room is entered;
 # 1's west stop meets 2's east stop, 2's west stop meets 3's east stop.
 # Ashley waits on the bank at x "bank", walks onto stone "first" at its
-# east stop, steps onto each next stone (index, previous stone at or west
-# of "prev_x", this one at or east of "x" and coming, standing "edge" west
-# of the previous one's centre), and jumps (Square, west held "jh" frames)
+# east stop, steps onto each next stone ((index, the current stone's stop,
+# the next one's stop, "edge", "tol"): the current one at its stop and the
+# next one coming within "tol" (a frame's travel) of its own, or there;
+# their stops only meet every few hundred frames, the stone waited on is
+# ridden meanwhile at "edge" from its centre on the way's side), and jumps (Square, west held "jh" frames)
 # when the last one, moving west, is at or west of "jx" (exp/cross234.py:
 # lands at x 196 on the west bank's door tile).
-CS_RUNS = {(23, 4): dict(z=1600, bank=2112, first=(1, 1984),
-                         chain=[(2, 1736, 1590, 0), (3, 1352, 1150, 50)], jx=1100, jh=30)}
+CS_RUNS = {((23, 4), "west"): dict(dir=-1, z=1600, y=256, bank=2112, first=(1, 1984),
+                                   chain=[(2, 1728, 1600, 50, 16), (3, 1344, 1216, 50, 32)],
+                                   jx=1100, jh=30),
+           # Back east (from 24/15): a Faerie Wing, the run-up from x 300
+           # started when stone 3, coming west, is at 1088, Square at x 470:
+           # on stone 3 at its west stop (exp/back234.py; without the wing
+           # 55 short). Then the meetings the other way, off stone 1 at
+           # its east stop onto the bank.
+           ((23, 4), "east"): dict(dir=1, z=1600, y=256, bank=300, wing=True,
+                                   first=(3, 1088), jump_on=488,
+                                   chain=[(2, 1216, 1344, 50, 16), (1, 1600, 1728, 50, 8)],
+                                   exit=1984)}
 # Recipes for a room entered by a given door tile (instead of RECIPES):
 # 53/21 from the west door (back from 53/22, the crates back to 6): two
 # crates broken with a spear's reach across the pit (4 left, -640), then
@@ -323,7 +335,8 @@ CS_RUNS = {(23, 4): dict(z=1600, bank=2112, first=(1, 1984),
 RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))],
                 # 23/4 from 23/5 (east): the cloudstone run west to the
                 # Calla/475 door (0, 12) (CS_RUNS).
-                ((23, 4), (19, 12)): [("csrun", (16, 12), (1, 12))],
+                ((23, 4), (19, 12)): [("csrun", (16, 12), (1, 12), "west")],
+                ((23, 4), (0, 12)): [("csrun", (2, 12), (16, 12), "east")],
                 # 53/28 from the south (back from 53/29): the cloudstone jump
                 # is from the north bank only (god23 tried it for 850000 frames).
                 ((53, 28), (2, 13)): [],
@@ -2481,7 +2494,7 @@ class Navigator:
                         recipe=True, phase="to_lift", start=self.frame, left=0)
         if st[0] == "csrun":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
-                        target="recipe step %d" % room.recipe_step, csrun=True,
+                        target="recipe step %d" % room.recipe_step, csrun=True, run=st[3],
                         recipe=True, phase="run_bank", start=self.frame, left=0)
         if st[0] == "csleap":
             return dict(src=st[1], dst=st[2], lift_from=st[1], drop_from=st[1], breaks=0,
@@ -2845,66 +2858,107 @@ class Navigator:
     def csrun_step(self, s, frame, key, room, here, p):
         """A CS_RUNS step (see there). A fall puts Ashley back at the door,
         the stones back at their start and the plan away (update)."""
-        R = CS_RUNS[tuple(key)]
+        R = CS_RUNS[(tuple(key), p["run"])]
         cs = s.get("cloudstones") or []
         if s.get("ui") != 1 or self.camera() is None:
             return 0
-        pos, z, ph = s["pos"], R["z"], p["phase"]
+        pos, z, ph, d = s["pos"], R["z"], p["phase"], R["dir"]
         xs = [c[0] for c in cs]
         go = lambda tx: self.pad_toward(tx - pos[0], z - pos[2])
+        on = lambda a, b: (a - b) * d >= 0   # a at or beyond b, going d
+        if any(c[0] >= len(xs) for c in R["chain"]) or R["first"][0] >= len(xs):
+            return 0
+        i0 = R["first"][0]
         if ph == "run_bank":
+            if R.get("wing") and not p.get("wing"):
+                # A Faerie Wing first (a longer run and jump; bot.py heal()
+                # uses nav.want_item)
+                if self.want_item is None and not p.get("wing_asked"):
+                    self.want_item, p["wing_asked"] = 345, True
+                if self.want_item is not None:
+                    return 0
+                p["wing"] = True
             if abs(pos[0] - R["bank"]) > 10 or abs(pos[2] - z) > 10:
                 return self.move_toward(s, frame, R["bank"], z)
             p["phase"], p["k"] = "run_wait", -1
             return 0
-        i0, x0 = R["first"]
-        if i0 >= len(xs) or any(i >= len(xs) for i, _, _, _ in R["chain"]):
-            return 0
         k = p["k"]  # -1: on the bank; 0: on the first stone; j + 1: on chain[j]'s stone
         cur = i0 if k <= 0 else R["chain"][k - 1][0]
         if ph == "run_wait":
-            if xs[i0] >= x0:
+            prev, p["p0"] = p.get("p0"), xs[i0]
+            if "jump_on" in R:
+                # Its x, coming toward the bank, that starts the run-up
+                if prev is not None and on(prev, xs[i0]) and xs[i0] != prev and on(R["first"][1], xs[i0]):
+                    p["phase"] = "run_leap"
+                    self.log(frame, "cloudstone run: run and jump onto stone %d" % i0)
+                return 0
+            if on(xs[i0], R["first"][1]) if d > 0 else xs[i0] >= R["first"][1]:
                 p["phase"] = "run_to"
                 self.log(frame, "cloudstone run: onto stone %d" % i0)
             return 0
-        if ph == "run_to":  # walking onto stone `cur` (k: the one left)
+        if ph == "run_leap":
+            if not p.get("t"):
+                if on(pos[0], R["jump_on"]):
+                    p["t"] = frame
+                    return go(pos[0] + d * 4000) | SQUARE
+                return go(pos[0] + d * 4000)
+            t = frame - p["t"]
+            if t < 3:
+                return go(pos[0] + d * 4000) | SQUARE
+            if t < 60:
+                if t > 25 and abs(pos[1] + R["y"]) < 24 and abs(pos[0] - xs[i0]) < 100:
+                    p["phase"], p["k"], p["t"] = "run_on", 0, None
+                    p["start"] = frame
+                    return 0
+                return go(pos[0] + d * 4000)
+            return 0
+        if ph == "run_to":  # walking onto the next stone (k: the one left)
             tgt = cur if k < 0 else R["chain"][k][0]
-            if pos[0] <= xs[tgt] + 8:
+            if on(pos[0], xs[tgt] - d * 8):
                 p["phase"], p["k"] = "run_on", k + 1
+                p["start"] = frame  # (the next meeting may be ~1500 frames off)
                 return 0
-            return go(xs[tgt] - (0 if k < 0 else 40))
+            return go(xs[tgt] + (0 if k < 0 else d * 40))
         if ph == "run_on":
-            if pos[1] > R.get("y_fall", -200):
+            if pos[1] > -R["y"] + 56:
                 return 0  # (falling: update() takes the plan away)
             if k >= len(R["chain"]):  # on the last stone
                 prev = p.get("px"); p["px"] = xs[cur]
-                if prev is not None and xs[cur] < prev and xs[cur] <= R["jx"]:
+                if "exit" in R:  # walk off at its stop by the far bank
+                    if on(xs[cur], R["exit"]):
+                        p["phase"] = "run_off"
+                        return go(pos[0] + d * 4000)
+                    return go(xs[cur]) if abs(pos[0] - xs[cur]) > 20 else 0
+                if (prev is not None and on(xs[cur], prev) and xs[cur] != prev and on(xs[cur], R["jx"])
+                        and not on(xs[cur], R["jx"] + d * 64)):  # (later: the next pass)
                     p["phase"], p["t"] = "run_jump", frame
                     self.log(frame, "cloudstone run: jump off stone %d at x %d" % (cur, xs[cur]))
-                    return go(0) | SQUARE
+                    return go(pos[0] + d * 4000) | SQUARE
                 return go(xs[cur]) if abs(pos[0] - xs[cur]) > 20 else 0
-            nxt, prev_x, x, edge = R["chain"][k]
+            nxt, stop, nstop, edge, tol = R["chain"][k]
             came = p.get("pn"); p["pn"] = xs[nxt]
-            if xs[cur] <= prev_x and xs[nxt] >= x and (came is None or xs[nxt] >= came):
+            if (xs[cur] == stop and abs(xs[nxt] - nstop) <= tol
+                    and came is not None and abs(xs[nxt] - nstop) < abs(came - nstop)):
+                # (arriving, not about to leave: its stop lasts ~5 frames)
                 p["phase"] = "run_to"
-                p["k"] = k  # (run_to targets chain[k])
                 self.log(frame, "cloudstone run: onto stone %d" % nxt)
                 return go(xs[nxt])
-            stand = xs[cur] - edge
+            stand = xs[cur] + d * edge
             return go(stand) if abs(pos[0] - stand) > 10 else 0
-        if ph == "run_jump":
-            t = frame - p["t"]
-            if t < 3:
-                return go(0) | SQUARE
-            if t < R["jh"]:
-                return go(0)
-            if t > 90 and here == tuple(p["dst"]) or (t > 90 and pos[1] <= -200
-                                                       and here[0] <= p["dst"][0] + 1):
+        if ph in ("run_jump", "run_off"):
+            if ph == "run_jump":
+                t = frame - p["t"]
+                if t < 3:
+                    return go(pos[0] + d * 4000) | SQUARE
+                if t < R["jh"]:
+                    return go(pos[0] + d * 4000)
+            if here == tuple(p["dst"]) and pos[1] <= -R["y"] + 24:
                 self.log(frame, "cloudstone run: across, on %s" % (here,))
                 room.recipe_step += 1
                 room.unreachable.clear()
                 self.plan, self.path, self.goal = None, [], None
-            return 0
+                return 0
+            return go(p["dst"][0] * TILE + TILE // 2) if ph == "run_off" else 0
         return 0
 
     def crate_step(self, s, frame, key, room, here):
