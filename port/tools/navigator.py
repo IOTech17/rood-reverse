@@ -507,6 +507,7 @@ GRAB_HOLD = 30          # frames the pad is held toward the platform  # (RECIPES
 # Horrors: it shuttles its 256 in ~32 frames, docked a frame or two): a jump
 # off it is timed on the move (moving_jump), not from a docked platform.
 MOVING_JUMPS = {(51, 7)}
+MOVING_JUMP_ITEM = {(51, 7): 345}  # an item used before such a jump (Faerie Wing)
 MOVE_EDGE = 40          # this far from the platform's centre: at its edge (51/7: he stops at 46-58)
 MOVE_WINDOW = 48        # Ashley this close to the target's line to jump
 BOARD_FLIGHT = 24       # frames from the press to the platform's edge
@@ -2454,6 +2455,21 @@ class Navigator:
             g = self.gap = {"start": dock, "nxt": nxt, "cs": here, "jumped": None, "prev": None,
                             "pad": self.pad_toward(dx * 100, dz * 100)}
             self.log(frame, "jump off the moving cloudstone toward %s" % (nxt,))
+        if self.last_room in MOVING_JUMP_ITEM and not g.get("item"):
+            # An item first (guide, 51/7: "if your agility is low then use
+            # Invigorate or Faerie Wings"; without one the jump fell short
+            # three times in a row, ngp7).
+            item = MOVING_JUMP_ITEM[self.last_room]
+            if item not in self.items:
+                g["item"] = "none"
+            elif not g.get("item_asked"):
+                self.want_item, self.item_used, g["item_asked"] = item, None, frame
+                self.log(frame, "asking for item %d before the jump" % item)
+                return 0
+            elif self.item_used is None and frame - g["item_asked"] < 900:
+                return 0
+            else:
+                self.want_item, g["item"] = None, "used"
         pa, pp = s["pos"][along], s["pos"][perp]
         prev, g["prev"] = g["prev"], pa
         if (pa - c[along]) * d < MOVE_EDGE:
