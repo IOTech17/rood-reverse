@@ -332,6 +332,7 @@ MENU_TAP = 20           # frames between taps while moving a menu cursor
 TELEPORT_TIMEOUT = 1500  # frames for the teleport menus and scene
 EQUIP_STEP = 60         # frames between presses in the equip menus (lists slide in ~60)
 EQUIP_TRIES = 2
+EQUIP_TIMEOUT = 3000    # the whole job (both tries): given up past this
 # Time challenges: entering the first room starts a clock to the second
 # (50/11 The Passion of Lovers: 15 s to The Dark Tunnel through The Hall
 # of Hope; late, the Hall of Hope's door says "The door is locked!").
@@ -1170,10 +1171,22 @@ class Bot:
             # started on the Shield row and changed the wrong slot).
             plan = [("items", 20), ("slot", 10 + slot[1]), ("item", 20 + pick)]
             self.equip_job = [slot, 1, plan, 0, e, None]
+            self.equip_t0 = frame
             self.log(frame, "equipping the %s (equip %s)" % (slot[0], e))
         slot, tries, plan, k, before, press = self.equip_job[:6]
         name, _, want, done = slot[:4]
+        if frame - self.equip_t0 > EQUIP_TIMEOUT:
+            # (ngp17, 13/10: a retry found another screen up, ui 3 menu 15,
+            # which command_row waits out for ever: 100000+ frames.)
+            self.log(frame, "equip given up for the %s after %d frames (ui %s menu %s)"
+                     % (name, EQUIP_TIMEOUT, s.get("ui"), s.get("menu")))
+            self.equip_given_up.add(name)
+            self.equip_job = None
+            self.backing_out = HEAL_BACK_OUT * 10
+            return 0
         if press is None:
+            if s.get("ui") not in (UI_FREE, UI_MENU):
+                return buttons("cross") if frame % 30 == 0 else 0  # another screen: out first
             there = self.command_row(s, frame, "items")
             if there is not True:
                 return there
