@@ -1930,6 +1930,24 @@ class Navigator:
         if target is None:
             target = self.route_to_unfinished(key, here, loose=True)
         self.route_keep = target
+        if (target is None and self.teleport_want is None and self.save_points
+                and self.frame - self.stall_tp_frame > RETRY_EVERY):
+            # Untried work a teleport away comes before retrying what failed
+            # (im6: the retries kept to 13/10, 15/0 and 15/12 near the Keep
+            # for 500000 frames; the Cathedral's 22/7 -> 24/7, 23/3 -> 24/11
+            # and 24/13, the Laurel Sigil's 24/1, are reached from its own
+            # save points: on foot only over 53/31's Faerie Wing leap).
+            self.stall_tp_frame = self.frame
+            goals = [k for k, r in self.rooms.items() if r.controlled and k != tuple(key) and any(
+                not self.known(self.dest(k, i, d)) and i not in r.failed_doors
+                and self.dest(k, i, d) not in self.later_rooms()
+                for i, d in self.open_doors(r))]
+            tp = self.teleport_plan(key, goals)
+            if tp is not None:
+                self.teleport_want = tp
+                self.log(self.frame, "nothing left on foot: teleport to save point %d "
+                         "(zone %d room %d) for untried doors" % ((tp,) + self.save_room_of(tp)))
+                return self.choose_goal(key, room, here)
         if target is None and self.frame - self.retry_frame > RETRY_EVERY and any(
                 r.failed_doors or r.pong_doors or r.blocked_steps for r in self.rooms.values()):
             # Nothing left with doors and steps that once failed: try them
