@@ -24,6 +24,10 @@ STALE_MAX = 120         # frames after a room change the old room's data may sti
 STEP_WALK = 12          # frames a plain walk to the next tile takes at most
 TILE_GIVE_UP = 2        # step timeouts of tries (any start) before a tile counts as out of reach
 PIT_FLOOD_MAX = 120     # a pit flood fill larger than this marks only the tile fallen through (15/8 torrent: 79, 15/6 floor: 209)
+# Rooms whose pit is bigger than that (48/21 The Crumbling Market: ~140
+# tiles at 0 between the ledges; one tile a fall, ngp14 fell 15 times
+# walking toward door 0 and never got to its recipe).
+PIT_FLOOD_ANY = {(48, 21)}
 # Rooms to enter before the other new rooms from a room, from the
 # walkthroughs: what lies beyond the others has no way back. 50/9: the
 # Fern Sigil in 50/10 before 50/11 (from 50/11 on the door back to 50/9
@@ -405,6 +409,13 @@ CS_RUNS = {((23, 4), "west"): dict(dir=-1, z=1600, y=256, bank=2112, first=(1, 1
 # crates broken with a spear's reach across the pit (4 left, -640), then
 # the navigator's gap jumps onto them and on to the upper floor (6, 7).
 RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))],
+                # 48/21 The Crumbling Market from 48/23 (south-west ledge):
+                # the Gold Key (461, five doors in NG+) chest on the east
+                # ledge, ringed by gust traps; the guide: "jump across via
+                # that central island, using Invigorate if necessary". Two
+                # 3-tile gaps (~430 from take-off), the lower floor 640 down.
+                ((48, 21), (4, 18)): [("runjump", (6, 14), (10, 14), 345),
+                                      ("runjump", (11, 14), (15, 14), 345)],
                 # 23/4 from 23/5 (east): the cloudstone run west to the
                 # Calla/475 door (0, 12) (CS_RUNS).
                 ((23, 4), (19, 12)): [("csrun", (16, 12), (1, 12), "west")],
@@ -899,7 +910,7 @@ class Navigator:
                         if t not in pit and room.walkable(*t) and room.height(*t) == h:
                             pit.add(t)
                             todo.append(t)
-                if len(pit) > PIT_FLOOD_MAX:
+                if len(pit) > PIT_FLOOD_MAX and tuple(key) not in PIT_FLOOD_ANY:
                     # The floor around is the room's walkway (15/6: 209
                     # tiles, the whole floor; every path then crossed "pits"
                     # and Ashley fell 8 times until he died): only this tile.
@@ -1687,6 +1698,14 @@ class Navigator:
         chest = self.chest_goal(key, room, here)
         if chest is not None:
             return chest
+        if (room.recipe_step < len(self.recipe_steps(key, room))
+                and any(len(c) >= 8 and not c[7] and (key, c[5]) not in self.chests_done
+                        for c in room.chests)
+                and self.try_plan(key, room, here)):
+            # A chest out of reach whose recipe leads to it (48/21: the
+            # Gold Key ledge; the doors were taken first and the recipe,
+            # tried only with nothing else to do, never was).
+            return ("plan",), []
         if self.hidden:
             # Enemies hidden until Ashley walks somewhere (14/0 The Beast's
             # Domain: the raised far corner): walk every tile not seen yet.
