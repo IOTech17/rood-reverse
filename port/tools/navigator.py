@@ -72,6 +72,10 @@ FINAL_AFTER = 3         # "no work left" rounds before final_ok anyway
 # East, which NG+ reaches through 32/11's door for the Mandrake Sigil, won
 # in 55/1 before the drop). 55/0-55/1 are work at once, the drop last.
 LATER_ROOMS = {(51, 3), (28, 16), (55, 2), (51, 26)}
+# ...unless these items are carried (the drop is then the way on: im3 had
+# both keys and went for 51/3 and 28/16 instead, then sat 500000 frames on
+# 15/6's torrent).
+LATER_UNTIL = {(55, 2): (462, 463)}  # Platinum Key, Steel Key
 # Doors that open only from their other side (one-way, "won't be opened on
 # your first play"): never taken from here, even when retrying failed doors
 # (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
@@ -535,7 +539,14 @@ BOARD_JUMPS = {(50, 18): [((2, 9), 0, (0, -1), True), ((3, 3), 0, (0, 1), False)
                # 51/7: the platform shuttles z 1344-1600 without stopping
                # (docked 1 frame at each end): jump on from the bank's
                # middle row as it passes.
-               (51, 7): [((3, 11), 0, (1, 0), False)]}
+               (51, 7): [((3, 11), 0, (1, 0), False)],
+               # 55/13 Burning: the lift at (5, 2) stops level with the east
+               # floor and 192 above it; from (10, 2), 4 tiles of chasm, the
+               # jump at the upper stop fell short every time, at the lower
+               # one it lands (guide: "at the nadir of its cycle ... even
+               # without a crate"; the push crate slides into the pit).
+               # A 5th field: only these stops.
+               (55, 13): [((10, 2), 0, (-1, 0), False, (0,))]}
 # Elevator doors whose lift is not over the door tile: {room: {door tile:
 # (platform, stop)}}: that door is reached by riding to that stop. 24/2:
 # Ashley is let off on (13, 4), the lift hangs over (14, 4) and goes up
@@ -1173,7 +1184,7 @@ class Navigator:
                                 yield g
             return
         x, z = cur
-        for bt, i, _, crate in BOARD_JUMPS.get(room.key, ()):
+        for bt, i, _, crate, *stops in BOARD_JUMPS.get(room.key, ()):
             # crate: True = a crate on the tile; a number = that stack height
             if cur == bt and (not crate or room.objects.get(cur, 0) >= (
                     CRATE_HEIGHT if crate is True else crate)) and i < len(room.cloudstones):
@@ -1181,7 +1192,7 @@ class Navigator:
                 # lift's upper stop is 768 over the crate; Ashley jumped
                 # at it docked there and fell).
                 top = room.height(*cur) - room.objects.get(cur, 0)
-                for k in (0, 1):
+                for k in (stops[0] if stops else (0, 1)):
                     if top - room.cloudstones[i][8][k][1] // -4096 <= JUMP:
                         yield ("cs", i, k)
         for bt, i, *_ in BOARD_GRABS.get(room.key, ()):
@@ -1787,7 +1798,7 @@ class Navigator:
             if self.try_plan(key, room, here):
                 return ("plan",), []
         unknown = [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))
-                   and (self.later_ok is not False or self.dest(key, i, d) not in LATER_ROOMS)]
+                   and (self.later_ok is not False or self.dest(key, i, d) not in self.later_rooms())]
         first = DOORS_FIRST.get(tuple(key), ())
         best = None
         for i, d in unknown:
@@ -2017,11 +2028,11 @@ class Navigator:
         state, item, ...])."""
         out = []
         for k, r in sorted(self.rooms.items()):
-            if k in LATER_ROOMS or not self.known(k):
+            if k in self.later_rooms() or not self.known(k):
                 continue
             locked = {(ld[0], ld[1]) for ld in r.lockdoors or [] if ld[3] and ld[3] in self.items}
             if any((d[0], d[1]) in locked and not self.known(self.dest(k, i, d))
-                   and (self.later_ok is not False or self.dest(k, i, d) not in LATER_ROOMS)
+                   and (self.later_ok is not False or self.dest(k, i, d) not in self.later_rooms())
                    for i, d in self.open_doors(r)):
                 out.append(k)
         return out
@@ -2049,7 +2060,7 @@ class Navigator:
                     prev[dest] = (cur, i)  # the goal itself need not be known yet
                     queue.appendleft(dest)
                 elif (dest not in prev and self.known(dest)
-                      and (dest not in LATER_ROOMS or self.later_ok is not False)):
+                      and (dest not in self.later_rooms() or self.later_ok is not False)):
                     prev[dest] = (cur, i)
                     queue.append(dest)
         return None
@@ -2110,7 +2121,7 @@ class Navigator:
                 dest = self.dest(cur, i, d)
                 if dest not in goals and not self.known(dest):
                     continue
-                if dest not in goals and dest in LATER_ROOMS and self.later_ok is False:
+                if dest not in goals and dest in self.later_rooms() and self.later_ok is False:
                     continue  # (g44: to 24/5 by 51/26's drop into Bandits' Hollow)
                 if not reach(cur, entry, (d[0], d[1])):
                     continue
@@ -2183,7 +2194,7 @@ class Navigator:
             # which appears when they die, holds the Lily Sigil for 13/12's
             # door: with every door known the bot stood still for good).
             if cur != key and tuple(cur) not in self.dead_rooms and (any(not self.known(self.dest(cur, i, d))
-                                   and (self.later_ok is not False or self.dest(cur, i, d) not in LATER_ROOMS)
+                                   and (self.later_ok is not False or self.dest(cur, i, d) not in self.later_rooms())
                                    and (i not in r.unreachable or entry is not None)
                                    and reach(r, entry, (d[0], d[1]))
                                    for i, d in self.open_doors(r))
@@ -2196,7 +2207,7 @@ class Navigator:
                 return prev[step][1]
             for i, d in self.open_doors(r):
                 dest = self.dest(cur, i, d)
-                if not self.known(dest) or (dest in LATER_ROOMS and self.later_ok is False and dest != key):
+                if not self.known(dest) or (dest in self.later_rooms() and self.later_ok is False and dest != key):
                     continue
                 if cur == key and i in r.unreachable and (
                         here is None or self.find_path(r, here, [(d[0], d[1])]) is None):
@@ -2560,7 +2571,7 @@ class Navigator:
         """Boards, rides or leaves a cloudstone: only while it is docked."""
         nxt = self.path[0]
         if nxt[0] == "cs" and here[0] != "cs":
-            for bt, i, d, _ in BOARD_JUMPS.get(room.key, ()):
+            for bt, i, d, *_ in BOARD_JUMPS.get(room.key, ()):
                 if here == bt and nxt[1] == i:
                     return self.board_step(s, frame, room, here, nxt, d)
             for bt, i, *dly in BOARD_GRABS.get(room.key, ()):
@@ -2693,6 +2704,11 @@ class Navigator:
         return 0
 
     # -- crates ----------------------------------------------------------------
+    def later_rooms(self):
+        """LATER_ROOMS without those whose LATER_UNTIL items are carried."""
+        return {k for k in LATER_ROOMS
+                if not (k in LATER_UNTIL and all(i in self.items for i in LATER_UNTIL[k]))}
+
     def wanted_doors(self, key, room):
         """Doors worth opening a way to: to a room not visited yet."""
         return [(i, d) for i, d in self.open_doors(room) if not self.known(self.dest(key, i, d))]
