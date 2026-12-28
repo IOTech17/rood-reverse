@@ -120,6 +120,7 @@ HEAL_COOLDOWN = 600     # frames before trying again after a failed heal
 # HP to know whether the heal worked. (The COMMAND menu's ITEMS entry only
 # leads to equipment, so it cannot be used for this.)
 UI_FREE, UI_MENU, UI_SHORTCUT = 1, 5, 6
+UI_MESSAGE = 3            # a message box ("The door will not open from this side!")
 ROLE_LEVER = 8  # a lever is an actor with HP too (9/11): not an enemy
 HIDDEN_ROLE = 0x8000  # role bit: the game does not target it yet (146C.c);
                       # 14/0's Lizardmen until Ashley explores the room
@@ -2876,6 +2877,8 @@ class Bot:
             # miss (the reach shrinks: close in) and close the sphere.
             self.judge_attack(sum(e[1] for e in enemies), frame)
             return buttons("cross")
+        if ui == UI_MESSAGE:
+            self.nav.msg_frame = frame  # (a door refusal: navigator.DOOR_REFUSALS)
         if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking
                                                       and not breaking):
             # Cutscene, dialogue or a menu: advance it.

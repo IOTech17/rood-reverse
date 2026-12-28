@@ -650,6 +650,7 @@ class Navigator:
         self.frame = 0
         self.entered = 0          # frame the current room was entered
         self.door_press = None    # (door tile, frame) of the last Cross on a door step
+        self.msg_frame = -1       # last frame bot.py saw the message box (UI_MESSAGE)
         self.door_refused = collections.Counter()  # door tile -> messages after Cross, this visit
         self.riding = None        # ("cs", platform, stop) while on a cloudstone
         self.plan = None          # crate plan being carried out (see plan_crate)
@@ -1833,7 +1834,8 @@ class Navigator:
                 target = self.route_to_room(key, goal, here=here)
                 if target is not None:
                     break
-        if target is None and self.route_keep is not None and self.route_keep < len(room.doors):
+        if (target is None and self.route_keep is not None and self.route_keep < len(room.doors)
+                and self.route_keep not in room.failed_doors):
             # The door chosen before in this visit, while still in reach:
             # the nearest unfinished room can change with Ashley's tile
             # (15/6 Advent Ground: door 0 toward 15/12 from (11, 21), door
@@ -2159,8 +2161,11 @@ class Navigator:
         if self.step_start is not None and frame - self.frame > 2:
             self.step_start = (self.step_start[0], self.step_start[1] + frame - self.frame - 1)
             sk = self.step_start[0]
+            # Only with the message box up meanwhile (bot.py sets msg_frame;
+            # ngp14 32/6: an enemy out of reach restarted a fight every 83
+            # frames, each counted as a refusal).
             if (self.door_press is not None and sk == ("door", self.door_press[0])
-                    and self.frame - self.door_press[1] < 15):
+                    and self.frame - self.door_press[1] < 15 and self.msg_frame > self.frame):
                 t = self.door_press[0]
                 self.door_refused[t] += 1
                 self.door_press = None
@@ -2387,6 +2392,8 @@ class Navigator:
             # A closed door: Cross opens it when Ashley faces it (146C.c
             # func_80073AFC; a locked one only got here if open_doors found
             # its key or its "used" flag).
+            # (ngp14 32/6: given up, it stayed route_keep: chosen again
+            # 8600 times.)
             pad = CROSS
             self.door_press = (nxt, frame)
         if jump and not door:
