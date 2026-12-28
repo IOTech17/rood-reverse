@@ -286,6 +286,7 @@ FINISH_HP, FINISH_SHARE = 40, 0.2
 TARGET_STICK = 0.7      # a new nearest target must be this much nearer than the one fought
 CASTER_STICK = 15      # HP %: stay on the caster fought unless another is this much lower
 FIGHT_NO_DAMAGE = 9000  # frames of a fight with no enemy HP lost before leaving its enemies
+FIGHT_RESET_MIN = 600   # a fight with no kill resets the room's blocked steps only if this long
 FIGHT_GIVE_UP = 20000   # frames of a fight without a kill before leaving its enemies
 SHIELD_PROBE = 3000      # frames of a boss fight with the shield kept on
 SHIELD_FOE_HP = 300     # an enemy with this max HP: keep the shield on
@@ -722,10 +723,15 @@ class Bot:
                 self.untouchable.clear()
                 self.reach_floor = MIN_REACH
                 self.art_job = None
-                if room not in self.left_rooms:
+                if (room not in self.left_rooms
+                        and (self.last_kill >= self.fight_start
+                             or frame - self.fight_start >= FIGHT_RESET_MIN)):
                     # (Not for enemies left alone: 51/4's Imps came and went
                     # every ~100 frames, and each reset wiped the walk to the
-                    # door and its give-up timer for 260000 frames.)
+                    # door and its give-up timer for 260000 frames. Nor after
+                    # a short fight with no kill: ngp5, 32/3, a Crimson Blade
+                    # caster in a pit started 2300 fights of 170-290 frames,
+                    # each end un-blocking the tiles round the pits.)
                     self.nav.fight_over()
         if (self.untouchable and self.untouch_risk is not None
                 and (s.get("risk") or 0) <= self.untouch_risk - UNTOUCH_RISK_DROP):
