@@ -225,9 +225,23 @@ RECIPES = {
     # across the pit from the central block, whose -512 edge has a
     # cube-shaped hole at (6, 10) (-384). Walkthroughs: fill it with the
     # push crate for the runway, or "just eat a Faerie Wing and jump from
-    # where the push crate should go". The Faerie Wing way: item 345 in
-    # the hole, then a leap south.
-    (53, 31): [("runjump", (6, 10), (6, 15), 345)],
+    # where the push crate should go". The push crate's way round (guide:
+    # frictionless cube to the wall, the other on top; the rolling cube off
+    # the push crate into (2, 6), the second over it onto the floor; the
+    # push crate along the wall's edge, pushed in from the cube stack, into
+    # the hole): all 16 pushes as the guide (s5331, ngp12). The jump is
+    # still the Faerie Wing's (item 345: "improve jumps"): without one,
+    # off the filled hole at 18 a frame Ashley met the pier's face 140-270
+    # below its top (one guide casts Invigorate there too).
+    (53, 31): [("push", (7, 4), (7, 6), (7, 3)), ("push", (7, 7), (7, 6), (7, 8)),
+               ("push", (1, 6), (2, 6), (0, 6)), ("push", (2, 7), (2, 6), (2, 8)),
+               ("push", (2, 6), (2, 5), (2, 7)), ("push", (1, 6), (2, 6), (0, 6)),
+               ("push", (2, 6), (2, 7), (2, 5)), ("push", (2, 7), (3, 7), (1, 7)),
+               ("push", (3, 7), (4, 7), (2, 7)), ("push", (4, 7), (5, 7), (3, 7)),
+               ("push", (5, 7), (6, 7), (4, 7)), ("push", (6, 7), (7, 7), (5, 7)),
+               ("push", (7, 7), (7, 8), (7, 6)), ("push", (7, 8), (7, 9), (7, 7)),
+               ("push", (7, 9), (7, 10), (7, 8)), ("push", (7, 10), (6, 10), (8, 10)),
+               ("runjump", (6, 10), (6, 15), 345)],
     # 30/0 The Dark Coast: the narrow ledge (0, 8)-(0, 9) along the west
     # wall, 384 above the floor, past a dip (0, 6)-(0, 7) 128 lower.
     # Walkthrough: "jump from the very edge of the floor before it dips a
