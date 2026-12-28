@@ -1141,6 +1141,10 @@ class Navigator:
                         or room.height(x, z + dz) > low + CLIMB):
                     continue  # nor past a deep drop: the line between the centres
                     # crosses its corner (23/2: (2,17) -> (3,18) fell 576 into (3,17))
+                if any((d[0], d[1]) in ((x + dx, z), (x, z + dz)) for d in room.doors):
+                    continue  # nor past a door's corner: it leads out (40/23:
+                    # (8,14) -> (9,15) brushed door 1 at (8,15) and went to 40/13
+                    # every time, 890000 frames of ping-pong)
             up = room.height(x, z) - room.height(*nxt)  # > 0: nxt is higher
             if carrying and up > CARRY_CLIMB:
                 continue  # with a crate in his arms Ashley neither climbs nor jumps
