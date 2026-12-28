@@ -458,6 +458,7 @@ GAP_DOWN = 256          # deepest target below the start (40/23: onto a rock 128
 GAP_DROP = 128          # the tiles crossed are at least this much lower
 GAP_STILL = 3           # frames standing still at the edge before the jump
 GAP_AIR = 60            # frames from the jump to standing on the target (27 measured)
+GAP_LAND_ABOVE = 64     # Ashley this far above the target tile is still in the air
 GAP_FAILS = 3           # falls off one gap jump before it is blocked
 GAP_RETRY = 10          # frames after the press still on the start tile: not jumped
 # Ashley's facing for a straight jump along each world axis (measured in
@@ -1318,11 +1319,18 @@ class Navigator:
         g["jumped"] = frame
         return g["pad"] | SQUARE
 
-    def gap_air(self, frame, room, here):
+    def gap_air(self, frame, room, here, y=None):
         """A gap jump in the air: the same direction until Ashley lands on
         the target (a new direction mid-air bends the jump); short of it,
         the step is marked impassable."""
         g = self.gap
+        if (here == g["nxt"] and not g.get("board") and y is not None
+                and y < room.height(*here) - GAP_LAND_ABOVE and frame - g["jumped"] < GAP_AIR):
+            # Over the target but still high above it: let go and drop onto
+            # it (32/16: a diagonal jump down onto the -128 post, 330 above
+            # it, was taken as landed; the next jump's direction carried him
+            # past it into the water).
+            return 0
         if here == g["nxt"] or (g.get("board") and self.riding is not None):
             self.gap = None
             return None
@@ -2167,7 +2175,7 @@ class Navigator:
                 dx, dz = g["nxt"][0] - g["start"][0], g["nxt"][1] - g["start"][1]
                 if (s["pos"][0] - c[0]) * dx + (s["pos"][2] - c[2]) * dz >= 0:
                     g["over"] = True
-            pad = self.gap_air(frame, room, self.tile_of(s["pos"]) if self.riding else here)
+            pad = self.gap_air(frame, room, self.tile_of(s["pos"]) if self.riding else here, s["pos"][1])
             if pad is not None:
                 return pad
         if self.path and (self.path[0][0] == "cs" or here[0] == "cs"):
