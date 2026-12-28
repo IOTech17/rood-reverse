@@ -803,6 +803,12 @@ class Bot:
                 r.failed_doors.clear()
                 r.gap_fails.clear()
             self.nav.unlocked |= set(navigator.UNLOCKS.get(room, ()))
+            if self.nav.teleport_want is not None and getattr(self, "tp_job", None) is None:
+                # Chosen while the boss still barred the way (im10: 24/0's
+                # Djinn, "nothing left on foot" mid-fight; its death works
+                # 24/5's bridge, yet Ashley went on to 13/0).
+                self.nav.teleport_want = None
+                self.log(frame, "teleport dropped: the boss opened ways")
         if fight:
             self.fight_room = room
         self.in_fight = fight
