@@ -651,8 +651,10 @@ class Bot:
                 and frame - self.room_frame > ROOM_SETTLE and self.flee is None
                 and hp[0] < hp[1] * FLEE_BELOW
                 and not any(it[0] in CURE_ITEMS for it in s.get("items") or [])
-                and (s.get("mp") or [0])[0] < HEAL_SPELL_MP):
-            # No HP item, no MP for Heal, and hurt: get out and rest (MP and
+                and (s.get("mp") or [0])[0] < 2 * HEAL_SPELL_MP):
+            # No HP item, at most one Heal left (real1, 40/18: MP 6, a Heal
+            # at a time as MP came back, 28000 frames on the edge until two
+            # Ichthious killed him), and hurt: get out and rest (MP and
             # HP come back in the field; 40/2, 48/8: Ashley fought on with
             # nothing left and died). Back to the room he came from (its
             # enemies are dead) until rested (48/8: left alone, the
@@ -1604,9 +1606,13 @@ class Bot:
         until it falls (about 10 per 300 frames). Damage taken grows with
         RISK: the 50/6 Wyvern's Fire Breath (effect 95) did 321-356 at RISK
         36-45, on the PS1 as in the port, more than Ashley's 260 HP."""
-        if self.rest_risk is None or s.get("ui") != UI_FREE or "risk" not in s:
+        if s.get("ui") != UI_FREE or "risk" not in s:
             self.resting = None
             return None
+        # Without --rest-risk, only the weak rest below (real1: never
+        # rested, the first flee was never cleared and the next fight with
+        # no Heal left was fought to the death).
+        rest_risk = self.rest_risk if self.rest_risk is not None else 1 << 30
         mp, hp = s.get("mp") or [0, 0], s.get("hp") or [0, 1]
         ids = {i[0] for i in s.get("items") or []}
         # No HP item left: MP (Heal, 6 a cast) and HP come back while he
@@ -1625,7 +1631,7 @@ class Bot:
         plan = self.nav.plan
         breaking = (plan is not None and plan.get("phase") == "break"
                     and s["risk"] < BREAK_REST_RISK and not weak)
-        if ((s["risk"] <= self.rest_risk and not weak) or breaking or self.hostile(s, frame) or s.get("carrying")
+        if ((s["risk"] <= rest_risk and not weak) or breaking or self.hostile(s, frame) or s.get("carrying")
                 or tuple(s.get("room") or ()) in self.left_rooms  # still attacked there
                 # Nor with an enemy alive that the fight ignores (40/13: a
                 # Fire Elemental "out of reach" cast at Ashley while he rested).
