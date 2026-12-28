@@ -1198,6 +1198,13 @@ class Bot:
                 return 0
             step, item = plan[k]
             rows = {x[0]: (x[1], x[2]) for x in s.get("rows") or []}
+            if step == "items" and any(x[0] == 22 and len(x) > 3 and x[3] < 300
+                                       for x in s.get("rows") or []):
+                # A list tab remembered (the storage container left one:
+                # im5, 15/6, two equips failed): Right to OPTIONS
+                # (EQUIP/SETUP only), the tab bar's last.
+                self.equip_job[5] = frame
+                return buttons("right")
             # The item list's first row is item 20 too: wait for it at the
             # top (y 18), not the Items submenu's EQUIP (y 50).
             if (min(item, 24) if step == "item" else item) not in rows or (step == "item" and rows.get(20, (0,))[0] != 18):
