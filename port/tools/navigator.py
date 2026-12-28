@@ -68,6 +68,13 @@ LATER_ROOMS = {(51, 3), (28, 16), (55, 5), (55, 0), (51, 26)}
 # (51/4 Bandits' Hollow (0, 2) to 51/25: from the top Ashley dropped to the
 # floor to try it again, and was stuck down there).
 SHUT_DOORS = {(51, 4): ((0, 2),)}
+# Rooms whose far side is a dead end without an item: their recipe and these
+# doors wait for it. 53/21 The Laborer's Bonfire: past the island, 53/22
+# and the upper floor lead out only by the Melissa Sigil (474) door to
+# 53/23, and there is no save point (ngp11, New Game+: the sigil not got
+# yet, shut in the west part for 440000 frames). With it the walkthrough's
+# way (key_door_rooms brings Ashley back).
+ITEM_GATES = {(53, 21): (474, ((0, 11),))}
 # Boss rooms from the walkthroughs: bot.py readies Ashley in the rooms
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
@@ -1377,7 +1384,9 @@ class Navigator:
     def find_path1(self, room, start, goals, carrying=False):
         goals = set(goals)
         if room.traps:
-            path = self.bfs(room, start, goals, room.traps - goals, carrying)
+            # (never into a pit either: ngp11, 53/21 with its Paralysis
+            # trap known, the walk to the save point dropped into the pit)
+            path = self.bfs(room, start, goals - room.pits, (room.traps - goals) | room.pits, carrying)
             if path is not None:
                 return path
         # Across a trap panel only when there is no other way; never into
@@ -1580,6 +1589,9 @@ class Navigator:
             # one not locked (146C.c, the door search when Ashley steps on
             # a tile), so a later one is never used (15/6 -> 15/7 before
             # the Golem, -> 15/8 after).
+            gate = ITEM_GATES.get(tuple(room.key or ()))
+            if gate is not None and gate[0] not in self.items and (d[0], d[1]) in gate[1]:
+                continue
             if flag_locked(d) or tuple(d[:3]) in taken or (d[0], d[1]) in SHUT_DOORS.get(tuple(room.key or ()), ()):
                 continue
             taken.add(tuple(d[:3]))
@@ -2634,6 +2646,9 @@ class Navigator:
     def recipe_steps(self, key, room):
         """The room's recipe: by the door tile Ashley came in by, else RECIPES."""
         if tuple(key) in FINAL_ROOMS and not self.final_ok:
+            return ()
+        gate = ITEM_GATES.get(tuple(key))
+        if gate is not None and gate[0] not in self.items and room.entry_door not in gate[1]:
             return ()
         return RECIPES_FROM.get((tuple(key), room.entry_door), RECIPES.get(tuple(key), ()))
 
