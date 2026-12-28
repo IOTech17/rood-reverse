@@ -2587,8 +2587,17 @@ class Navigator:
         if g["t0"] is None:
             if math.hypot(p[0] - cx, p[2] - cz) > 12:
                 return self.move_toward(s, frame, cx, cz) if frame % 4 else 0
-            if c[8][0][1] != c[8][1][1] and not (c[3] and abs(c[1] - c[8][nxt[2]][1] // 4096) < 24):
-                return 0  # a lift (24/2): jump while it waits at the stop boarded
+            w = [v // 4096 for v in c[8][nxt[2]][:3]]
+            if c[8][0][1] != c[8][1][1] and not ((c[3] or c[:3] == w) and abs(c[1] - w[1]) < 24):
+                # A lift (24/2): jump while it waits at the stop boarded.
+                # One waiting for a rider has its flag at 0, resting right
+                # at the stop (im9: 24/13's lift up to 23/5; Ashley stood
+                # under it for 1430000 frames).
+                if frame - g.setdefault("wait0", frame) > PLATFORM_TIMEOUT:
+                    room.blocked_steps.add((here, nxt))
+                    self.log(frame, "cloudstone over %s never came to its stop: given up" % (ctile,))
+                    self.goal, self.path, self.gap = None, [], None
+                return 0
             g["t0"] = frame
             return 0
         t = frame - g["t0"]
