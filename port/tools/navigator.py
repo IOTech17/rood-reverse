@@ -584,7 +584,10 @@ class Room:
 
     def height(self, x, z):
         """Height Ashley stands at on a tile (negative is up), crates included."""
-        v = self.heights[z * self.w + x] & 0x7FFF if self.heights else 0
+        # (Off the map: a tile from the room before, just after a teleport;
+        # ngp8, 51/4: IndexError in plan_push.)
+        inside = self.heights and 0 <= x < self.w and 0 <= z < self.h
+        v = self.heights[z * self.w + x] & 0x7FFF if inside else 0
         if v >= 0x4000:
             v -= 0x8000
         return v - self.objects.get((x, z), 0)
