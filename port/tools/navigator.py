@@ -74,7 +74,18 @@ SHUT_DOORS = {(51, 4): ((0, 2),)}
 # 53/23, and there is no save point (ngp11, New Game+: the sigil not got
 # yet, shut in the west part for 440000 frames). With it the walkthrough's
 # way (key_door_rooms brings Ashley back).
-ITEM_GATES = {(53, 21): (474, ((0, 11),))}
+# 53/28 Dust Shall Eat the Days: its cloudstone jump south is one-way into
+# 53/29-53/31 (no save point), whose way out, 53/31's pier, needs a Faerie
+# Wing (345; ngp12, New Game+: none left, shut in). A third field: the
+# gate is off once that room is known (beyond the pocket).
+ITEM_GATES = {(53, 21): (474, ((0, 11),)), (53, 28): (345, ((2, 13),), (30, 0))}
+# Where a recipe's item is won when none is carried: rooms whose enemies
+# drop it, gone round in turn (they come back when Ashley comes in again).
+# Faerie Wing (345): "Win these from the Ichthious and Basilisk in the
+# Snowfly Forest" (guide): 40/1 Which Way Home (Basilisks), 40/5 The
+# Birds and the Bees (Ichthious). (ngp12, New Game+: the one wing went at
+# 51/7, 53/31's jump needs another.)
+ITEM_FARMS = {345: ((40, 1), (40, 5))}
 # Boss rooms from the walkthroughs: bot.py readies Ashley in the rooms
 # next to them (shield on, HP up) until the boss there is beaten.
 # 50/6: the Wyvern's Fire Breath, 266-299 without a shield, took all of
@@ -649,6 +660,8 @@ class Navigator:
         self.max_up = JUMP        # highest step a path may take (CLIMB: no jumps)
         self.items = set()        # ids of the misc items carried (keys, sigils)
         self.break_failed = False  # a crate plan timed out striking a crate
+        self.farm = None           # (item, room needing it): ITEM_FARMS rounds until it is carried
+        self.farm_back = None      # the room to go back to once the farmed item is carried
         self.want_item = None      # an item id for bot.py to use (a "runjump" step: Faerie Wing)
         self.item_used = None      # (item, frame) when it was used
         self.flags = b""          # vs_main_stateFlags (the state sends them on change)
@@ -803,6 +816,9 @@ class Navigator:
                 # try them again (opened ones are skipped by their flag).
                 self.log(s["frame"], "got the Chest Key: retrying %d chests" % len(self.chests_done))
                 self.chests_done.clear()
+            if self.farm is not None and self.farm[0] in items and self.farm[0] not in self.items:
+                self.log(self.frame, "item %d won: back to zone %d room %d" % ((self.farm[0],) + self.farm[1]))
+                self.farm_back, self.farm = self.farm[1], None
             self.items = items
         if s.get("flags"):
             self.flags = bytes.fromhex(s["flags"])
@@ -1603,8 +1619,8 @@ class Navigator:
             # one not locked (146C.c, the door search when Ashley steps on
             # a tile), so a later one is never used (15/6 -> 15/7 before
             # the Golem, -> 15/8 after).
-            gate = ITEM_GATES.get(tuple(room.key or ()))
-            if gate is not None and gate[0] not in self.items and (d[0], d[1]) in gate[1]:
+            gate = self.gate_of(room.key)
+            if gate is not None and (d[0], d[1]) in gate[1]:
                 continue
             if flag_locked(d) or tuple(d[:3]) in taken or (d[0], d[1]) in SHUT_DOORS.get(tuple(room.key or ()), ()):
                 continue
@@ -1719,6 +1735,34 @@ class Navigator:
         if self.later_ok is not False and self.frame - self.later_ok > RETRY_EVERY:
             self.later_ok = False
         target = None
+        if self.farm_back == tuple(key):
+            self.farm_back = None
+        farm_goals = ([g for g in ITEM_FARMS[self.farm[0]] if g != tuple(key)] if self.farm is not None
+                      else [self.farm_back] if self.farm_back is not None else [])
+        if self.teleport_want is not None:
+            farm_goals = []  # (on the way to a save point: 53/29 <-> 53/31 ping-pong otherwise)
+        for goal in farm_goals:
+            target = self.route_to_room(key, goal, here=here)
+            if target is not None:
+                break
+        if target is None and farm_goals and self.teleport_want is None and self.save_points \
+                and self.frame - self.stall_tp_frame > RETRY_EVERY:
+            self.stall_tp_frame = self.frame
+            tp = self.teleport_plan(key, farm_goals)
+            if tp is not None:
+                self.teleport_want = tp
+                self.log(self.frame, "to zone %d room %d (%s): teleport to save point %d" % (
+                    farm_goals[0] + ("for item %d" % self.farm[0] if self.farm else "back", tp)))
+                return self.choose_goal(key, room, here)
+        if target is not None:
+            d = room.doors[target]
+            path = self.find_path(room, here, [(d[0], d[1])])
+            if path is not None:
+                return ("door", target), path
+            self.route_want = target  # (a crate plan toward it first, as below)
+            if self.try_plan(key, room, here):
+                return ("plan",), []
+            target = None
         # A door locked by a key or sigil Ashley carries, into a room not
         # visited yet: where the walkthrough goes next (g41: with the
         # Laurel Sigil carried, 24/5's door to the Arch Dragon never came
@@ -1940,13 +1984,18 @@ class Navigator:
             r = self.rooms[cur]
             if entry is None or entry == door or not r.w:
                 return True
-            if (cur, entry) == start and r.recipe_step < len(self.recipe_steps(cur, r)):
+            # (not while its recipe waits for a farmed item: 53/31's pier,
+            # routed through, ping-pong with 53/29)
+            waits = self.farm is not None and self.farm[1] == tuple(cur)
+            if (cur, entry) == start and not waits and r.recipe_step < len(self.recipe_steps(cur, r)):
                 # Here with a recipe to do: choose_goal runs it toward the
                 # door (23/1 from 24/9: only the door back looked reachable,
                 # out and in again for good).
                 return True
-            if (((tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES)
-                    and tuple(cur) not in self.plan_failed
+            steps = RECIPES_FROM.get((tuple(cur), entry), RECIPES.get(tuple(cur), ()))
+            gate = self.gate_of(cur)
+            if (steps and not (gate is not None and entry not in gate[1])
+                    and tuple(cur) not in self.plan_failed and not waits
                     and (tuple(cur) not in FINAL_ROOMS or self.final_ok)):
                 # (unless given up in this run, as route_to_unfinished: g43,
                 # the key-door route to 24/5 went through 53/12's door 0
@@ -2657,12 +2706,24 @@ class Navigator:
                                       if self.plan["breaks"] else ""))
         return True
 
+    def gate_of(self, key):
+        """The room's ITEM_GATES entry while it holds (item not carried, the
+        room beyond not known yet), else None."""
+        gate = ITEM_GATES.get(tuple(key or ()))
+        if gate is None or gate[0] in self.items or (len(gate) > 2 and self.known(gate[2])):
+            return None
+        return gate
+
     def recipe_steps(self, key, room):
         """The room's recipe: by the door tile Ashley came in by, else RECIPES."""
         if tuple(key) in FINAL_ROOMS and not self.final_ok:
             return ()
-        gate = ITEM_GATES.get(tuple(key))
-        if gate is not None and gate[0] not in self.items and room.entry_door not in gate[1]:
+        gate = self.gate_of(key)
+        if gate is not None and room.entry_door not in gate[1]:
+            if gate[0] in ITEM_FARMS and self.farm is None and self.farm_back is None:
+                self.farm = (gate[0], tuple(key))
+                self.log(self.frame, "zone %d room %d waits for item %d: to %s for it"
+                         % (tuple(key) + (gate[0], ITEM_FARMS[gate[0]])))
             return ()
         return RECIPES_FROM.get((tuple(key), room.entry_door), RECIPES.get(tuple(key), ()))
 
@@ -2673,6 +2734,15 @@ class Navigator:
         if room.recipe_step >= len(steps):
             if room.recipe_starts < RECIPE_STARTS:
                 room.recipe_starts = 0  # finished: the next visit starts afresh
+            return None
+        need = [st[3] for st in steps if st[0] == "runjump" and st[3] not in self.items
+                and st[3] in ITEM_FARMS]
+        if need and room.recipe_step == 0:
+            # Its item first (the pushes would be undone by the way there)
+            if self.farm is None:
+                self.farm = (need[0], tuple(key))
+                self.log(self.frame, "crate recipe of zone %d room %d needs item %d: to %s for it"
+                         % (tuple(key) + (need[0], ITEM_FARMS[need[0]])))
             return None
         if room.recipe_step == 0:
             room.recipe_starts += 1
