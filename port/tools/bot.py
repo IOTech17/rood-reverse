@@ -2138,9 +2138,12 @@ class Bot:
             if self.nav.riding is not None and self.nav.goal == ("tile", known):
                 return self.nav.explore(s, frame)  # on the lift, below
             path = self.nav.find_path(room, here, [known])
-            if path and any(st[0] == "cs" for st in path):
+            if path and self.jumps_in(here, path):
                 # By a cloudstone (25/4 The Atrium: the circle up the
-                # elevator): the navigator rides it; this walk cannot.
+                # elevator) or a gap jump (ngp10, 53/21: this walk went
+                # straight at the island across the pit, fell in, the
+                # crates came back, 440000 frames): the navigator rides or
+                # jumps it; this walk cannot.
                 if self.nav.goal != ("tile", known) or not self.nav.path:
                     self.nav.goal, self.nav.path, self.nav.step_start = ("tile", known), path, None
                 return self.nav.explore(s, frame)
@@ -2183,10 +2186,23 @@ class Bot:
             if path:
                 if self.nav.camera() is None:
                     return self.nav.probe(s, frame)
+                if self.jumps_in(here, path):
+                    # (ngp11, 53/21: this walk too went straight into the pit)
+                    if self.nav.goal != ("tile", t) or not self.nav.path:
+                        self.nav.goal, self.nav.path, self.nav.step_start = ("tile", t), path, None
+                    return self.nav.explore(s, frame)
                 return self.nav.move_toward(s, frame, path[0][0] * 128 + 64,
                                             path[0][1] * 128 + 64)
             self.save_seek.add(t)  # unreachable: do not try it again
         return None
+
+    @staticmethod
+    def jumps_in(here, path):
+        """A path with a cloudstone ride or a gap jump (a step past the next
+        tile): one for the navigator, not a straight walk."""
+        prev = [here] + path[:-1]
+        return any(st[0] == "cs" or (a[0] != "cs" and max(abs(st[0] - a[0]), abs(st[1] - a[1])) > 1)
+                   for a, st in zip(prev, path))
 
     def store_plan(self, s):
         """What to put in the container: [(category tab, [list rows,
