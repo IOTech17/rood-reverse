@@ -102,6 +102,13 @@ bool read_num(const std::string& path, long* v);
 // one edit group (undo, saved with the room). False if it has no record.
 bool scene_move(const std::string& entity, int x, int z);
 
+// Free camera (camera.cpp): its checkbox (Frame window), its mouse and
+// keys over the Game panel, and whether it holds the keys from the game.
+void camera_ui();
+void camera_input(bool gamePanelHovered);
+bool camera_captures_keys();
+void camera_test_setup();
+
 // Outliner and Details windows (outliner.cpp).
 void outliner_window(bool* show);
 void details_window(bool* show);

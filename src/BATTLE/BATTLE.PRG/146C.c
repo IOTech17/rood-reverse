@@ -315,6 +315,8 @@ int firstPersonRendering;
 D_800F19CC_t* D_800F19CC;
 
 #ifdef PLATFORM_PC
+int pc_editor_camera(int* position, int* lookAt); /* port/include/psxsys/pc_editor.h */
+
 /* Port test bot (port/game/bot_state.c): the chain/defense ability timing
  * of the current attack. valid() checks the pointer is in game RAM. Fills
  * out[] with unk0 (hits in the chain so far), battleAbilityTimer,
@@ -8204,6 +8206,14 @@ void vs_battle_updateViewMatrix(void)
     MATRIX roll;
     UNUSED int _[8];
     vs_Scratch* scratch = &vs_scratch;
+#ifdef PLATFORM_PC
+    /* The editor's free camera (port/editor/camera.cpp): the view is built
+     * from it, then the game's camera is put back. */
+    VECTOR pcGamePosition = scratch->camera.position;
+    VECTOR pcGameLookAt = scratch->camera.lookAt;
+    int pcFreeCamera =
+        pc_editor_camera((int*)&scratch->camera.position, (int*)&scratch->camera.lookAt);
+#endif
 
     setVector(&delta, (scratch->camera.position.vx - scratch->camera.lookAt.vx) / ONE,
         (scratch->camera.lookAt.vy - scratch->camera.position.vy) / ONE,
@@ -8243,6 +8253,12 @@ void vs_battle_updateViewMatrix(void)
     scratch->viewMatrix.t[0] = scratch->viewMatrix.t[0] * scratch->camera.farClip / ONE;
     scratch->viewMatrix.t[1] = scratch->viewMatrix.t[1] * scratch->camera.farClip / ONE;
     scratch->viewMatrix.t[2] = scratch->viewMatrix.t[2] * scratch->camera.farClip / ONE;
+#ifdef PLATFORM_PC
+    if (pcFreeCamera) {
+        scratch->camera.position = pcGamePosition;
+        scratch->camera.lookAt = pcGameLookAt;
+    }
+#endif
 }
 
 void vs_battle_lookAt(VECTOR* from, VECTOR* to, MATRIX* mat)

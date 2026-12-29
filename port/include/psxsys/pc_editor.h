@@ -51,6 +51,12 @@ typedef struct PcEditorHost {
     int aspectW, aspectH;
 } PcEditorHost;
 
+/* Free camera: called by the game when it builds its view (146C.c
+ * vs_battle_updateViewMatrix). position, lookAt: its camera (VECTOR, world
+ * units * ONE). Returns 1 after writing the editor's camera there; the game
+ * then restores its own after building the view. */
+PC_EDITOR_API int pc_editor_camera(int* position, int* lookAt);
+
 /* 0 if the editor cannot start (the game runs without it). renderer NULL:
  * an OpenGL 3.3 window, its context current. */
 PC_EDITOR_API int pc_editor_init(SDL_Window* window, SDL_Renderer* renderer, const PcEditorHost* host);

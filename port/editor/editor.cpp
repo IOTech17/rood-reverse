@@ -157,9 +157,11 @@ void game_panel(uintptr_t game, int w, int h)
             ImGui::SetCursorPos(ImVec2(pos.x + (avail.x - dw) * 0.5f, pos.y + (avail.y - dh) * 0.5f));
             ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image(ImTextureRef((ImTextureID)game), ImVec2(dw, dh));
+            bool hovered = ImGui::IsItemHovered();
             if (!ed::pick_draw(host, origin, ImVec2(dw, dh), w, h)) {
                 ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
             }
+            ed::camera_input(hovered);
         }
     }
     ImGui::End();
@@ -183,6 +185,7 @@ void frame_window()
         }
         ImGui::EndDisabled();
         ImGui::TextDisabled("Editor %.0f fps", ImGui::GetIO().Framerate);
+        ed::camera_ui();
         ed::markers_toggles();
         ed::pick_toggle(host);
     }
@@ -363,7 +366,7 @@ extern "C" int pc_editor_event(const SDL_Event* e)
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_TEXT_INPUT:
-        return io.WantCaptureKeyboard || io.WantTextInput;
+        return io.WantCaptureKeyboard || io.WantTextInput || ed::camera_captures_keys();
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -429,6 +432,8 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ed::room_window(&showRoom, host);
     ed::outliner_window(&showOutliner);
     ed::details_window(&showDetails);
+    static bool cameraSetup = (ed::camera_test_setup(), true);
+    (void)cameraSetup;
     static const char* testSelect = SDL_getenv("VS_EDITOR_SELECT"); // QA: select this path
     if (testSelect != nullptr) {
         ed::scene_select(testSelect);
