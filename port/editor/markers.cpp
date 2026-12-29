@@ -18,6 +18,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -40,6 +41,17 @@ struct Drag {
 } drag;
 const char* const kMoveFields[8] = { ".position.vx", ".position.vy", ".position.vz", ".lastPosition.vx",
     ".lastPosition.vy", ".lastPosition.vz", ".currentTile.x", ".currentTile.z" };
+
+// Move handles on the selected actor: an arrow along world X and one along
+// Z; dragging one moves the actor along it (Ctrl: snapped to tile centres).
+struct Axis {
+    int axis = -1; // 0 x, 1 z: the handle being dragged
+    std::string entity;
+    int x0, z0;    // the position when the drag started
+    ImVec2 mouse0; // the pointer then
+    ImVec2 dir;    // the handle on the screen: pixels per kHandle world units
+} axisDrag;
+const int kHandle = 256;
 
 bool show[MK_COUNT] = { true, true, true, true, SDL_getenv("VS_EDITOR_LIGHT") != nullptr };
 const char* const kindNames[MK_COUNT] = { "Actors", "Objects", "Chests", "Doors", "Light" };
@@ -152,7 +164,6 @@ void scene_collect(std::vector<SceneObject>& out)
             m.label = "Object " + std::to_string(i);
             snprintf(p, sizeof p, "D_800F45E0[%d]*", i);
             m.path = p;
-            m.entity = m.path + ".unk0";
             out.push_back(m);
         }
     }
@@ -465,7 +476,72 @@ void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
             dl->AddText(p, col, m.label.c_str());
         }
     }
+    // The selected actor's handles.
+    int hoverAxis = -1;
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const Marker& m = ms[i];
+        if (!visible[i] || m.path != selectedPath || m.kind != MK_ACTOR || drag.active) {
+            continue;
+        }
+        static const ImU32 axisColours[2] = { IM_COL32(255, 80, 80, 255), IM_COL32(80, 140, 255, 255) };
+        for (int a = 0; a < 2; ++a) {
+            float ex, ey;
+            if (!project(host, m.x + (a == 0 ? kHandle : 0), m.y, m.z + (a == 1 ? kHandle : 0), &ex, &ey)) {
+                continue;
+            }
+            ImVec2 end(origin.x + ex * kx, origin.y + ey * ky);
+            ImVec2 d(end.x - at[i].x, end.y - at[i].y);
+            float len2 = d.x * d.x + d.y * d.y;
+            if (len2 < 1.0f) {
+                continue;
+            }
+            // the pointer's distance to the handle
+            float t = ((mouse.x - at[i].x) * d.x + (mouse.y - at[i].y) * d.y) / len2;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            float px = at[i].x + d.x * t - mouse.x, py = at[i].y + d.y * t - mouse.y;
+            bool hot = axisDrag.axis == a || (axisDrag.axis < 0 && hoveredPanel && px * px + py * py < 36.0f && t > 0.15f);
+            if (hot && axisDrag.axis < 0) {
+                hoverAxis = a;
+            }
+            dl->AddLine(at[i], end, axisColours[a], hot ? 4.0f : 2.5f);
+            float l = sqrtf(len2);
+            ImVec2 u(d.x / l, d.y / l), n(-u.y, u.x);
+            dl->AddTriangleFilled(ImVec2(end.x + u.x * 10, end.y + u.y * 10), ImVec2(end.x + n.x * 5, end.y + n.y * 5),
+                ImVec2(end.x - n.x * 5, end.y - n.y * 5), axisColours[a]);
+            if (hot && axisDrag.axis < 0 && ImGui::IsMouseClicked(0)) {
+                axisDrag.axis = a;
+                axisDrag.entity = m.entity;
+                axisDrag.x0 = m.x;
+                axisDrag.z0 = m.z;
+                axisDrag.mouse0 = mouse;
+                axisDrag.dir = d;
+                edit_group_begin();
+            }
+        }
+    }
     dl->PopClipRect();
+    if (axisDrag.axis >= 0) {
+        ImVec2 d = axisDrag.dir;
+        float moved = ((mouse.x - axisDrag.mouse0.x) * d.x + (mouse.y - axisDrag.mouse0.y) * d.y)
+            / (d.x * d.x + d.y * d.y) * kHandle;
+        int x = axisDrag.x0, z = axisDrag.z0;
+        int& v = axisDrag.axis == 0 ? x : z;
+        v += (int)lrintf(moved);
+        if (ImGui::GetIO().KeyCtrl) {
+            v = (v & ~127) + 64; // the tile's centre
+        }
+        scene_move(axisDrag.entity, x, z);
+        ImGui::SetTooltip("%s %d%s", axisDrag.axis == 0 ? "x" : "z", v, ImGui::GetIO().KeyCtrl ? " (tile centre)" : "");
+        if (!ImGui::IsMouseDown(0)) {
+            edit_group_end();
+            axisDrag.axis = -1;
+        }
+        return;
+    }
+    if (hoverAxis >= 0) {
+        ImGui::SetTooltip("drag: move along %s (Ctrl: snap to tile centres)", hoverAxis == 0 ? "x" : "z");
+        return;
+    }
     // Dragging an actor: it follows the pointer on the floor (its height
     // from the tile it is over); on release the move becomes one edit group
     // (undo, saved with the room).

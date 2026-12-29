@@ -81,7 +81,8 @@ void pick_set_enabled(const PcEditorHost& host, bool on);
 // The room's objects (markers.cpp): what the markers, the Outliner and the
 // Details window show. path is the object's data (opened in the Inspector,
 // named by edits); entity, when set, its position record (EntityBase:
-// position, lastPosition, currentTile), which a move writes.
+// position, lastPosition, currentTile), which a move writes: actors only
+// (a crate also changes the floor heights of its tiles).
 enum SceneKind { SK_ACTOR, SK_OBJECT, SK_CHEST, SK_DOOR, SK_KINDS };
 struct SceneObject {
     int kind;

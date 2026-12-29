@@ -16,6 +16,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace ed {
 
@@ -26,6 +27,7 @@ bool fromGame = true; // take the game's camera at the next frame
 float pos[3];
 float yaw, pitch; // radians: yaw 0 looks along +z, pitch > 0 looks up
 bool looking;     // right mouse button held over the Game panel
+bool followSelected; // QA: VS_EDITOR_CAMERA=selected
 
 const float kOne = 4096.0f; // the game's camera vectors are world units * ONE
 
@@ -96,12 +98,19 @@ void camera_input(bool hovered)
     }
 }
 
-// QA: VS_EDITOR_CAMERA="x,y,z,yaw,pitch" (degrees) turns the free camera on there.
+// QA: VS_EDITOR_CAMERA="x,y,z,yaw,pitch" (degrees) turns the free camera on
+// there; "selected": above and behind the selected object, looking down.
 void camera_test_setup()
 {
     const char* e = SDL_getenv("VS_EDITOR_CAMERA");
     float y, p;
-    if (e != nullptr && sscanf(e, "%f,%f,%f,%f,%f", &pos[0], &pos[1], &pos[2], &y, &p) == 5) {
+    if (e != nullptr && strcmp(e, "selected") == 0) {
+        on = true;
+        fromGame = false;
+        followSelected = true;
+        yaw = 0.0f;
+        pitch = -55.0f * 3.14159265f / 180.0f;
+    } else if (e != nullptr && sscanf(e, "%f,%f,%f,%f,%f", &pos[0], &pos[1], &pos[2], &y, &p) == 5) {
         yaw = y * 3.14159265f / 180.0f;
         pitch = p * 3.14159265f / 180.0f;
         on = true;
@@ -128,6 +137,17 @@ extern "C" PC_EDITOR_API int pc_editor_camera(int* position, int* lookAt)
         yaw = atan2f(dx, dz);
         pitch = atan2f(-dy, sqrtf(dx * dx + dz * dz));
         fromGame = false;
+    }
+    if (followSelected) {
+        std::vector<SceneObject> all;
+        scene_collect(all);
+        for (const SceneObject& o : all) {
+            if (o.path == scene_selected()) {
+                pos[0] = (float)o.x;
+                pos[1] = (float)o.y - 1100.0f;
+                pos[2] = (float)o.z - 770.0f;
+            }
+        }
     }
     float d[3];
     dir(d);
