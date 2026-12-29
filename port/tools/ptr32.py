@@ -28,6 +28,8 @@ this rewrite makes the game code see exactly the PS1 sizes:
        local aggregate, which clang also emits as static data): those
        leaves are 0 in the data and assigned by a constructor (file scope),
        on first use (static locals) or right after the declaration (locals).
+  4. File-scope static variables get __attribute__((used)): clang drops
+     unused ones even at -O0, GCC (the 32-bit build) keeps them.
 
 The 32-bit and 64-bit builds' layouts can be compared with the editor's
 type database (port/tools/typedb.py): every game structure must match.
@@ -228,6 +230,7 @@ def rewrite(text, args):
     typedefs = set()
     calls, inits, derefs, conds, varargs = [], [], [], [], []
     native = set()  # `*` tokens of parameters and return values
+    keep = set()  # starts of file-scope static variable declarations
     at_tok = {t.start: i for i, t in enumerate(toks)}
 
     def fn_return_star(c):
@@ -332,6 +335,8 @@ def rewrite(text, args):
             if i is not None:
                 native.add(i)
         elif k == K.VAR_DECL:
+            if fn_depth == 0 and c.storage_class == ci.StorageClass.STATIC:
+                keep.add(c.extent.start.offset)
             init = None
             for ch in c.get_children():
                 # the initializer follows `=` (other expressions are array sizes)
@@ -374,6 +379,12 @@ def rewrite(text, args):
         off = toks[i].end
         if not in_system(off):
             add(off, 0, PTR)
+    # clang drops unused static variables even at -O0 (GCC keeps them): the
+    # decomp's unused data would be missing from the editor's globals and
+    # from edit layers that name it.
+    for off in keep:
+        if not in_system(off):
+            add(off, 0, "__attribute__((used)) ", 2)
     # Every pointer that is dereferenced (*p, p->f, p[i]) or called is turned
     # into a host pointer first: clang cannot copy aggregates or call through
     # __ptr32 pointers, so memory is only reached through host pointers.
