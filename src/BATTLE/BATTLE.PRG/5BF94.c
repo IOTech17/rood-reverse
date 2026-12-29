@@ -8279,7 +8279,7 @@ void effectCommandPlayActorAnimation(EffectInstance* instance, u_char animation)
 void effectCommandUnlockMapLock(EffectInstance* instance)
 {
     if (instance->unkD1C.unk18.type == 5) {
-        func_8006CE70(&instance->unkD1C.unk18.value.position);
+        unlockMapLock(&instance->unkD1C.unk18.value.position);
     }
 }
 

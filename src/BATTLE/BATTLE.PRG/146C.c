@@ -1882,7 +1882,7 @@ void func_8006CDD8(SVECTOR* arg0)
 
 void func_8006CE50(void) { setCloudstoneFreezeTimer(0xB4); }
 
-void func_8006CE70(SVECTOR* arg0)
+void unlockMapLock(SVECTOR* arg0)
 {
     int sp10;
     MpdRoomSectionA* temp_v0;
@@ -18693,7 +18693,7 @@ VS_HIDDEN(stopActorTrails);
 VS_HIDDEN(func_8006C84C);
 VS_HIDDEN(func_8006CDD8);
 VS_HIDDEN(func_8006CE50);
-VS_HIDDEN(func_8006CE70);
+VS_HIDDEN(unlockMapLock);
 VS_HIDDEN(setUiHidden);
 VS_HIDDEN(func_8006F450);
 VS_HIDDEN(func_8007A824);

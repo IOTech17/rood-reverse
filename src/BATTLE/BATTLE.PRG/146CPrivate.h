@@ -13,7 +13,7 @@ void stopActorTrails(int, int);
 int func_8006C84C(int);
 void func_8006CDD8(SVECTOR*);
 void func_8006CE50(void);
-void func_8006CE70(SVECTOR*);
+void unlockMapLock(SVECTOR*);
 int setUiHidden(int);
 void func_8006F450(SVECTOR* position);
 void func_8007A824(void* prim);
