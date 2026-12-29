@@ -41,6 +41,11 @@ typedef struct PcEditorHost {
      * an RGBA8 texture from packed 0xRRGGBBAA words; *allocated keeps its
      * size between calls. Returns the texture for ImGui. */
     uintptr_t (*texture_rgba)(uintptr_t tex, int w, int h, const void* rgba, int* allocated);
+    /* OpenGL renderer (NULL otherwise): the texture pack name of the texels
+     * u0..u1, v0..v1 of a page (VRAM x, y; depth 0 4-bit, 1 8-bit, 2 15-bit)
+     * with the CLUT at clutX, clutY; 0 if unknown (pc_texpack.h). */
+    int (*texture_name)(int pageX, int pageY, int depth, int clutX, int clutY, int u0, int v0, int u1, int v1,
+        char* out, int size);
 } PcEditorHost;
 
 /* 0 if the editor cannot start (the game runs without it). renderer NULL:

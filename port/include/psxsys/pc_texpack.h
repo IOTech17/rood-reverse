@@ -42,6 +42,9 @@ void pc_texpack_dirs(const char* dump, const char* pack);
 unsigned pc_texpack_find(int x, int y, int w, int h, uint64_t hash, int depth, int clutX, int clutY,
     unsigned* palette);
 
+/* The name (without .png) of that texture. */
+void pc_texpack_name(char* out, int size, uint64_t hash, int depth, int clutX, int clutY);
+
 /* Content hash of VRAM words (rows of w words from x, y). */
 uint64_t pc_texpack_hash(int x, int y, int w, int h);
 

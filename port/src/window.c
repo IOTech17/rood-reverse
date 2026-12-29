@@ -251,7 +251,7 @@ int pc_window_open(void)
     {
         PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file,
             pc_state_request_save, pc_gte_ctrl, pick_enable, pick_at,
-            glContext ? pc_present_gl_texture_rgba : NULL };
+            glContext ? pc_present_gl_texture_rgba : NULL, pc_gpu_gl_on ? pc_gpu_gl_texture_name : NULL };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {

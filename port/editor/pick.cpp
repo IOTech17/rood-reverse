@@ -116,7 +116,7 @@ bool decode(const uint32_t* w, Prim* p)
     return false;
 }
 
-std::string describe(uintptr_t at, const Prim& p)
+std::string describe(const PcEditorHost& host, uintptr_t at, const Prim& p)
 {
     char b[512];
     int n = snprintf(b, sizeof b, "%s\ncommand at 0x%08llX\ncolour %06X", p.kind.c_str(), (unsigned long long)at,
@@ -138,6 +138,12 @@ std::string describe(uintptr_t at, const Prim& p)
             n += snprintf(b + n, sizeof b - n, "\ntexture page: the current draw mode");
         }
         n += snprintf(b + n, sizeof b - n, "\ntexture box u %d..%d, v %d..%d", u0, u1, v0, v1);
+        char name[80];
+        if (p.tpage >= 0 && host.texture_name != nullptr
+            && host.texture_name((p.tpage & 0xF) * 64, ((p.tpage >> 4) & 1) * 256, ((p.tpage >> 7) & 3) == 3 ? 2 : (p.tpage >> 7) & 3,
+                p.clutX, p.clutY, u0, v0, u1, v1, name, (int)sizeof name)) {
+            n += snprintf(b + n, sizeof b - n, "\ntexture pack name %s.png", name);
+        }
     }
     return b;
 }
@@ -186,7 +192,7 @@ void pick_toggle(const PcEditorHost& host)
     if (enabled && pinned != 0) {
         Prim p;
         if (decode(pinnedWords, &p)) {
-            ImGui::TextUnformatted(describe(pinned, p).c_str());
+            ImGui::TextUnformatted(describe(host, pinned, p).c_str());
         }
     }
 }
@@ -219,7 +225,7 @@ bool pick_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, 
             ImGui::SetTooltip("pixel %d,%d: an image upload or copy (a movie, a picture)", px, py);
         } else if (fetch(at, words) && decode(words, &p)) {
             outline(dl, origin, kx, ky, p, IM_COL32(255, 255, 255, 255));
-            ImGui::SetTooltip("pixel %d,%d\n%s", px, py, describe(at, p).c_str());
+            ImGui::SetTooltip("pixel %d,%d\n%s", px, py, describe(host, at, p).c_str());
             if (ImGui::IsMouseClicked(0)) {
                 pinned = at;
                 memcpy(pinnedWords, words, sizeof words);
@@ -243,7 +249,7 @@ std::string pick_describe(const PcEditorHost& host, int x, int y, bool pin)
             pinned = at;
             memcpy(pinnedWords, words, sizeof words);
         }
-        return describe(at, p);
+        return describe(host, at, p);
     }
     return "code " + std::to_string((unsigned long long)at);
 }

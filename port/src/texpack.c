@@ -99,6 +99,11 @@ static void make_name(char* out, int size, uint64_t hash, uint64_t clut, int dep
         depth == 0 ? 4 : depth == 1 ? 8 : 16);
 }
 
+void pc_texpack_name(char* out, int size, uint64_t hash, int depth, int clutX, int clutY)
+{
+    make_name(out, size, hash, clut_hash(depth, clutX, clutY), depth);
+}
+
 /* The upload decoded as RGBA (texel 0 transparent), (w << (2 - depth)) x h. */
 static uint8_t* decode(int x, int y, int w, int h, int depth, int clutX, int clutY, int* outW)
 {

@@ -51,6 +51,12 @@ void pc_gpu_gl_finish(unsigned* fbo, int* scale);
  * native VRAM into a picture; its framebuffer (rows as the target's). */
 void pc_gpu_gl_movie(int x, int y, int w, int h, unsigned* fbo);
 
+/* Editor: the texture pack name (pc_texpack.h) of the texels u0..u1,
+ * v0..v1 of a page (VRAM x, y; depth 0-2) with a CLUT; 0 when they do not
+ * lie in one intact upload. */
+int pc_gpu_gl_texture_name(int pageX, int pageY, int depth, int clutX, int clutY, int u0, int v0, int u1, int v1,
+    char* out, int size);
+
 /* QA (VS_GL_COMPARE=rttN:PREFIX): the last frame a primitive read drawn VRAM. */
 extern long pc_gpu_gl_rtt_frame;
 

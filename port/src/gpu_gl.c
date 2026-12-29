@@ -64,9 +64,10 @@ static PC_HOST uint8_t drawnBlocks[PC_VRAM_H / 16][PC_VRAM_W / 16];
 static void flush(void);
 static PC_HOST int rttLog = -1;
 
-/* Texture packs (pc_texpack.h): the uploads still intact in VRAM (their
- * content hash names their textures), found through the 16x16 blocks they
- * touch (up to 4 per block). Any other write over one forgets it. */
+/* Texture packs (pc_texpack.h) and the editor's texture names: the uploads
+ * still intact in VRAM (their content hash names their textures), found
+ * through the 16x16 blocks they touch (up to 4 per block). Any other write
+ * over one forgets it. */
 typedef struct {
     int x, y, w, h, used;
     uint64_t hash;
@@ -148,33 +149,55 @@ static void remember_upload(int x, int y, int w, int h)
     }
 }
 
+/* The intact upload holding VRAM words r (inclusive), or NULL. */
+static const Upload* upload_holding(const int* r)
+{
+    if (r[0] < 0 || r[1] < 0 || r[2] >= PC_VRAM_W || r[3] >= PC_VRAM_H) {
+        return NULL;
+    }
+    for (int k = 0; k < PER_BLOCK; ++k) {
+        int i = uploadAt[r[1] / 16][r[0] / 16][k] - 1;
+        if (i >= 0 && r[0] >= uploads[i].x && r[1] >= uploads[i].y && r[2] < uploads[i].x + uploads[i].w
+            && r[3] < uploads[i].y + uploads[i].h) {
+            return &uploads[i];
+        }
+    }
+    return NULL;
+}
+
+int pc_gpu_gl_texture_name(int pageX, int pageY, int depth, int clutX, int clutY, int u0, int v0, int u1, int v1,
+    char* out, int size)
+{
+    int t = depth == 0 ? 4 : depth == 1 ? 2 : 1;
+    int r[4] = { pageX + u0 / t, pageY + v0, pageX + u1 / t, pageY + v1 };
+    const Upload* u = upload_holding(r);
+    if (u == NULL) {
+        return 0;
+    }
+    pc_texpack_name(out, size, u->hash, depth, clutX, clutY);
+    return 1;
+}
+
 /* A textured primitive reading VRAM words r (inclusive) inside one intact
  * upload whose texture the pack replaces: marked textured 3 (4 when the
  * image was painted for another palette). */
 static void replace_texture(PcGlPrim* q, const int* r)
 {
-    int bx = r[0] / 16, by = r[1] / 16;
-    if (r[0] < 0 || r[1] < 0 || r[2] >= PC_VRAM_W || r[3] >= PC_VRAM_H) {
+    const Upload* u = upload_holding(r);
+    int t = q->texDepth == 0 ? 4 : q->texDepth == 1 ? 2 : 1;
+    unsigned tex, pal = 0;
+    if (u == NULL) {
         return;
     }
-    for (int k = 0; k < PER_BLOCK; ++k) {
-        int i = uploadAt[by][bx][k] - 1, t = q->texDepth == 0 ? 4 : q->texDepth == 1 ? 2 : 1;
-        const Upload* u = &uploads[i < 0 ? 0 : i];
-        unsigned tex, pal = 0;
-        if (i < 0 || r[0] < u->x || r[1] < u->y || r[2] >= u->x + u->w || r[3] >= u->y + u->h) {
-            continue;
-        }
-        tex = pc_texpack_find(u->x, u->y, u->w, u->h, u->hash, q->texDepth, q->clutX, q->clutY, &pal);
-        if (tex != 0) {
-            q->textured = pal != 0 ? 4 : 3;
-            primTex = tex;
-            primPal = pal;
-            primRep[0] = (uint16_t)(u->x * t);
-            primRep[1] = (uint16_t)u->y;
-            primRep[2] = (uint16_t)(u->w * t);
-            primRep[3] = (uint16_t)u->h;
-        }
-        return;
+    tex = pc_texpack_find(u->x, u->y, u->w, u->h, u->hash, q->texDepth, q->clutX, q->clutY, &pal);
+    if (tex != 0) {
+        q->textured = pal != 0 ? 4 : 3;
+        primTex = tex;
+        primPal = pal;
+        primRep[0] = (uint16_t)(u->x * t);
+        primRep[1] = (uint16_t)u->y;
+        primRep[2] = (uint16_t)(u->w * t);
+        primRep[3] = (uint16_t)u->h;
     }
 }
 PC_HOST long pc_gpu_gl_rtt_frame = -1;
@@ -185,7 +208,7 @@ static void mark_blocks(int x0, int y0, int x1, int y1, uint8_t v)
     if (y0 < 0) y0 = 0;
     if (x1 >= PC_VRAM_W) x1 = PC_VRAM_W - 1;
     if (y1 >= PC_VRAM_H) y1 = PC_VRAM_H - 1;
-    if (pc_texpack_on && x0 <= x1 && y0 <= y1) {
+    if (x0 <= x1 && y0 <= y1) {
         forget_uploads(x0, y0, x1, y1);
     }
     for (int by = y0 / 16; by <= y1 / 16 && y0 <= y1; ++by) {
@@ -874,9 +897,7 @@ void pc_gpu_gl_load(int x, int y, int w, int h)
     }
     flush();
     mark_blocks(x, y, x1 - 1, y1 - 1, 0);
-    if (pc_texpack_on) {
-        remember_upload(x, y, x1 - x, y1 - y);
-    }
+    remember_upload(x, y, x1 - x, y1 - y);
     upload_rows(x, y, x1 - x, y1 - y);
     bind_target();
     gl_UseProgram(copyProgram);
