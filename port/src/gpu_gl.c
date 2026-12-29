@@ -38,7 +38,7 @@ typedef struct {
 
 enum { BATCH_MAX = 3 * 8192 };
 
-static PC_HOST GLuint drawProgram, copyProgram, maskProgram, stencilRb, vao, vbo, vramTex, target, targetFbo, tmpTex, tmpFbo, emptyVao;
+static PC_HOST GLuint movieProgram, movieTex, movieFbo, drawProgram, copyProgram, maskProgram, stencilRb, vao, vbo, vramTex, target, targetFbo, tmpTex, tmpFbo, emptyVao;
 static PC_HOST int scale = 1, exactColours;
 static PC_HOST GlVert* batch;
 static PC_HOST int batchCount;
@@ -52,7 +52,8 @@ static PC_HOST struct {
     int clip[4];
 } cur;
 static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
-static PC_HOST GLint uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
+static PC_HOST int movieW, movieH;
+static PC_HOST GLint uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
 
 static const char* const drawVs =
     "#version 330 core\n"
@@ -151,6 +152,25 @@ static const char* const fullVs =
     "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
 
+/* A 24-bit display (movies): 3 bytes per pixel packed in the 16-bit VRAM
+ * rows from the display's left edge (gpu.c pc_gpu_snapshot). Drawn with
+ * the target's row order: picture row y is the frame's row y. */
+static const char* const movieFs =
+    "#version 330 core\n"
+    "uniform usampler2D vram;\n"
+    "uniform ivec4 origin;\n" /* xy: the display's top left in VRAM */
+    "out vec4 outColour;\n"
+    "uint byteAt(int b, int y) {\n"
+    "    b = b % 2048;\n"
+    "    uint w = texelFetch(vram, ivec2(b / 2, y & 511), 0).r;\n"
+    "    return (b & 1) != 0 ? w >> 8 : w & 255u;\n"
+    "}\n"
+    "void main() {\n"
+    "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    "    int b = origin.x * 2 + p.x * 3, y = origin.y + p.y;\n"
+    "    outColour = vec4(float(byteAt(b, y)), float(byteAt(b + 1, y)), float(byteAt(b + 2, y)), 255.0) / 255.0;\n"
+    "}\n";
+
 static void upload_rows(int x, int y, int w, int h)
 {
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
@@ -169,8 +189,9 @@ int pc_gpu_gl_init(int s, int exact)
     drawProgram = pc_gl_program(drawVs, drawFs, attribs, 5);
     copyProgram = pc_gl_program(copyVs, copyFs, NULL, 0);
     maskProgram = pc_gl_program(fullVs, maskFs, NULL, 0);
+    movieProgram = pc_gl_program(fullVs, movieFs, NULL, 0);
     batch = malloc(sizeof *batch * BATCH_MAX);
-    if (drawProgram == 0 || copyProgram == 0 || maskProgram == 0 || batch == NULL) {
+    if (drawProgram == 0 || copyProgram == 0 || maskProgram == 0 || movieProgram == 0 || batch == NULL) {
         return 0;
     }
     uVram = gl_GetUniformLocation(drawProgram, "vram");
@@ -181,6 +202,8 @@ int pc_gpu_gl_init(int s, int exact)
     uCopyRect = gl_GetUniformLocation(copyProgram, "rect");
     uCopyScale = gl_GetUniformLocation(copyProgram, "scaleD");
     uMaskSource = gl_GetUniformLocation(maskProgram, "source");
+    uMovieVram = gl_GetUniformLocation(movieProgram, "vram");
+    uMovieOrigin = gl_GetUniformLocation(movieProgram, "origin");
 
     gl_GenTextures(1, &vramTex);
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
@@ -580,4 +603,44 @@ void pc_gpu_gl_finish(unsigned* fbo, int* s)
     flush();
     *fbo = targetFbo;
     *s = scale;
+}
+
+void pc_gpu_gl_movie(int x, int y, int w, int h, unsigned* fbo)
+{
+    flush();
+    /* The native VRAM is the truth: refresh every changed tile. */
+    for (int t = 0; t < 32; ++t) {
+        if (dirtyTiles & (1u << t)) {
+            upload_rows((t % 16) * 64, (t / 16) * 256, 64, 256);
+        }
+    }
+    dirtyTiles = 0;
+    if (movieFbo == 0) {
+        gl_GenTextures(1, &movieTex);
+        gl_GenFramebuffers(1, &movieFbo);
+    }
+    if (w != movieW || h != movieH) {
+        gl_BindTexture(GL_TEXTURE_2D, movieTex);
+        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        gl_BindFramebuffer(GL_FRAMEBUFFER, movieFbo);
+        gl_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, movieTex, 0);
+        movieW = w;
+        movieH = h;
+    }
+    gl_BindFramebuffer(GL_FRAMEBUFFER, movieFbo);
+    gl_Viewport(0, 0, w, h);
+    gl_Disable(GL_SCISSOR_TEST);
+    gl_Disable(GL_BLEND);
+    gl_UseProgram(movieProgram);
+    gl_ActiveTexture(GL_TEXTURE0);
+    gl_BindTexture(GL_TEXTURE_2D, vramTex);
+    gl_Uniform1i(uMovieVram, 0);
+    gl_Uniform4i(uMovieOrigin, x, y, 0, 0);
+    gl_BindVertexArray(emptyVao);
+    gl_DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    gl_BindVertexArray(0);
+    gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+    *fbo = movieFbo;
 }

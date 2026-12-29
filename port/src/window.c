@@ -428,7 +428,7 @@ static void write_ppm(const char* path, const uint8_t* rgb, int w, int h)
 /* VS_GL_COMPARE=F1,F2,...:PREFIX (QA): at those frames, the software GPU's
  * picture (PREFIX-F-sw.ppm) and the GL renderer's (PREFIX-F-gl.ppm), the
  * same frame of the same run. */
-static void compare_pictures(unsigned fbo, int s)
+static void compare_pictures(unsigned fbo, int x0, int y0, int s)
 {
     static PC_HOST const char* frames; /* "F1,F2,...:PREFIX" */
     static PC_HOST const char* prefix;
@@ -458,7 +458,7 @@ static void compare_pictures(unsigned fbo, int s)
     SDL_snprintf(path, sizeof path, "%s-%ld-sw.ppm", prefix, frame);
     write_ppm(path, rgb, w, h);
     gl = malloc((size_t)w * s * h * s * 3);
-    if (gl != NULL && pc_present_gl_read_fbo(fbo, pc_display.x * s, pc_display.y * s, w * s, h * s, gl)) {
+    if (gl != NULL && pc_present_gl_read_fbo(fbo, x0, y0, w * s, h * s, gl)) {
         SDL_snprintf(path, sizeof path, "%s-%ld-gl.ppm", prefix, frame);
         write_ppm(path, gl, w * s, h * s);
         pc_log("window: frame %ld compared pictures saved to %s-%ld-*.ppm", frame, prefix, frame);
@@ -474,6 +474,16 @@ void pc_window_present(void)
     }
     pc_window_poll_input();
     int fresh;
+    if (pc_gpu_gl_on && pc_display.enabled && pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
+        unsigned fbo;
+        pc_gpu_gl_movie(pc_display.x, pc_display.y, pc_display.w, pc_display.h, &fbo);
+        compare_pictures(fbo, 0, 0, 1);
+        pc_present_gl_from_fbo(fbo, 0, 0, pc_display.w, pc_display.h);
+        texW = pc_display.w;
+        texH = pc_display.h;
+        show_frame(texW, texH);
+        goto held;
+    }
     if (pc_gpu_gl_on && pc_display.enabled && !pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
         unsigned fbo;
         int s;
@@ -487,7 +497,7 @@ void pc_window_present(void)
             }
         }
         pc_gpu_gl_finish(&fbo, &s);
-        compare_pictures(fbo, s);
+        compare_pictures(fbo, pc_display.x * s, pc_display.y * s, s);
         pc_present_gl_from_fbo(fbo, pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s);
         texW = pc_display.w;
         texH = pc_display.h;

@@ -47,6 +47,10 @@ void pc_gpu_gl_dirty(int x0, int y0, int x1, int y1);
  * the presentation of the display area. */
 void pc_gpu_gl_finish(unsigned* fbo, int* scale);
 
+/* A 24-bit display (movies) at VRAM (x, y), w x h pixels, decoded from the
+ * native VRAM into a picture; its framebuffer (rows as the target's). */
+void pc_gpu_gl_movie(int x, int y, int w, int h, unsigned* fbo);
+
 /* QA (gpu_selftest.c): the same test primitives through both renderers,
  * compared and logged; the VRAM corner they use is restored. */
 void pc_gpu_selftest(void);
