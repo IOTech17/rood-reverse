@@ -42,9 +42,45 @@
 #include <string.h>
 #include <sys/mman.h>
 
-/* ---- Context switching (i386, cdecl). ---- */
+/* ---- Context switching. ---- */
 
 /* PcContext, pc_ctx_save and pc_ctx_jump are declared in pc_state.h. */
+#if defined(__x86_64__) /* System V: ctx in rdi, value in esi */
+__asm__(".text\n"
+        ".globl pc_ctx_save\n"
+        ".type pc_ctx_save, @function\n"
+        "pc_ctx_save:\n"
+        "    movq %rbx, 0(%rdi)\n"
+        "    movq %rbp, 8(%rdi)\n"
+        "    movq %r12, 16(%rdi)\n"
+        "    movq %r13, 24(%rdi)\n"
+        "    movq %r14, 32(%rdi)\n"
+        "    movq %r15, 40(%rdi)\n"
+        "    leaq 8(%rsp), %rcx\n" /* the caller's stack pointer after return */
+        "    movq %rcx, 48(%rdi)\n"
+        "    movq (%rsp), %rcx\n" /* return address */
+        "    movq %rcx, 56(%rdi)\n"
+        "    fnstcw 64(%rdi)\n"
+        "    stmxcsr 68(%rdi)\n"
+        "    xorl %eax, %eax\n"
+        "    ret\n"
+        ".size pc_ctx_save, .-pc_ctx_save\n"
+        ".globl pc_ctx_jump\n"
+        ".type pc_ctx_jump, @function\n"
+        "pc_ctx_jump:\n"
+        "    movl %esi, %eax\n"
+        "    movq 0(%rdi), %rbx\n"
+        "    movq 8(%rdi), %rbp\n"
+        "    movq 16(%rdi), %r12\n"
+        "    movq 24(%rdi), %r13\n"
+        "    movq 32(%rdi), %r14\n"
+        "    movq 40(%rdi), %r15\n"
+        "    fldcw 64(%rdi)\n"
+        "    ldmxcsr 68(%rdi)\n"
+        "    movq 48(%rdi), %rsp\n"
+        "    jmp *56(%rdi)\n"
+        ".size pc_ctx_jump, .-pc_ctx_jump\n");
+#else /* i386, cdecl */
 __asm__(".text\n"
         ".globl pc_ctx_save\n"
         ".type pc_ctx_save, @function\n"
@@ -77,6 +113,7 @@ __asm__(".text\n"
         "    movl 16(%edx), %esp\n"
         "    jmp *20(%edx)\n"
         ".size pc_ctx_jump, .-pc_ctx_jump\n");
+#endif
 
 /* ---- Layout. ---- */
 
@@ -230,7 +267,7 @@ static int region_allowed(uint32_t addr, uint32_t size)
 static uint32_t stack_low(void)
 {
     const uint32_t* p = (const uint32_t*)(uintptr_t)GAME_STACK_BASE;
-    const uint32_t* end = (const uint32_t*)(uintptr_t)resumeCtx.esp;
+    const uint32_t* end = (const uint32_t*)(uintptr_t)resumeCtx.sp;
     while (p < end && *p == 0) {
         ++p;
     }
@@ -323,8 +360,8 @@ static int read_state(const char* path)
         goto done;
     }
     if (h.regionCount == 0 || h.regionCount > MAX_REGIONS
-        || h.resume.esp < GAME_STACK_BASE || h.resume.esp >= GAME_STACK_TOP
-        || h.resume.eip < (uintptr_t)__executable_start || h.resume.eip >= (uintptr_t)etext) {
+        || h.resume.sp < GAME_STACK_BASE || h.resume.sp >= GAME_STACK_TOP
+        || h.resume.ip < (uintptr_t)__executable_start || h.resume.ip >= (uintptr_t)etext) {
         pc_log("state: %s is damaged (bad header)", path);
         goto done;
     }
@@ -374,15 +411,15 @@ static PC_NO_CANARY __attribute__((noreturn)) void game_trampoline(void)
 static __attribute__((noreturn)) void start_game(void)
 {
     static PC_HOST PcContext start;
-    uint32_t sp = GAME_STACK_TOP - 32;
+    uintptr_t sp = GAME_STACK_TOP - 32;
 
-    /* At a function's entry the i386 ABI wants (esp + 4) 16-byte aligned;
-     * the word at esp is the (never used) return address. */
-    sp -= 4;
-    *(uint32_t*)(uintptr_t)sp = 0;
+    /* At a function's entry the ABI wants the stack pointer plus one word
+     * 16-byte aligned; that word is the (never used) return address. */
+    sp -= sizeof(uintptr_t);
+    *(uintptr_t*)sp = 0;
     memset(&start, 0, sizeof start);
-    start.esp = sp;
-    start.eip = (uint32_t)(uintptr_t)game_trampoline;
+    start.sp = sp;
+    start.ip = (uintptr_t)game_trampoline;
     start.fpuControl = 0x037F; /* x87 default: round to nearest, extended */
     start.mxcsr = 0x1F80;      /* SSE default */
     gameStarted = 1;

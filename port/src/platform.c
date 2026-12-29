@@ -30,10 +30,11 @@ void vs_main_exec(void);
 void vs_main_execTitle(void);
 void vs_battle_exec(void);
 
-/* Overlay load addresses, as in src/SLUS_010.40/overlay.s. */
-void* const vs_overlay_slots[5] = {
-    (void*)0x80068800, (void*)0x800F9800, (void*)0x80102800, (void*)0x800F9800,
-    (void*)0x800F9800,
+/* Overlay load addresses, as in src/SLUS_010.40/overlay.s. The game
+ * declares them `void* const[5]`: 4-byte PS1 pointers, also in the 64-bit
+ * build (port/tools/ptr32.py), so they are defined here as 32-bit words. */
+const uint32_t vs_overlay_slots[5] = {
+    0x80068800, 0x800F9800, 0x80102800, 0x800F9800, 0x800F9800,
 };
 
 /* Guardrail: a runaway trace must not fill the disk (a full tmpfs /tmp

@@ -9,10 +9,14 @@ between the preprocessor and the compiler with tools/etc/textTransformer.py
 characters against ASCII values and prints nothing.
 
 CMake runs this as the C compiler launcher of the game object libraries:
-    vs_cc.py <compiler> <args...> -o <out.o> -c <src.c>
+    vs_cc.py [--ptr32 | --long32] <compiler> <args...> -o <out.o> -c <src.c>
 It runs the same command with -E (dependency flags kept, so Ninja still
 tracks headers), encodes the literals, and compiles the result as
-preprocessed C.
+preprocessed C. With --ptr32 (the 64-bit build) the preprocessed text also
+goes through port/tools/ptr32.py: PS1 sizes for `long` and pointers. The
+platform layer is compiled with --long32: only `long` respelled, so the PsyQ
+types it shares with the game keep their sizes while its own pointers stay
+host pointers.
 """
 import os
 import re
@@ -26,6 +30,10 @@ from tools.etc.textTransformer import PRAGMA_RE, process_lines  # noqa: E402
 # Options that only matter to the preprocessor and take a separate value.
 PREPROCESSOR_WITH_VALUE = {"-MF", "-MT", "-MQ", "-include", "-imacros"}
 PREPROCESSOR_FLAGS = {"-MD", "-MMD", "-MP"}
+
+# How ptr32.py parses the preprocessed text (the same language as the compile).
+PTR32_PARSE_ARGS = ["-m64", "-fms-extensions", "-std=gnu89", "-funsigned-char",
+                    "-fwrapv", "-w", "-Wno-return-type"]
 
 # `# <line> "<file>" <flags>` as written by gcc -E.
 LINE_MARKER_PARTS = re.compile(r'#\s*(\d+)\s+"((?:[^"\\]|\\.)*)"')
@@ -80,8 +88,11 @@ def encode_blocks(lines):
 
 
 def main(argv):
+    mode = argv[0] if argv and argv[0] in ("--ptr32", "--long32") else None
+    if mode:
+        argv = argv[1:]
     if len(argv) < 2:
-        sys.exit("usage: vs_cc.py <compiler> <args...>")
+        sys.exit("usage: vs_cc.py [--ptr32 | --long32] <compiler> <args...>")
     compiler, args = argv[0], argv[1:]
     if "-c" not in args:
         # Not a compile step (e.g. CMake probing the compiler): run as is.
@@ -103,6 +114,15 @@ def main(argv):
 
     # 2. Encode the marked literals, like the PS1 build.
     encoded = encode_blocks(text.splitlines(keepends=True))
+    if mode:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import ptr32  # --ptr32 needs libclang's Python bindings
+        if mode == "--long32":
+            encoded = ptr32.respell_long(encoded, host=True)
+        else:
+            encoded = ptr32.rewrite(encoded, PTR32_PARSE_ARGS)
+            if encoded is None:
+                return 1
 
     # 3. Compile the result as preprocessed C read from stdin.
     cc_args, source, i = [], None, 0
@@ -124,9 +144,13 @@ def main(argv):
     if source is None:
         sys.exit("vs_cc.py: no source file after -c")
     # Keep the source name in diagnostics and debug info (line markers in
-    # the preprocessed text already point at the original files).
+    # the preprocessed text already point at the original files; clang also
+    # needs it as the compile unit's name, which it would take from "-").
+    name_args = []
+    if mode:
+        name_args = ["-Xclang", "-main-file-name", "-Xclang", source]
     result = subprocess.run(
-        [compiler] + cc_args + ["-x", "cpp-output", "-"],
+        [compiler] + cc_args + name_args + ["-x", "cpp-output", "-"],
         input=encoded.encode("utf-8", errors="surrogateescape"),
     )
     return result.returncode

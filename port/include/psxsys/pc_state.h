@@ -4,13 +4,22 @@
 #include "pc_platform.h" /* PC_HOST */
 #include <stdint.h>
 
-/* An execution context (i386): like a jmp_buf, but stored as plain values,
- * so that one saved by another process (in a state) can be resumed. */
+/* An execution context: like a jmp_buf, but stored as plain values, so that
+ * one saved by another process (in a state) can be resumed. The callee-saved
+ * registers, the stack pointer after return (sp) and the return address (ip). */
+#if defined(__x86_64__)
 typedef struct {
-    uint32_t ebx, esi, edi, ebp, esp, eip;
+    uint64_t rbx, rbp, r12, r13, r14, r15, sp, ip;
     uint32_t fpuControl; /* x87 control word (low 16 bits) */
     uint32_t mxcsr;
 } PcContext;
+#else
+typedef struct {
+    uint32_t ebx, esi, edi, ebp, sp, ip;
+    uint32_t fpuControl; /* x87 control word (low 16 bits) */
+    uint32_t mxcsr;
+} PcContext;
+#endif
 
 /* Like setjmp: returns 0, and again (with `value`) after pc_ctx_jump. */
 __attribute__((returns_twice)) int pc_ctx_save(PcContext* ctx);

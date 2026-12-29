@@ -1,8 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 
-# Phase 1: 32-bit build so PS1 pointer/u_long assumptions hold unchanged.
+# 32-bit build (default): PS1 pointer/u_long assumptions hold unchanged.
 # Set before project() so CMake detects a 32-bit compiler (pointer size 4),
 # which find_package needs to accept 32-bit libraries such as SDL3.
+# -DVS_PORT_M32=OFF: the 64-bit build. It needs clang: the game sources go
+# through port/tools/ptr32.py, which keeps the PS1's 4-byte pointers and
+# `long` (clang's __ptr32), so every game structure has its 32-bit layout.
 option(VS_PORT_M32 "Build as 32-bit x86" ON)
 if(VS_PORT_M32)
     set(CMAKE_C_FLAGS_INIT "-m32")
@@ -20,6 +23,11 @@ if(VS_PORT_M32)
             "${CMAKE_SIZEOF_VOID_P}-byte pointers: configure a fresh build directory "
             "without overriding CMAKE_C_FLAGS' -m32")
     endif()
+else()
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "The 64-bit build (VS_PORT_M32=OFF) needs a 64-bit clang: "
+            "configure with -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++")
+    endif()
 endif()
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -30,12 +38,28 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # Flags for the decompiled game sources (kept close to the original build).
-add_compile_options(-fno-pic -fno-stack-protector)
+# (64-bit: position-independent code, which reaches the image at
+# 0x80400000 RIP-relative; the small code model ends at 2 GiB.)
+if(VS_PORT_M32)
+    add_compile_options(-fno-pic -fno-stack-protector)
+else()
+    # DWARF 4: what port/tools/typedb.py reads (clang's DWARF 5 indexes
+    # addresses and names in tables it does not follow).
+    add_compile_options(-fpie -fno-stack-protector -gdwarf-4)
+endif()
 # -funsigned-char: the PS1 compiler treats plain `char` as unsigned (it
 # loads bytes with lbu); x86 GCC defaults to signed, which turns data bytes
 # >= 0x80 into negative indices (e.g. sound sequence opcodes).
 set(GAME_FLAGS -std=gnu89 -w -fno-builtin -fno-strict-aliasing -fwrapv -fcommon -funsigned-char
     -include ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys/port_compat.h --embed-dir=${ROOT})
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    # Decompiled functions that fall off the end without a value are errors
+    # in clang; GCC accepts them (the PS1 compiler did too).
+    list(APPEND GAME_FLAGS -Wno-return-mismatch)
+endif()
+if(NOT VS_PORT_M32)
+    list(APPEND GAME_FLAGS -fms-extensions)   # __ptr32
+endif()
 # const= : the PS1 has no write protection, and some objects the
 # decompilation declares `const` are written at run time (e.g. the battle
 # skybox primitives). Dropping the qualifier puts them in writable data.
@@ -47,6 +71,20 @@ set(GAME_INCS ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys ${ROOT}/src/include ${R
 # encoding, like the PS1 build (needs Python 3 with PyYAML).
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(VS_CC_LAUNCHER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py)
+if(NOT VS_PORT_M32)
+    # ptr32.py parses the game sources with libclang's Python bindings
+    # (pip install libclang), and the launcher needs PyYAML as well.
+    set(VS_PTR32_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
+        "Python with PyYAML and libclang's bindings, for the 64-bit build")
+    execute_process(COMMAND ${VS_PTR32_PYTHON} -c "import yaml, clang.cindex"
+        RESULT_VARIABLE VS_HAVE_CINDEX OUTPUT_QUIET ERROR_QUIET)
+    if(NOT VS_HAVE_CINDEX EQUAL 0)
+        message(FATAL_ERROR "${VS_PTR32_PYTHON} lacks PyYAML or clang.cindex "
+            "(pip install pyyaml libclang): set VS_PTR32_PYTHON")
+    endif()
+    set(VS_CC_LAUNCHER ${VS_PTR32_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py --ptr32)
+    set(VS_HOST_LAUNCHER ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py --long32)
+endif()
 execute_process(COMMAND ${Python3_EXECUTABLE} -c "import yaml"
     RESULT_VARIABLE VS_HAVE_YAML OUTPUT_QUIET ERROR_QUIET)
 if(NOT VS_HAVE_YAML EQUAL 0)
@@ -55,7 +93,7 @@ if(NOT VS_HAVE_YAML EQUAL 0)
 endif()
 # Rebuild the game objects when the text encoder changes (the launcher
 # itself is not a dependency Ninja would see).
-set(VS_CC_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py
+set(VS_CC_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/vs_cc.py ${CMAKE_CURRENT_SOURCE_DIR}/tools/ptr32.py
     ${ROOT}/tools/etc/textTransformer.py ${ROOT}/tools/etc/vsString.py)
 
 # One object library per PS1 binary (main executable and each overlay).
@@ -124,6 +162,10 @@ target_compile_options(vs_port_game PRIVATE ${GAME_FLAGS})
 target_compile_definitions(vs_port_game PRIVATE ${GAME_DEFS})
 target_include_directories(vs_port_game PRIVATE ${GAME_INCS})
 target_include_directories(vs_port_game SYSTEM AFTER PRIVATE ${ROOT}/include/psx)
+if(NOT VS_PORT_M32)
+    set_target_properties(vs_port_game PROPERTIES C_COMPILER_LAUNCHER "${VS_CC_LAUNCHER}")
+    set_source_files_properties(${PORT_GAME_SRC} PROPERTIES OBJECT_DEPENDS "${VS_CC_DEPENDS}")
+endif()
 
 # Platform layer and the executable.
 file(GLOB PORT_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
@@ -141,6 +183,11 @@ target_include_directories(vagrantstory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall -Wextra
     -fstack-protector-strong $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>
     $<$<COMPILE_LANGUAGE:C>:-idirafter ${ROOT}/include/psx>)
+if(NOT VS_PORT_M32)
+    # The PsyQ types it shares with the game keep their 32-bit `long`.
+    set_target_properties(vagrantstory PROPERTIES C_COMPILER_LAUNCHER "${VS_HOST_LAUNCHER}")
+    set_source_files_properties(${PORT_SRC} PROPERTIES OBJECT_DEPENDS "${VS_CC_DEPENDS}")
+endif()
 # Executable placed inside the PS1 24-bit address window (see pc_platform.h).
 # SDL3 (32-bit): window and input. Point CMAKE_PREFIX_PATH at a 32-bit SDL3
 # install, e.g. -DCMAKE_PREFIX_PATH=$HOME/.local/opt/sdl3-32.
@@ -180,6 +227,24 @@ target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
     -Wl,--defsym=toVsStringPercentAlias=0x80106D5C
     -Wl,-T,${VS_OVL_LD})
 set_property(TARGET vagrantstory APPEND PROPERTY LINK_DEPENDS ${VS_OVL_LD})
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    # The overlay script (INSERT AFTER) and -Ttext-segment are GNU ld's.
+    target_link_options(vagrantstory PRIVATE -fuse-ld=bfd)
+endif()
+if(NOT VS_PORT_M32)
+    # A fixed address above 2 GiB: the C start files of a non-PIE program
+    # use 32-bit absolute relocations there, so take the PIE ones (Scrt1.o,
+    # crtbeginS.o), which work in any position.
+    foreach(f Scrt1.o crti.o crtbeginS.o crtendS.o crtn.o)
+        execute_process(COMMAND ${CMAKE_C_COMPILER} -print-file-name=${f}
+            OUTPUT_VARIABLE path OUTPUT_STRIP_TRAILING_WHITESPACE)
+        string(MAKE_C_IDENTIFIER ${f} id)
+        set(VS_CRT_${id} ${path})
+    endforeach()
+    target_link_options(vagrantstory PRIVATE -nostartfiles
+        ${VS_CRT_Scrt1_o} ${VS_CRT_crti_o} ${VS_CRT_crtbeginS_o})
+    target_link_libraries(vagrantstory PRIVATE ${VS_CRT_crtendS_o} ${VS_CRT_crtn_o})
+endif()
 
 # Solus ships no 32-bit crt files without glibc-32bit-devel: allow a local copy.
 set(VS_GLIBC32_DIR "" CACHE PATH "Directory with 32-bit crt1.o/crti.o/libc.so script")
