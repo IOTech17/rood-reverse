@@ -430,7 +430,7 @@ static void write_ppm(const char* path, const uint8_t* rgb, int w, int h)
  * same frame of the same run. */
 static void compare_pictures(unsigned fbo, int x0, int y0, int s)
 {
-    static PC_HOST const char* frames; /* "F1,F2,...:PREFIX" */
+    static PC_HOST const char* frames; /* "F1,F2,...:PREFIX" or "rttN:PREFIX" */
     static PC_HOST const char* prefix;
     static PC_HOST int read;
     char path[512];
@@ -445,6 +445,17 @@ static void compare_pictures(unsigned fbo, int x0, int y0, int s)
     }
     if (prefix == NULL) {
         return;
+    }
+    if (SDL_strncmp(frames, "rtt", 3) == 0) {
+        /* "rttN": frames from N that read drawn VRAM as a texture: at most
+         * 12, 20 apart. */
+        static PC_HOST long last = -100;
+        static PC_HOST int count;
+        due = pc_gpu_gl_rtt_frame == frame && frame >= atol(frames + 3) && frame - last >= 20 && count < 12;
+        if (due) {
+            last = frame;
+            ++count;
+        }
     }
     for (f = frames; f < prefix; f = SDL_strchr(f, ',') ? SDL_strchr(f, ',') + 1 : prefix) {
         due |= atol(f) == frame;

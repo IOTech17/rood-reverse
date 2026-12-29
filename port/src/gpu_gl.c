@@ -3,6 +3,9 @@
  * pixel by pixel:
  *  - geometry is shifted by half a pixel: GL fills the pixels whose centre
  *    is inside, the PS1 the pixels whose integer corner is inside;
+ *  - 15-bit textures read from VRAM the game drew into (its screen
+ *    effects: the frame buffers reused as textures) take their colours
+ *    from a copy of the scaled target, so they keep the resolution;
  *  - texture coordinates and colours are interpolated, then floored, as
  *    gpu.c's integer interpolation truncates;
  *  - textures (4-bit, 8-bit with their CLUT, 15-bit) are decoded in the
@@ -38,7 +41,7 @@ typedef struct {
 
 enum { BATCH_MAX = 3 * 8192 };
 
-static PC_HOST GLuint movieProgram, movieTex, movieFbo, drawProgram, copyProgram, maskProgram, stencilRb, vao, vbo, vramTex, target, targetFbo, tmpTex, tmpFbo, emptyVao;
+static PC_HOST GLuint hiresTex, hiresFbo, movieProgram, movieTex, movieFbo, drawProgram, copyProgram, maskProgram, stencilRb, vao, vbo, vramTex, target, targetFbo, tmpTex, tmpFbo, emptyVao;
 static PC_HOST int scale = 1, exactColours;
 static PC_HOST GlVert* batch;
 static PC_HOST int batchCount;
@@ -52,8 +55,96 @@ static PC_HOST struct {
     int clip[4];
 } cur;
 static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
+/* Render-to-texture: per 16x16 VRAM block, 1 when its last writer was a
+ * draw (not an upload or a fill). */
+static PC_HOST uint8_t drawnBlocks[PC_VRAM_H / 16][PC_VRAM_W / 16];
+static void flush(void);
+static PC_HOST int rttLog = -1;
+PC_HOST long pc_gpu_gl_rtt_frame = -1;
+
+static void mark_blocks(int x0, int y0, int x1, int y1, uint8_t v)
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= PC_VRAM_W) x1 = PC_VRAM_W - 1;
+    if (y1 >= PC_VRAM_H) y1 = PC_VRAM_H - 1;
+    for (int by = y0 / 16; by <= y1 / 16 && y0 <= y1; ++by) {
+        for (int bx = x0 / 16; bx <= x1 / 16 && x0 <= x1; ++bx) {
+            drawnBlocks[by][bx] = v;
+        }
+    }
+}
+
+/* VS_GL_RTT_LOG=1 (QA): textured primitives whose texels come from drawn
+ * blocks, once per page/depth/area. */
+static int rtt_check(const PcGlPrim* p, int u0, int v0, int u1, int v1, int* rect)
+{
+    static PC_HOST uint32_t seen[64];
+    static PC_HOST int seenCount;
+    int wordsPerTexel4 = p->texDepth == 0 ? 4 : p->texDepth == 1 ? 2 : 1;
+    int x0 = p->texPageX + u0 / wordsPerTexel4, x1 = p->texPageX + u1 / wordsPerTexel4;
+    int y0 = p->texPageY + v0, y1 = p->texPageY + v1, hit = 0;
+    uint32_t key;
+    if (rttLog < 0) {
+        const char* e = getenv("VS_GL_RTT_LOG");
+        rttLog = e != NULL && *e == '1';
+    }
+    rect[0] = x0;
+    rect[1] = y0;
+    rect[2] = x1;
+    rect[3] = y1;
+    for (int by = y0 / 16; by <= y1 / 16 && by < PC_VRAM_H / 16; ++by) {
+        for (int bx = x0 / 16; bx <= x1 / 16 && bx < PC_VRAM_W / 16; ++bx) {
+            hit |= drawnBlocks[by][bx];
+        }
+    }
+    if (hit) {
+        pc_gpu_gl_rtt_frame = pc_frames_shown();
+    }
+    if (!hit || !rttLog) {
+        return hit;
+    }
+    key = (uint32_t)(x0 / 16) | ((uint32_t)(y0 / 16) << 6) | ((uint32_t)p->texDepth << 12) | ((uint32_t)p->semi << 14);
+    for (int i = 0; i < seenCount; ++i) {
+        if (seen[i] == key) {
+            return hit;
+        }
+    }
+    if (seenCount < 64) {
+        seen[seenCount++] = key;
+    }
+    pc_log("gl rtt: frame %ld reads drawn VRAM %d,%d-%d,%d (page %d,%d depth %d%s)", pc_frames_shown(), x0, y0, x1,
+        y1, p->texPageX, p->texPageY, p->texDepth, p->semi ? ", semi" : "");
+    return hit;
+}
+
+/* A 15-bit textured primitive reading drawn VRAM: its source area (VRAM
+ * rect, inclusive) copied from the target (what is queued is drawn first),
+ * and the primitive marked to read it (textured 2). */
+static void hires_source(PcGlPrim* q, const int* r)
+{
+    int x0 = r[0] < 0 ? 0 : r[0], y0 = r[1] < 0 ? 0 : r[1];
+    int x1 = r[2] >= PC_VRAM_W ? PC_VRAM_W - 1 : r[2], y1 = r[3] >= PC_VRAM_H ? PC_VRAM_H - 1 : r[3];
+    if (x1 < x0 || y1 < y0) {
+        return;
+    }
+    flush();
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
+    gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, hiresFbo);
+    gl_Disable(GL_SCISSOR_TEST);
+    gl_BlitFramebuffer(x0 * scale, y0 * scale, (x1 + 1) * scale, (y1 + 1) * scale, x0 * scale, y0 * scale,
+        (x1 + 1) * scale, (y1 + 1) * scale, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+    q->textured = 2;
+}
+
+/* Whether to read a primitive's texels at the target's resolution. */
+static int hires_wanted(const PcGlPrim* p)
+{
+    return scale > 1 && p->textured && p->texDepth == 2 && p->texWinMaskX == 0 && p->texWinMaskY == 0;
+}
 static PC_HOST int movieW, movieH;
-static PC_HOST GLint uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
+static PC_HOST GLint uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
 
 static const char* const drawVs =
     "#version 330 core\n"
@@ -79,6 +170,8 @@ static const char* const drawFs =
     "uniform ivec4 texWin;\n" /* mask x, mask y, offset x, offset y (8-pixel units) */
     "uniform int pass;\n"     /* 0 every texel, 1 opaque texels, 2 translucent texels */
     "uniform int exact;\n"
+    "uniform sampler2D hires;\n" /* a copy of the target: drawn VRAM read as a texture */
+    "uniform int scaleI;\n"
     "noperspective in vec2 uv;\n"
     "noperspective in vec3 col;\n"
     "flat in uvec4 fPage;\n"
@@ -107,6 +200,7 @@ static const char* const drawFs =
     "        uint stp = w >> 15;\n"
     "        if ((pass == 1 && stp != 0u) || (pass == 2 && stp == 0u)) discard;\n"
     "        vec3 t8 = vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u)) * 8.0;\n"
+    "        if (fInfo.x == 2u) t8 = floor(texelFetch(hires, ivec2((vec2(fPage.xy) + uv + 0.5) * float(scaleI)), 0).rgb * 255.0 + 0.5);\n"
     "        c = fInfo.y != 0u ? t8 : min(floor(t8 * c / 128.0), vec3(255.0));\n"
     "        mask |= stp;\n"
     "    }\n"
@@ -198,6 +292,8 @@ int pc_gpu_gl_init(int s, int exact)
     uTexWin = gl_GetUniformLocation(drawProgram, "texWin");
     uPass = gl_GetUniformLocation(drawProgram, "pass");
     uExact = gl_GetUniformLocation(drawProgram, "exact");
+    uHires = gl_GetUniformLocation(drawProgram, "hires");
+    uScaleI = gl_GetUniformLocation(drawProgram, "scaleI");
     uCopyVram = gl_GetUniformLocation(copyProgram, "vram");
     uCopyRect = gl_GetUniformLocation(copyProgram, "rect");
     uCopyScale = gl_GetUniformLocation(copyProgram, "scaleD");
@@ -244,6 +340,15 @@ int pc_gpu_gl_init(int s, int exact)
     gl_GenFramebuffers(1, &tmpFbo);
     gl_BindFramebuffer(GL_FRAMEBUFFER, tmpFbo);
     gl_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tmpTex, 0);
+    gl_GenTextures(1, &hiresTex);
+    gl_BindTexture(GL_TEXTURE_2D, hiresTex);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, PC_VRAM_W * scale, PC_VRAM_H * scale, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+        NULL);
+    gl_GenFramebuffers(1, &hiresFbo);
+    gl_BindFramebuffer(GL_FRAMEBUFFER, hiresFbo);
+    gl_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hiresTex, 0);
 
     gl_GenVertexArrays(1, &vao);
     gl_GenBuffers(1, &vbo);
@@ -364,6 +469,11 @@ static void flush(void)
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
     gl_Uniform1i(uVram, 0);
     gl_Uniform1i(uExact, exactColours);
+    gl_Uniform1i(uScaleI, scale);
+    gl_ActiveTexture(GL_TEXTURE1);
+    gl_BindTexture(GL_TEXTURE_2D, hiresTex);
+    gl_Uniform1i(uHires, 1);
+    gl_ActiveTexture(GL_TEXTURE0);
     gl_Uniform4i(uTexWin, cur.texWin[0], cur.texWin[1], cur.texWin[2], cur.texWin[3]);
     gl_BindVertexArray(vao);
     gl_BindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -480,8 +590,24 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     o->info[3] = (uint16_t)p->setMask;
 }
 
+static int min3(int a, int b, int c) { return a < b ? (a < c ? a : c) : (b < c ? b : c); }
+static int max3(int a, int b, int c) { return a > b ? (a > c ? a : c) : (b > c ? b : c); }
+
 void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b, const PcGlVertex* c)
 {
+    PcGlPrim q = *p;
+    int src[4];
+    if (p->textured
+        && rtt_check(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u),
+            max3(a->v, b->v, c->v), src)
+        && hires_wanted(p)) {
+        hires_source(&q, src);
+    }
+    p = &q;
+    mark_blocks(min3(a->x, b->x, c->x) < p->clipX0 ? p->clipX0 : min3(a->x, b->x, c->x),
+        min3(a->y, b->y, c->y) < p->clipY0 ? p->clipY0 : min3(a->y, b->y, c->y),
+        max3(a->x, b->x, c->x) > p->clipX1 ? p->clipX1 : max3(a->x, b->x, c->x),
+        max3(a->y, b->y, c->y) > p->clipY1 ? p->clipY1 : max3(a->y, b->y, c->y), 1);
     int minX = a->x < b->x ? (a->x < c->x ? a->x : c->x) : (b->x < c->x ? b->x : c->x);
     int maxX = a->x > b->x ? (a->x > c->x ? a->x : c->x) : (b->x > c->x ? b->x : c->x);
     int minY = a->y < b->y ? (a->y < c->y ? a->y : c->y) : (b->y < c->y ? b->y : c->y);
@@ -513,6 +639,14 @@ static void box(const PcGlPrim* p, int x, int y, int w, int h, int u, int v, int
 void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h)
 {
     if (w > 0 && h > 0) {
+        PcGlPrim q = *p;
+        int src[4];
+        if (p->textured && rtt_check(p, a->u, a->v, a->u + w - 1, a->v + h - 1, src) && hires_wanted(p)) {
+            hires_source(&q, src);
+        }
+        p = &q;
+        mark_blocks(a->x < p->clipX0 ? p->clipX0 : a->x, a->y < p->clipY0 ? p->clipY0 : a->y,
+            a->x + w - 1 > p->clipX1 ? p->clipX1 : a->x + w - 1, a->y + h - 1 > p->clipY1 ? p->clipY1 : a->y + h - 1, 1);
         box(p, a->x, a->y, w, h, a->u, a->v, a->r, a->g, a->b);
     }
 }
@@ -544,6 +678,7 @@ void pc_gpu_gl_fill(int x, int y, int w, int h, uint32_t rgb24)
         return;
     }
     flush();
+    mark_blocks(x, y, x + w - 1, y + h - 1, 0);
     if (exactColours) { /* 5 bits, as gpu.c's fill */
         r = (float)(((int)r >> 3) * 8 + ((int)r >> 5));
         g = (float)(((int)g >> 3) * 8 + ((int)g >> 5));
@@ -564,6 +699,7 @@ void pc_gpu_gl_load(int x, int y, int w, int h)
         return;
     }
     flush();
+    mark_blocks(x, y, x1 - 1, y1 - 1, 0);
     upload_rows(x, y, x1 - x, y1 - y);
     bind_target();
     gl_UseProgram(copyProgram);
@@ -596,6 +732,7 @@ void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h)
     gl_BlitFramebuffer(0, 0, w * scale, h * scale, dx * scale, dy * scale, (dx + w) * scale, (dy + h) * scale,
         GL_COLOR_BUFFER_BIT, GL_NEAREST);
     gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+    mark_blocks(dx, dy, dx + w - 1, dy + h - 1, 1); /* the scaled pixels moved with it */
 }
 
 void pc_gpu_gl_finish(unsigned* fbo, int* s)

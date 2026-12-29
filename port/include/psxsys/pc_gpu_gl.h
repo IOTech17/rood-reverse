@@ -51,6 +51,9 @@ void pc_gpu_gl_finish(unsigned* fbo, int* scale);
  * native VRAM into a picture; its framebuffer (rows as the target's). */
 void pc_gpu_gl_movie(int x, int y, int w, int h, unsigned* fbo);
 
+/* QA (VS_GL_COMPARE=rttN:PREFIX): the last frame a primitive read drawn VRAM. */
+extern long pc_gpu_gl_rtt_frame;
+
 /* QA (gpu_selftest.c): the same test primitives through both renderers,
  * compared and logged; the VRAM corner they use is restored. */
 void pc_gpu_selftest(void);

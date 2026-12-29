@@ -113,7 +113,8 @@ static const char* const names[] = { "flat triangle", "shaded triangle", "shaded
     "4-bit quad modulated", "8-bit quad modulated", "15-bit quad raw", "semi 0 untextured", "semi 1 untextured",
     "semi 2 untextured", "semi 3 untextured", "semi 0 textured", "semi 1 textured", "semi 2 textured",
     "semi 3 textured", "texture window", "shaded polyline", "mask test", "mask test, semi", "mask set+test",
-    "8x8 and 1x1 sprites", "flat rectangle", "shaded textured triangle", "clipped triangle" };
+    "8x8 and 1x1 sprites", "flat rectangle", "shaded textured triangle", "clipped triangle", "drawn VRAM (source)",
+    "drawn VRAM read back" };
 enum { CASES = (int)(sizeof names / sizeof names[0]) };
 
 static void draw_cases(void)
@@ -256,6 +257,22 @@ static void draw_cases(void)
     put(xy(cellX(i), cellY(i)));
     put(xy(cellX(i) + 300, cellY(i) + 2));
     put(xy(cellX(i) + 5, cellY(i) + 20));
+    run();
+    i = 24; /* render to texture: a shaded quad, then a 15-bit sprite reading it */
+    put(0x38FF0000);
+    put(xy(cellX(i), cellY(i)));
+    put(0x00FF00);
+    put(xy(cellX(i) + 20, cellY(i)));
+    put(0x0000FF);
+    put(xy(cellX(i), cellY(i) + 20));
+    put(0xFFFFFF);
+    put(xy(cellX(i) + 20, cellY(i) + 20));
+    run();
+    put(0xE1000000 | tpage(0, 2));
+    put(0x65808080);
+    put(xy(cellX(25), cellY(25)));
+    put((uint32_t)((OX + cellX(24) - RX) | ((OY + cellY(24) - 256) << 8)));
+    put(xy(20, 20));
     run();
 }
 
