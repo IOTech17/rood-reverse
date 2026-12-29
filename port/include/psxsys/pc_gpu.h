@@ -9,6 +9,7 @@
  * validated against its output.
  */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #define PC_VRAM_W 1024
@@ -38,6 +39,11 @@ typedef struct {
 void pc_gpu_take_display_writes(PcDisplayWrites* out);
 
 void pc_gpu_reset(void);
+
+/* The E1-E6 drawing state as an opaque block (the GL self-test). */
+size_t pc_gpu_state_size(void);
+void pc_gpu_state_get(void* out);
+void pc_gpu_state_set(const void* in);
 
 /* PS1 dithering (4x4 ordered pattern on shaded and colour-modulated
  * polygons). Off by default on the PC: magnified on a modern display it

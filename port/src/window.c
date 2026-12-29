@@ -477,6 +477,15 @@ void pc_window_present(void)
     if (pc_gpu_gl_on && pc_display.enabled && !pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
         unsigned fbo;
         int s;
+        {
+            static PC_HOST long selftestAt = -2;
+            if (selftestAt == -2) {
+                selftestAt = SDL_getenv("VS_GL_SELFTEST") ? atol(SDL_getenv("VS_GL_SELFTEST")) : -1;
+            }
+            if (selftestAt >= 0 && pc_frames_shown() == selftestAt) {
+                pc_gpu_selftest();
+            }
+        }
         pc_gpu_gl_finish(&fbo, &s);
         compare_pictures(fbo, s);
         pc_present_gl_from_fbo(fbo, pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s);

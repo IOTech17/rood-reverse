@@ -43,6 +43,11 @@ static struct {
     int setMask, checkMask;
 } st;
 
+/* The drawing state, saved and restored around the GL self-test. */
+size_t pc_gpu_state_size(void) { return sizeof st; }
+void pc_gpu_state_get(void* out) { memcpy(out, &st, sizeof st); }
+void pc_gpu_state_set(const void* in) { memcpy(&st, in, sizeof st); }
+
 /* Attributes of the primitive being drawn. */
 typedef struct {
     int textured, raw, semi, gouraud;
@@ -768,7 +773,11 @@ void pc_gpu_move(int sx, int sy, int dx, int dy, int w, int h)
     pc_gpu_store(sx, sy, w, h, tmp);
     load_pixels(dx, dy, w, h, tmp);
     if (pc_gpu_gl_on) {
-        pc_gpu_gl_move(sx, sy, dx, dy, w, h);
+        if (st.checkMask) {
+            pc_gpu_gl_load(dx, dy, w, h); /* the native result, mask test done */
+        } else {
+            pc_gpu_gl_move(sx, sy, dx, dy, w, h);
+        }
     }
 }
 

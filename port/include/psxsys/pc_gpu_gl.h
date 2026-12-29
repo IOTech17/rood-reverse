@@ -46,3 +46,7 @@ void pc_gpu_gl_dirty(int x0, int y0, int x1, int y1);
 /* Draws what is queued; then the target's framebuffer and its scale, for
  * the presentation of the display area. */
 void pc_gpu_gl_finish(unsigned* fbo, int* scale);
+
+/* QA (gpu_selftest.c): the same test primitives through both renderers,
+ * compared and logged; the VRAM corner they use is restored. */
+void pc_gpu_selftest(void);

@@ -12,8 +12,10 @@
  *    2 B - F, 3 B + F/4); a textured primitive blends only its texels with
  *    bit 15 set: it draws its opaque and its translucent texels in two
  *    passes;
- *  - the mask bit is the target's alpha (set by E6 or the texel's bit 15).
- *    Mask testing (E6 bit 1) is not drawn yet: reported once.
+ *  - the mask bit is the target's alpha (set by E6 or the texel's bit 15);
+ *    the mask test (E6 bit 1) is a stencil pass from it (mask_prepass).
+ *    Within one batch only E6's own bit protects later pixels (a texel's
+ *    bit 15 counts from the next batch).
  * Lines are drawn as the software GPU's pixels (1x1 quads), so they match. */
 #include "pc_gpu_gl.h"
 #include "pc_gl.h"
@@ -36,7 +38,7 @@ typedef struct {
 
 enum { BATCH_MAX = 3 * 8192 };
 
-static PC_HOST GLuint drawProgram, copyProgram, vao, vbo, vramTex, target, targetFbo, tmpTex, tmpFbo, emptyVao;
+static PC_HOST GLuint drawProgram, copyProgram, maskProgram, stencilRb, vao, vbo, vramTex, target, targetFbo, tmpTex, tmpFbo, emptyVao;
 static PC_HOST int scale = 1, exactColours;
 static PC_HOST GlVert* batch;
 static PC_HOST int batchCount;
@@ -45,12 +47,12 @@ static PC_HOST int batchCount;
  * batch), texture window, drawing area. */
 static PC_HOST struct {
     int blend, twoPass;
+    int checkMask, setMask; /* E6: mask test, mask bit set by every pixel */
     int texWin[4];
     int clip[4];
 } cur;
 static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
-static PC_HOST int maskWarned;
-static PC_HOST GLint uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale;
+static PC_HOST GLint uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
 
 static const char* const drawVs =
     "#version 330 core\n"
@@ -132,6 +134,23 @@ static const char* const copyFs =
     "    outColour = vec4((c * 8.0 + floor(c / 4.0)) / 255.0, float(w >> 15));\n"
     "}\n";
 
+/* Mask test: marks (stencil 1) the pixels whose mask bit is set, from a
+ * copy of the target (a texture cannot be read while drawn into). */
+static const char* const maskFs =
+    "#version 330 core\n"
+    "uniform sampler2D source;\n"
+    "out vec4 outColour;\n"
+    "void main() {\n"
+    "    if (texelFetch(source, ivec2(gl_FragCoord.xy), 0).a < 0.5) discard;\n"
+    "    outColour = vec4(0.0);\n"
+    "}\n";
+static const char* const fullVs =
+    "#version 330 core\n"
+    "void main() {\n"
+    "    vec2 p = vec2((gl_VertexID & 1) != 0 ? 1.0 : 0.0, (gl_VertexID & 2) != 0 ? 1.0 : 0.0);\n"
+    "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+
 static void upload_rows(int x, int y, int w, int h)
 {
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
@@ -149,8 +168,9 @@ int pc_gpu_gl_init(int s, int exact)
     exactColours = exact;
     drawProgram = pc_gl_program(drawVs, drawFs, attribs, 5);
     copyProgram = pc_gl_program(copyVs, copyFs, NULL, 0);
+    maskProgram = pc_gl_program(fullVs, maskFs, NULL, 0);
     batch = malloc(sizeof *batch * BATCH_MAX);
-    if (drawProgram == 0 || copyProgram == 0 || batch == NULL) {
+    if (drawProgram == 0 || copyProgram == 0 || maskProgram == 0 || batch == NULL) {
         return 0;
     }
     uVram = gl_GetUniformLocation(drawProgram, "vram");
@@ -160,6 +180,7 @@ int pc_gpu_gl_init(int s, int exact)
     uCopyVram = gl_GetUniformLocation(copyProgram, "vram");
     uCopyRect = gl_GetUniformLocation(copyProgram, "rect");
     uCopyScale = gl_GetUniformLocation(copyProgram, "scaleD");
+    uMaskSource = gl_GetUniformLocation(maskProgram, "source");
 
     gl_GenTextures(1, &vramTex);
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
@@ -177,6 +198,10 @@ int pc_gpu_gl_init(int s, int exact)
     gl_GenFramebuffers(1, &targetFbo);
     gl_BindFramebuffer(GL_FRAMEBUFFER, targetFbo);
     gl_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+    gl_GenRenderbuffers(1, &stencilRb);
+    gl_BindRenderbuffer(GL_RENDERBUFFER, stencilRb);
+    gl_RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, PC_VRAM_W * scale, PC_VRAM_H * scale);
+    gl_FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencilRb);
     status = gl_CheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         pc_log("gl renderer: target incomplete (0x%X)", status);
@@ -189,6 +214,8 @@ int pc_gpu_gl_init(int s, int exact)
 
     gl_GenTextures(1, &tmpTex);
     gl_BindTexture(GL_TEXTURE_2D, tmpTex);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, PC_VRAM_W * scale, PC_VRAM_H * scale, 0, GL_RGBA, GL_UNSIGNED_BYTE,
         NULL);
     gl_GenFramebuffers(1, &tmpFbo);
@@ -256,15 +283,59 @@ static void bind_target(void)
     gl_Viewport(0, 0, PC_VRAM_W * scale, PC_VRAM_H * scale);
 }
 
+/* Before a batch with the mask test: stencil 1 where the target's mask bit
+ * is set, inside the scissor (x, y, w, h in target pixels); the batch then
+ * draws where the stencil is 0. */
+static void mask_prepass(int x, int y, int w, int h)
+{
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
+    gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, tmpFbo);
+    gl_Disable(GL_SCISSOR_TEST);
+    gl_BlitFramebuffer(x, y, x + w, y + h, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    bind_target();
+    gl_Enable(GL_SCISSOR_TEST);
+    gl_Scissor(x, y, w, h);
+    gl_StencilMask(0xFF);
+    gl_ClearStencil(0);
+    gl_Clear(GL_STENCIL_BUFFER_BIT);
+    gl_Enable(GL_STENCIL_TEST);
+    gl_StencilFunc(GL_ALWAYS, 1, 0xFF);
+    gl_StencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    gl_ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    gl_Disable(GL_BLEND);
+    gl_UseProgram(maskProgram);
+    gl_ActiveTexture(GL_TEXTURE0);
+    gl_BindTexture(GL_TEXTURE_2D, tmpTex);
+    gl_Uniform1i(uMaskSource, 0);
+    gl_BindVertexArray(emptyVao);
+    gl_DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    gl_ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    /* The batch: where no mask bit; if it sets the bit, its pixels are
+     * protected from the batch's later primitives too, as on the PS1. */
+    gl_StencilFunc(GL_EQUAL, 0, 0xFF);
+    gl_StencilOp(GL_KEEP, GL_KEEP, cur.setMask ? GL_INCR : GL_KEEP);
+}
+
 static void flush(void)
 {
+    int sx, sy, sw, sh;
     if (batchCount == 0) {
         return;
     }
+    sx = cur.clip[0] * scale;
+    sy = cur.clip[1] * scale;
+    sw = (cur.clip[2] - cur.clip[0] + 1) * scale;
+    sh = (cur.clip[3] - cur.clip[1] + 1) * scale;
+    if (sw <= 0 || sh <= 0) {
+        batchCount = 0;
+        return;
+    }
+    if (cur.checkMask) {
+        mask_prepass(sx, sy, sw, sh);
+    }
     bind_target();
     gl_Enable(GL_SCISSOR_TEST);
-    gl_Scissor(cur.clip[0] * scale, cur.clip[1] * scale, (cur.clip[2] - cur.clip[0] + 1) * scale,
-        (cur.clip[3] - cur.clip[1] + 1) * scale);
+    gl_Scissor(sx, sy, sw, sh);
     gl_UseProgram(drawProgram);
     gl_ActiveTexture(GL_TEXTURE0);
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
@@ -289,6 +360,7 @@ static void flush(void)
     gl_BindVertexArray(0);
     gl_Disable(GL_SCISSOR_TEST);
     gl_Disable(GL_BLEND);
+    gl_Disable(GL_STENCIL_TEST);
     batchCount = 0;
 }
 
@@ -349,18 +421,17 @@ static void begin(const PcGlPrim* p, int verts)
     int twoPass = p->semi && p->textured;
     int texWin[4] = { p->texWinMaskX, p->texWinMaskY, p->texWinOffX, p->texWinOffY };
     int clip[4] = { p->clipX0, p->clipY0, p->clipX1, p->clipY1 };
-    if (p->checkMask && !maskWarned) {
-        maskWarned = 1;
-        pc_log("gl renderer: mask test (E6 bit 1) used, not drawn yet");
-    }
     if (p->textured) {
         refresh_textures(p);
     }
     if (batchCount + verts > BATCH_MAX || blend != cur.blend || twoPass != cur.twoPass
+        || p->checkMask != cur.checkMask || (p->checkMask && p->setMask != cur.setMask)
         || memcmp(texWin, cur.texWin, sizeof texWin) != 0 || memcmp(clip, cur.clip, sizeof clip) != 0) {
         flush();
         cur.blend = blend;
         cur.twoPass = twoPass;
+        cur.checkMask = p->checkMask;
+        cur.setMask = p->setMask;
         memcpy(cur.texWin, texWin, sizeof texWin);
         memcpy(cur.clip, clip, sizeof clip);
     }

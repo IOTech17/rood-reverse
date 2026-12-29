@@ -63,6 +63,14 @@
     X(GLenum, CheckFramebufferStatus, (GLenum))                                                    \
     X(void, BlitFramebuffer, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)) \
     X(void, DrawBuffers, (GLsizei, const GLenum*))                                                 \
+    X(void, GenRenderbuffers, (GLsizei, GLuint*))                                                  \
+    X(void, BindRenderbuffer, (GLenum, GLuint))                                                    \
+    X(void, RenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei))                               \
+    X(void, FramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))                             \
+    X(void, StencilFunc, (GLenum, GLint, GLuint))                                                  \
+    X(void, StencilOp, (GLenum, GLenum, GLenum))                                                   \
+    X(void, StencilMask, (GLuint))                                                                 \
+    X(void, ClearStencil, (GLint))                                                                 \
     X(GLenum, GetError, (void))                                                                    \
     X(void, GetIntegerv, (GLenum, GLint*))                                                         \
     X(const GLubyte*, GetString, (GLenum))
