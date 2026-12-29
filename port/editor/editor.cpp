@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include "imgui_internal.h" // DockBuilder (default layout)
 #include "backends/imgui_impl_sdl3.h"
+#include "backends/imgui_impl_opengl3.h"
 #include "backends/imgui_impl_sdlrenderer3.h"
 
 #include <stdio.h>
@@ -48,6 +49,8 @@ long testEditsFrame = -1;
 
 // VRAM viewer.
 SDL_Texture* vramTex;
+uintptr_t vramGl; // the VRAM texture in an OpenGL window
+int vramGlSize;
 std::vector<uint32_t> vramRgba;
 float vramZoom = 1.0f;
 bool vramOpaque = true; // ignore the mask bit (STP) when drawing
@@ -127,7 +130,7 @@ void menu_bar()
     ImGui::EndMainMenuBar();
 }
 
-void game_panel(SDL_Texture* game, int w, int h)
+void game_panel(uintptr_t game, int w, int h)
 {
     if (!showGame) {
         return;
@@ -135,7 +138,7 @@ void game_panel(SDL_Texture* game, int w, int h)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     if (ImGui::Begin(kGame, &showGame, ImGuiWindowFlags_NoScrollbar)) {
         ImVec2 avail = ImGui::GetContentRegionAvail();
-        if (game != nullptr && w > 0 && h > 0 && avail.x > 0 && avail.y > 0) {
+        if (game != 0 && w > 0 && h > 0 && avail.x > 0 && avail.y > 0) {
             // The PS1 picture is 4:3 whatever its horizontal resolution.
             float dw = avail.x, dh = avail.x * 3.0f / 4.0f;
             if (dh > avail.y) {
@@ -145,7 +148,7 @@ void game_panel(SDL_Texture* game, int w, int h)
             ImVec2 pos = ImGui::GetCursorPos();
             ImGui::SetCursorPos(ImVec2(pos.x + (avail.x - dw) * 0.5f, pos.y + (avail.y - dh) * 0.5f));
             ImVec2 origin = ImGui::GetCursorScreenPos();
-            ImGui::Image(ImTextureRef((ImTextureID)(intptr_t)game), ImVec2(dw, dh));
+            ImGui::Image(ImTextureRef((ImTextureID)game), ImVec2(dw, dh));
             if (!ed::pick_draw(host, origin, ImVec2(dw, dh), w, h)) {
                 ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
             }
@@ -188,24 +191,33 @@ void vram_window()
         return;
     }
     const int vw = host.vramW, vh = host.vramH;
-    if (vramTex == nullptr) {
+    if (vramRgba.empty()) {
+        vramRgba.resize((size_t)vw * vh);
+    }
+    if (renderer != nullptr && vramTex == nullptr) {
         vramTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING, vw, vh);
         if (vramTex != nullptr) {
             SDL_SetTextureScaleMode(vramTex, SDL_SCALEMODE_NEAREST);
         }
-        vramRgba.resize((size_t)vw * vh);
     }
     ImGui::SetNextItemWidth(120);
     ImGui::SliderFloat("Zoom", &vramZoom, 0.5f, 4.0f, "%.1fx");
     ImGui::SameLine();
     ImGui::Checkbox("Ignore transparency", &vramOpaque);
-    if (vramTex != nullptr) {
+    if (vramTex != nullptr || (renderer == nullptr && host.texture_rgba != nullptr)) {
         for (size_t i = 0; i < vramRgba.size(); ++i) {
             vramRgba[i] = ps1_to_rgba(host.vram[i], vramOpaque);
         }
-        SDL_UpdateTexture(vramTex, nullptr, vramRgba.data(), vw * 4);
+        ImTextureID id;
+        if (vramTex != nullptr) {
+            SDL_UpdateTexture(vramTex, nullptr, vramRgba.data(), vw * 4);
+            id = (ImTextureID)(intptr_t)vramTex;
+        } else {
+            vramGl = host.texture_rgba(vramGl, vw, vh, vramRgba.data(), &vramGlSize);
+            id = (ImTextureID)vramGl;
+        }
         ImVec2 origin = ImGui::GetCursorScreenPos();
-        ImGui::Image(ImTextureRef((ImTextureID)(intptr_t)vramTex), ImVec2(vw * vramZoom, vh * vramZoom));
+        ImGui::Image(ImTextureRef(id), ImVec2(vw * vramZoom, vh * vramZoom));
         if (ImGui::IsItemHovered()) {
             ImVec2 m = ImGui::GetMousePos();
             int x = (int)((m.x - origin.x) / vramZoom), y = (int)((m.y - origin.y) / vramZoom);
@@ -226,7 +238,7 @@ void vram_window()
 
 extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost* h)
 {
-    if (ready || w == nullptr || r == nullptr || h == nullptr) {
+    if (ready || w == nullptr || h == nullptr || (r == nullptr && h->texture_rgba == nullptr)) {
         return ready;
     }
     window = w;
@@ -248,7 +260,10 @@ extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost
         io.IniFilename = nullptr;
     }
     ImGui::StyleColorsDark();
-    if (!ImGui_ImplSDL3_InitForSDLRenderer(w, r) || !ImGui_ImplSDLRenderer3_Init(r)) {
+    bool backend = r != nullptr ? ImGui_ImplSDL3_InitForSDLRenderer(w, r) && ImGui_ImplSDLRenderer3_Init(r)
+                                : ImGui_ImplSDL3_InitForOpenGL(w, SDL_GL_GetCurrentContext())
+            && ImGui_ImplOpenGL3_Init("#version 330 core");
+    if (!backend) {
         ImGui::DestroyContext();
         return 0;
     }
@@ -291,7 +306,11 @@ extern "C" void pc_editor_shutdown(void)
         SDL_DestroyTexture(vramTex);
         vramTex = nullptr;
     }
-    ImGui_ImplSDLRenderer3_Shutdown();
+    if (renderer != nullptr) {
+        ImGui_ImplSDLRenderer3_Shutdown();
+    } else {
+        ImGui_ImplOpenGL3_Shutdown();
+    }
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
     ready = false;
@@ -372,12 +391,16 @@ extern "C" int pc_editor_hold(void)
     return 1;
 }
 
-extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
+extern "C" void pc_editor_render(uintptr_t game, int w, int h)
 {
     if (!ready || !open) {
         return;
     }
-    ImGui_ImplSDLRenderer3_NewFrame();
+    if (renderer != nullptr) {
+        ImGui_ImplSDLRenderer3_NewFrame();
+    } else {
+        ImGui_ImplOpenGL3_NewFrame();
+    }
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
 
@@ -398,6 +421,10 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
     static int focusInspector = SDL_getenv("VS_EDITOR_INSPECT") ? 2 : 0; // QA: its tab in front
     if (focusInspector > 0 && --focusInspector == 0) {
         ImGui::SetWindowFocus(ed::kInspector);
+    }
+    static int focusNamed = SDL_getenv("VS_EDITOR_FOCUS") ? 3 : 0; // QA: that window's tab in front
+    if (focusNamed > 0 && --focusNamed == 0) {
+        ImGui::SetWindowFocus(SDL_getenv("VS_EDITOR_FOCUS"));
     }
     if (testEditsFrame >= 0 && host.frame && host.frame() >= testEditsFrame) {
         size_t start = 0;
@@ -437,9 +464,13 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
     }
 
     ImGui::Render();
-    SDL_SetRenderScale(renderer, ImGui::GetIO().DisplayFramebufferScale.x,
-        ImGui::GetIO().DisplayFramebufferScale.y);
-    ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+    if (renderer != nullptr) {
+        SDL_SetRenderScale(renderer, ImGui::GetIO().DisplayFramebufferScale.x,
+            ImGui::GetIO().DisplayFramebufferScale.y);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+    } else {
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    }
 }
 
 extern "C" int pc_editor_load_edits(const char* file) { return ed::layer_load(file) ? 1 : 0; }

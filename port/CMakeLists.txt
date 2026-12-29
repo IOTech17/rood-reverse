@@ -153,7 +153,7 @@ file(GLOB EDITOR_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/editor/*.cpp)
 add_library(vs_editor SHARED ${EDITOR_SRC}
     editor/imgui/imgui.cpp editor/imgui/imgui_draw.cpp editor/imgui/imgui_tables.cpp
     editor/imgui/imgui_widgets.cpp editor/imgui/backends/imgui_impl_sdl3.cpp
-    editor/imgui/backends/imgui_impl_sdlrenderer3.cpp)
+    editor/imgui/backends/imgui_impl_sdlrenderer3.cpp editor/imgui/backends/imgui_impl_opengl3.cpp)
 target_include_directories(vs_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/editor/imgui
     ${CMAKE_CURRENT_SOURCE_DIR}/editor ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys)
 target_compile_features(vs_editor PRIVATE cxx_std_17)

@@ -242,6 +242,7 @@ static void usage(const char* argv0)
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
         "  --editor           open the editor (F1) at start\n"
+        "  --gl               draw the window with OpenGL 3.3\n"
         "  --edits FILE       apply saved editor edits (room edits each time their room loads)\n"
         "  --window-shot F FILE  save the whole window (editor included) at frame F (PPM)\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
@@ -650,6 +651,8 @@ int main(int argc, char** argv)
                 return 2;
             }
             editsLoaded = 1;
+        } else if (strcmp(argv[i], "--gl") == 0) {
+            pc_window_use_gl();
         } else if (strcmp(argv[i], "--editor") == 0) {
             pc_window_open_editor_at_start();
         } else if (strcmp(argv[i], "--window-shot") == 0 && i + 2 < argc) {

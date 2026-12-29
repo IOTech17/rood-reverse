@@ -3,5 +3,5 @@ Commit: 3bae66c735670619baf51391eba7f3d90a25d125
 Copied from rood-boi (pc/third_party/imgui, CC0 project; Dear ImGui itself is
 MIT, see LICENSE.txt), with its local change: SliderScalar enters text input on
 a double-click as DragScalar does (imgui_widgets.cpp, marked "rood-boi").
-Backends: imgui_impl_sdl3 (from rood-boi) and imgui_impl_sdlrenderer3
+Backends: imgui_impl_sdl3 and imgui_impl_opengl3 (from rood-boi) and imgui_impl_sdlrenderer3
 (fetched from the same upstream commit).

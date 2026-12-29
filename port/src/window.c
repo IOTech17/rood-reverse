@@ -19,6 +19,7 @@
 #include "pc_iso9660.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_present_gl.h"
 #include "pc_state.h"
 
 #include <SDL3/SDL.h>
@@ -46,8 +47,12 @@ static PC_HOST uint8_t* rgb; /* display snapshot, heap (see the 24-bit window ch
 static PC_HOST uint16_t keyboardButtons;
 static PC_HOST SDL_Gamepad* gamepads[4];
 static PC_HOST int editorAtStart;
+/* --gl: an OpenGL 3.3 window (present_gl.c) instead of SDL's renderer. */
+static PC_HOST int useGl;
+static PC_HOST SDL_GLContext glContext;
 
 void pc_window_open_editor_at_start(void) { editorAtStart = 1; }
+void pc_window_use_gl(void) { useGl = 1; }
 
 /* --window-shot: the whole window (editor included) saved at one frame. */
 static PC_HOST long shotFrame = -1;
@@ -80,9 +85,22 @@ static uintptr_t pick_at(int x, int y)
 
 static void save_window_shot(void)
 {
-    SDL_Surface* s = SDL_RenderReadPixels(renderer, NULL);
-    SDL_Surface* rgb24 = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24) : NULL;
-    FILE* f = rgb24 ? fopen(shotPath, "wb") : NULL;
+    SDL_Surface* s = NULL;
+    SDL_Surface* rgb24 = NULL;
+    FILE* f;
+    if (glContext != NULL) {
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(window, &w, &h);
+        rgb24 = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGB24);
+        if (rgb24 != NULL && (rgb24->pitch != w * 3 || !pc_present_gl_read(w, h, rgb24->pixels))) {
+            SDL_DestroySurface(rgb24);
+            rgb24 = NULL;
+        }
+    } else {
+        s = SDL_RenderReadPixels(renderer, NULL);
+        rgb24 = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24) : NULL;
+    }
+    f = rgb24 ? fopen(shotPath, "wb") : NULL;
     if (f != NULL) {
         int y;
         fprintf(f, "P6\n%d %d\n255\n", rgb24->w, rgb24->h);
@@ -161,6 +179,35 @@ static uint32_t read_disc_file(const char* path, void** data)
     return size;
 }
 
+/* --gl: an OpenGL 3.3 core window; 0 (nothing left open) if unavailable. */
+static int open_gl(void)
+{
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    window = SDL_CreateWindow("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE, LOGICAL_H / 2 * WINDOW_SCALE,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+    if (window == NULL) {
+        pc_log("window: no OpenGL window: %s", SDL_GetError());
+        return 0;
+    }
+    glContext = SDL_GL_CreateContext(window);
+    if (glContext == NULL || !SDL_GL_MakeCurrent(window, glContext) || !pc_present_gl_init()) {
+        pc_log("window: no OpenGL 3.3 context: %s", SDL_GetError());
+        if (glContext != NULL) {
+            SDL_GL_DestroyContext(glContext);
+            glContext = NULL;
+        }
+        SDL_DestroyWindow(window);
+        window = NULL;
+        return 0;
+    }
+    /* The game paces itself on the emulated vblank (timing.c). */
+    SDL_GL_SetSwapInterval(0);
+    return 1;
+}
+
 int pc_window_open(void)
 {
     /* Keep the default Ctrl-C/SIGTERM behaviour: SDL's handlers would only
@@ -170,25 +217,31 @@ int pc_window_open(void)
         pc_log("window: SDL_Init failed: %s", SDL_GetError());
         return 0;
     }
-    if (!SDL_CreateWindowAndRenderer("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE,
-            LOGICAL_H / 2 * WINDOW_SCALE, SDL_WINDOW_RESIZABLE, &window, &renderer)) {
-        pc_log("window: cannot create the window: %s", SDL_GetError());
-        SDL_Quit();
-        return 0;
+    if (useGl && !open_gl()) {
+        pc_log("window: OpenGL unavailable, using SDL's renderer");
     }
-    /* The game paces itself on the emulated vblank (timing.c), so the
-     * renderer must not wait for the monitor as well. */
-    SDL_SetRenderVSync(renderer, 0);
-    SDL_SetRenderLogicalPresentation(renderer, LOGICAL_W, LOGICAL_H,
-        SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    if (glContext == NULL) {
+        if (!SDL_CreateWindowAndRenderer("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE,
+                LOGICAL_H / 2 * WINDOW_SCALE, SDL_WINDOW_RESIZABLE, &window, &renderer)) {
+            pc_log("window: cannot create the window: %s", SDL_GetError());
+            SDL_Quit();
+            return 0;
+        }
+        /* The game paces itself on the emulated vblank (timing.c), so the
+         * renderer must not wait for the monitor as well. */
+        SDL_SetRenderVSync(renderer, 0);
+        SDL_SetRenderLogicalPresentation(renderer, LOGICAL_W, LOGICAL_H,
+            SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    }
     rgb = malloc(PC_VRAM_W * PC_VRAM_H * 3);
     if (rgb == NULL) {
         pc_fatal("window: out of memory");
     }
-    pc_log("window: %s renderer", SDL_GetRendererName(renderer));
+    pc_log("window: %s renderer", glContext ? "OpenGL 3.3" : SDL_GetRendererName(renderer));
     {
         PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file,
-            pc_state_request_save, pc_gte_ctrl, pick_enable, pick_at };
+            pc_state_request_save, pc_gte_ctrl, pick_enable, pick_at,
+            glContext ? pc_present_gl_texture_rgba : NULL };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {
@@ -319,13 +372,29 @@ void pc_window_poll_input(void)
 static void show_frame(int w, int h)
 {
     int editor = pc_editor_is_open();
+    if (glContext != NULL) {
+        int winW = 0, winH = 0;
+        SDL_GetWindowSizeInPixels(window, &winW, &winH);
+        pc_present_gl_clear(winW, winH);
+        if (editor) {
+            pc_editor_render(pc_present_gl_game_texture(), w, h);
+        } else {
+            pc_present_gl_draw(winW, winH);
+        }
+        if (shotPath != NULL && pc_frames_shown() == shotFrame) {
+            save_window_shot();
+            shotPath = NULL;
+        }
+        SDL_GL_SwapWindow(window);
+        return;
+    }
     /* The editor draws in window pixels; the game alone in the 4:3 area. */
     SDL_SetRenderLogicalPresentation(renderer, editor ? 0 : LOGICAL_W, editor ? 0 : LOGICAL_H,
         editor ? SDL_LOGICAL_PRESENTATION_DISABLED : SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     if (editor) {
-        pc_editor_render(texture, w, h);
+        pc_editor_render((uintptr_t)texture, w, h);
     } else if (texture != NULL) {
         draw_sharp(w, h);
     }
@@ -343,7 +412,12 @@ void pc_window_present(void)
         return;
     }
     pc_window_poll_input();
-    if (pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0) {
+    int fresh = pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0;
+    if (fresh && glContext != NULL) {
+        pc_present_gl_upload(rgb, w, h);
+        texW = w;
+        texH = h;
+    } else if (fresh) {
         if (texture == NULL || w != texW || h != texH) {
             SDL_DestroyTexture(texture);
             texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24,
@@ -435,6 +509,10 @@ void pc_window_close(void)
     upscaled = NULL;
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
+    if (glContext != NULL) {
+        SDL_GL_DestroyContext(glContext);
+        glContext = NULL;
+    }
     SDL_DestroyWindow(window);
     texture = NULL;
     renderer = NULL;

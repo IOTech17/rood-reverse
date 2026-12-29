@@ -37,9 +37,14 @@ typedef struct PcEditorHost {
      * image upload or copy, 0 nothing recorded yet (pc_gpu.h pc_gpu_pick). */
     void (*pick_enable)(int on);
     uintptr_t (*pick_at)(int x, int y);
+    /* OpenGL window (NULL with SDL's renderer): creates (tex 0) or updates
+     * an RGBA8 texture from packed 0xRRGGBBAA words; *allocated keeps its
+     * size between calls. Returns the texture for ImGui. */
+    uintptr_t (*texture_rgba)(uintptr_t tex, int w, int h, const void* rgba, int* allocated);
 } PcEditorHost;
 
-/* 0 if the editor cannot start (the game runs without it). */
+/* 0 if the editor cannot start (the game runs without it). renderer NULL:
+ * an OpenGL 3.3 window, its context current. */
 PC_EDITOR_API int pc_editor_init(SDL_Window* window, SDL_Renderer* renderer, const PcEditorHost* host);
 PC_EDITOR_API void pc_editor_shutdown(void);
 
@@ -56,8 +61,9 @@ PC_EDITOR_API void pc_editor_set_open(int open);
 PC_EDITOR_API int pc_editor_hold(void);
 
 /* While open: draws the whole window (dock space, the game picture as a
- * panel, the tools). game is the frame's texture (w x h). Does not present. */
-PC_EDITOR_API void pc_editor_render(SDL_Texture* game, int w, int h);
+ * panel, the tools). game is the frame's texture (w x h): an SDL_Texture*
+ * or a GL texture name. Does not present. */
+PC_EDITOR_API void pc_editor_render(uintptr_t game, int w, int h);
 
 /* Saved edits as a layer (--edits FILE), also without a window: room edits
  * are written each time their room's data loads, others once. Returns 0 if

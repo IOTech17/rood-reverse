@@ -18,3 +18,6 @@ void pc_window_open_editor_at_start(void);
 
 /* --window-shot FRAME FILE: saves the whole window (PPM) at that frame. */
 void pc_window_shot_at(long frame, const char* path);
+
+/* --gl: present with OpenGL 3.3 (falls back to SDL's renderer). */
+void pc_window_use_gl(void);
