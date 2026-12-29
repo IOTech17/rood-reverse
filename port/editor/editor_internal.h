@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include <string>
+#include <vector>
 
 #include "imgui.h"
 #include "pc_editor.h"
@@ -76,6 +77,36 @@ void pick_toggle(const PcEditorHost& host);
 bool pick_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
 std::string pick_describe(const PcEditorHost& host, int x, int y, bool pin = false);
 void pick_set_enabled(const PcEditorHost& host, bool on);
+
+// The room's objects (markers.cpp): what the markers, the Outliner and the
+// Details window show. path is the object's data (opened in the Inspector,
+// named by edits); entity, when set, its position record (EntityBase:
+// position, lastPosition, currentTile), which a move writes.
+enum SceneKind { SK_ACTOR, SK_OBJECT, SK_CHEST, SK_DOOR, SK_KINDS };
+struct SceneObject {
+    int kind;
+    std::string label;
+    std::string path;
+    int x, y, z; // world position
+    std::string entity;
+};
+void scene_collect(std::vector<SceneObject>& out);
+extern const char* const kSceneKindNames[SK_KINDS];
+extern const ImU32 kSceneKindColours[SK_KINDS];
+// The selected object (by path): shared by the markers, Outliner, Details.
+const std::string& scene_selected();
+void scene_select(const std::string& path);
+// A number at a path, sign-extended by its size.
+bool read_num(const std::string& path, long* v);
+// Moves an entity to world x, z (y and its tile from the floor there), as
+// one edit group (undo, saved with the room). False if it has no record.
+bool scene_move(const std::string& entity, int x, int z);
+
+// Outliner and Details windows (outliner.cpp).
+void outliner_window(bool* show);
+void details_window(bool* show);
+extern const char* const kOutliner;
+extern const char* const kDetails;
 
 // Markers over the Game panel (markers.cpp).
 void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);

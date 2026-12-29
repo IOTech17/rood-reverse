@@ -43,6 +43,8 @@ bool showInspector = true;
 bool resetLayout;
 bool showEdits = true;
 bool showRoom = true;
+bool showOutliner = true;
+bool showDetails = true;
 // VS_EDITOR_TEST_EDITS="FRAME:path=value;undo;..." (QA): applied at that frame.
 std::string testEdits;
 long testEditsFrame = -1;
@@ -82,11 +84,13 @@ void default_layout(ImGuiID dock)
     ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.30f, nullptr, &rightBottom);
     ImGui::DockBuilderDockWindow(kGame, centre);
     ImGui::DockBuilderDockWindow(ed::kGlobals, left);
+    ImGui::DockBuilderDockWindow(ed::kOutliner, left);
     ImGui::DockBuilderDockWindow(ed::kEdits, rightTop);
     ImGui::DockBuilderDockWindow(kFrame, rightTop);
     ImGui::DockBuilderDockWindow(ed::kInspector, rightBottom);
     ImGui::DockBuilderDockWindow(kVram, rightBottom);
     ImGui::DockBuilderDockWindow(ed::kRoom, rightBottom);
+    ImGui::DockBuilderDockWindow(ed::kDetails, rightBottom);
     ImGui::DockBuilderFinish(dock);
 }
 
@@ -120,6 +124,8 @@ void menu_bar()
         ImGui::MenuItem(ed::kInspector, nullptr, &showInspector);
         ImGui::MenuItem(ed::kEdits, nullptr, &showEdits);
         ImGui::MenuItem(ed::kRoom, nullptr, &showRoom);
+        ImGui::MenuItem(ed::kOutliner, nullptr, &showOutliner);
+        ImGui::MenuItem(ed::kDetails, nullptr, &showDetails);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset the layout")) {
             resetLayout = true;
@@ -410,6 +416,7 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ImGuiID dock = ImGui::GetID("EditorDock");
     if (ImGui::DockBuilderGetNode(dock) == nullptr || resetLayout) {
         showGame = showFrame = showVram = showGlobals = showInspector = showEdits = showRoom = true;
+        showOutliner = showDetails = true;
         default_layout(dock);
         resetLayout = false;
     }
@@ -420,6 +427,13 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ed::inspector_windows(&showGlobals, &showInspector);
     ed::edits_window(&showEdits);
     ed::room_window(&showRoom, host);
+    ed::outliner_window(&showOutliner);
+    ed::details_window(&showDetails);
+    static const char* testSelect = SDL_getenv("VS_EDITOR_SELECT"); // QA: select this path
+    if (testSelect != nullptr) {
+        ed::scene_select(testSelect);
+        testSelect = nullptr;
+    }
     static int focusInspector = SDL_getenv("VS_EDITOR_INSPECT") ? 2 : 0; // QA: its tab in front
     if (focusInspector > 0 && --focusInspector == 0) {
         ImGui::SetWindowFocus(ed::kInspector);
@@ -439,6 +453,11 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
             if (sscanf(one.c_str(), "move:%d:%f:%f", &actor, &tx, &ty) == 3) {
                 bool ok = ed::markers_test_move(host, actor, tx, ty);
                 SDL_Log("editor: test move actor %d to %g,%g: %s", actor, tx, ty, ok ? "done" : "FAILED");
+            } else if (one.rfind("scenemove:", 0) == 0) { // scenemove:ENTITY:x:z (a Details move)
+                size_t c2 = one.rfind(':'), c1 = one.rfind(':', c2 - 1);
+                bool ok = c1 > 10 && ed::scene_move(one.substr(10, c1 - 10), atoi(one.c_str() + c1 + 1),
+                    atoi(one.c_str() + c2 + 1));
+                SDL_Log("editor: test scene move %s: %s", one.c_str() + 10, ok ? "done" : "FAILED");
             } else if (one == "botcheck") {
                 ed::botcheck_request();
                 SDL_Log("editor: test bot check");

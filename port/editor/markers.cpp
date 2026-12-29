@@ -28,15 +28,9 @@ namespace ed {
 
 namespace {
 
-enum MarkerKind { MK_ACTOR, MK_OBJECT, MK_CHEST, MK_DOOR, MK_LIGHT, MK_COUNT };
-
-struct Marker {
-    MarkerKind kind;
-    std::string label;
-    std::string path; // opened in the Inspector on a click
-    int x, y, z;      // world position
-    std::string move; // the model record a drag moves (actors), else empty
-};
+enum MarkerKind { MK_ACTOR = SK_ACTOR, MK_OBJECT = SK_OBJECT, MK_CHEST = SK_CHEST, MK_DOOR = SK_DOOR, MK_LIGHT,
+    MK_COUNT };
+using Marker = SceneObject;
 
 // A drag in progress: the actor's model record and its values before.
 struct Drag {
@@ -119,10 +113,21 @@ std::string actor_name(int i)
     if (!resolve_path(p, &loc) || loc.size == 0 || loc.size > 64) {
         return "";
     }
-    return game_text((const unsigned char*)loc.addr, loc.size);
+    // Actors in some scenes hold no name there: garbage is not a name.
+    std::string n = game_text((const unsigned char*)loc.addr, loc.size);
+    bool letter = false;
+    for (char c : n) {
+        if (c == '?') {
+            return "";
+        }
+        letter = letter || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    }
+    return letter ? n : "";
 }
 
-void collect(std::vector<Marker>& out)
+} // namespace
+
+void scene_collect(std::vector<SceneObject>& out)
 {
     char p[96];
     int ax = 0, ay = 0, az = 0;
@@ -137,7 +142,7 @@ void collect(std::vector<Marker>& out)
             snprintf(p, sizeof p, "vs_battle_actors[%d]*", i);
             m.path = p;
             snprintf(p, sizeof p, "D_800F4538[%d]*.unk0", i);
-            m.move = p;
+            m.entity = p;
             out.push_back(m);
             continue;
         }
@@ -147,6 +152,7 @@ void collect(std::vector<Marker>& out)
             m.label = "Object " + std::to_string(i);
             snprintf(p, sizeof p, "D_800F45E0[%d]*", i);
             m.path = p;
+            m.entity = m.path + ".unk0";
             out.push_back(m);
         }
     }
@@ -181,6 +187,15 @@ void collect(std::vector<Marker>& out)
         }
     }
 }
+
+const char* const kSceneKindNames[SK_KINDS] = { "Actors", "Objects", "Chests", "Doors" };
+const ImU32 kSceneKindColours[SK_KINDS] = { IM_COL32(90, 200, 255, 255), IM_COL32(255, 200, 80, 255),
+    IM_COL32(120, 255, 120, 255), IM_COL32(230, 120, 255, 255) };
+const std::string& scene_selected() { return selectedPath; }
+void scene_select(const std::string& path) { selectedPath = path; }
+bool read_num(const std::string& path, long* v) { return num(path, v); }
+
+namespace {
 
 // World to game-picture pixels; false when behind the camera.
 // The game's horizontal squeeze for a wide picture (pc_editor.h aspectW/H).
@@ -405,7 +420,7 @@ void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
         return;
     }
     std::vector<Marker> ms;
-    collect(ms);
+    scene_collect(ms);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float kx = size.x / gameW, ky = size.y / gameH;
     ImVec2 mouse = ImGui::GetMousePos();
@@ -464,9 +479,9 @@ void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
     if (best >= 0) {
         ImGui::SetTooltip("%s\n%s\nworld %d, %d, %d\nclick: open in the Inspector%s", ms[best].label.c_str(),
             ms[best].path.c_str(), ms[best].x, ms[best].y, ms[best].z,
-            ms[best].move.empty() ? "" : "\ndrag: move it (pause first: F2)");
-        if (ImGui::IsMouseClicked(0) && !ms[best].move.empty()) {
-            drag_begin(ms[best].move);
+            ms[best].kind != MK_ACTOR ? "" : "\ndrag: move it (pause first: F2)");
+        if (ImGui::IsMouseClicked(0) && ms[best].kind == MK_ACTOR) {
+            drag_begin(ms[best].entity);
         }
         if (ImGui::IsMouseClicked(0)) {
             selectedPath = ms[best].path;
@@ -479,5 +494,24 @@ void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
 }
 
 void markers_select(const char* path) { selectedPath = path; }
+
+bool scene_move(const std::string& entity, int x, int z)
+{
+    long before[8];
+    for (int f = 0; f < 8; ++f) {
+        if (!num(entity + kMoveFields[f], &before[f])) {
+            return false;
+        }
+    }
+    int tx = x >> 7, tz = z >> 7;
+    int y = tile_height(tx, tz, (int)before[1]);
+    long now[8] = { x, y, z, x, y, z, tx, tz };
+    edit_group_begin();
+    for (int f = 0; f < 8; ++f) {
+        edit_set(entity + kMoveFields[f], (uint64_t)now[f]);
+    }
+    edit_group_end();
+    return true;
+}
 
 } // namespace ed
