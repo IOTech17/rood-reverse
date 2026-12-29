@@ -151,6 +151,16 @@ BREAKABLE = (2,)        # the wooden push crate (55/5: ~23 strikes on a type 1 c
 # crates working together), from the walkthroughs and the game's rules:
 # ("push", crate, to, stand) / ("carry", crate, to, lift from, put down from).
 RECIPES = {
+    # 13/3 Persecution Hall: the way to 13/5 (0, 3) is a ledge at -704
+    # over the -256 raised floor (x 2-4). Guide: smash a crate of the stack
+    # in the corner (three on (15, 2)) to pick off the top one, put it on
+    # the step half as high as the raised floor ((5, 5), -128), climb onto
+    # the step, lift it onto the raised floor, then under the doorway and
+    # jump (from the crate, -384: 320 up).
+    (13, 3): [("break", (15, 2), (14, 2)),
+              ("carry", (15, 2), (5, 5), (14, 2), (6, 5)),
+              ("carry", (5, 5), (4, 5), (5, 6), (5, 5)),
+              ("carry", (4, 5), (2, 3), (4, 4), (3, 3))],
     # 13/10 The Bloody Hallway: roll the lower cube under the raised floor,
     # push the cube up there west until it drops by the crates (a step of
     # 128), put a crate by it, put a second on that, lift the second from
