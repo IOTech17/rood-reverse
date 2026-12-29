@@ -49,6 +49,14 @@ extern int pc_gpu_dither_enabled;
  * platform.c turns it off around the frames that are dumped. */
 extern int pc_gpu_skip_pixels;
 
+/* Editor pixel pick: when not NULL (PC_VRAM_W * PC_VRAM_H entries, set by
+ * the editor), each VRAM pixel written keeps what wrote it last: the
+ * address of the drawing command's first word, or PC_GPU_PICK_FILL /
+ * PC_GPU_PICK_LOAD (a fill, an image upload or copy). */
+extern uintptr_t* pc_gpu_pick;
+#define PC_GPU_PICK_FILL ((uintptr_t)1)
+#define PC_GPU_PICK_LOAD ((uintptr_t)2)
+
 /* Executes `words` 32-bit words of GP0 commands (one OT packet body). */
 void pc_gpu_exec(const uint32_t* words, int count);
 

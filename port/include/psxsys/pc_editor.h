@@ -32,6 +32,11 @@ typedef struct PcEditorHost {
     void (*save_state)(const char* path);
     /* The GTE control registers (OFX 24, OFY 25, H 26): the game's projection. */
     const uint32_t* gte_ctrl;
+    /* Pixel pick: turns the record on (or off), and returns what drew the
+     * displayed picture's pixel (x, y): a command address, 1 a fill, 2 an
+     * image upload or copy, 0 nothing recorded yet (pc_gpu.h pc_gpu_pick). */
+    void (*pick_enable)(int on);
+    uintptr_t (*pick_at)(int x, int y);
 } PcEditorHost;
 
 /* 0 if the editor cannot start (the game runs without it). */

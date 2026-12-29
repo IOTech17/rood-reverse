@@ -59,6 +59,25 @@ void pc_window_shot_at(long frame, const char* path)
     shotPath = path;
 }
 
+/* The editor's pixel pick (pc_gpu.h): heap, outside save states. */
+static void pick_enable(int on)
+{
+    if (on && pc_gpu_pick == NULL) {
+        pc_gpu_pick = calloc((size_t)PC_VRAM_W * PC_VRAM_H, sizeof *pc_gpu_pick);
+    } else if (!on && pc_gpu_pick != NULL) {
+        free(pc_gpu_pick);
+        pc_gpu_pick = NULL;
+    }
+}
+
+static uintptr_t pick_at(int x, int y)
+{
+    if (pc_gpu_pick == NULL || x < 0 || y < 0 || x >= pc_display.w || y >= pc_display.h) {
+        return 0;
+    }
+    return pc_gpu_pick[((pc_display.y + y) & (PC_VRAM_H - 1)) * PC_VRAM_W + ((pc_display.x + x) & (PC_VRAM_W - 1))];
+}
+
 static void save_window_shot(void)
 {
     SDL_Surface* s = SDL_RenderReadPixels(renderer, NULL);
@@ -169,7 +188,7 @@ int pc_window_open(void)
     pc_log("window: %s renderer", SDL_GetRendererName(renderer));
     {
         PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file,
-            pc_state_request_save, pc_gte_ctrl };
+            pc_state_request_save, pc_gte_ctrl, pick_enable, pick_at };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {

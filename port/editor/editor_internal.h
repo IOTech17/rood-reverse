@@ -71,6 +71,12 @@ int lights_count();
 bool lights_triangle(int i, int xz[6], unsigned char rgb[9], bool* upper);
 void lights_hover(int i);
 
+// Pixel pick (pick.cpp): what drew a pixel of the game picture.
+void pick_toggle(const PcEditorHost& host);
+bool pick_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
+std::string pick_describe(const PcEditorHost& host, int x, int y, bool pin = false);
+void pick_set_enabled(const PcEditorHost& host, bool on);
+
 // Markers over the Game panel (markers.cpp).
 void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
 void markers_toggles();

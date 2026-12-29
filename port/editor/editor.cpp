@@ -76,7 +76,7 @@ void default_layout(ImGuiID dock)
     left = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Left, 0.18f, nullptr, &centre);
     right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.45f, nullptr, &centre);
     ImGuiID rightBottom;
-    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.16f, nullptr, &rightBottom);
+    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.30f, nullptr, &rightBottom);
     ImGui::DockBuilderDockWindow(kGame, centre);
     ImGui::DockBuilderDockWindow(ed::kGlobals, left);
     ImGui::DockBuilderDockWindow(ed::kEdits, rightTop);
@@ -146,7 +146,9 @@ void game_panel(SDL_Texture* game, int w, int h)
             ImGui::SetCursorPos(ImVec2(pos.x + (avail.x - dw) * 0.5f, pos.y + (avail.y - dh) * 0.5f));
             ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image(ImTextureRef((ImTextureID)(intptr_t)game), ImVec2(dw, dh));
-            ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
+            if (!ed::pick_draw(host, origin, ImVec2(dw, dh), w, h)) {
+                ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
+            }
         }
     }
     ImGui::End();
@@ -171,6 +173,7 @@ void frame_window()
         ImGui::EndDisabled();
         ImGui::TextDisabled("Editor %.0f fps", ImGui::GetIO().Framerate);
         ed::markers_toggles();
+        ed::pick_toggle(host);
     }
     ImGui::End();
 }
@@ -256,6 +259,9 @@ extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost
             testEditsFrame = atol(t);
             testEdits = colon + 1;
         }
+    }
+    if (SDL_getenv("VS_EDITOR_PICK") != nullptr) { // QA: the pixel pick on from the start
+        ed::pick_set_enabled(host, true);
     }
     // VS_EDITOR_INSPECT=name,name: globals open in the Inspector (QA).
     if (const char* names = SDL_getenv("VS_EDITOR_INSPECT")) {
@@ -407,6 +413,11 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
             } else if (one == "botcheck") {
                 ed::botcheck_request();
                 SDL_Log("editor: test bot check");
+            } else if (one.rfind("pick:", 0) == 0 || one.rfind("pin:", 0) == 0) {
+                int px = 0, py = 0;
+                bool pin = one[1] == 'i' && one[2] == 'n';
+                sscanf(one.c_str() + (pin ? 4 : 5), "%d:%d", &px, &py);
+                SDL_Log("editor: test pick %d,%d: %s", px, py, ed::pick_describe(host, px, py, pin).c_str());
             } else if (one.rfind("save:", 0) == 0) {
                 bool ok = ed::edits_save_layer_file(one.c_str() + 5);
                 SDL_Log("editor: test save %s: %s", one.c_str() + 5, ok ? "done" : "FAILED");

@@ -378,8 +378,14 @@ bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy)
 void markers_toggles()
 {
     ImGui::TextDisabled("Markers:");
+    ImGuiStyle& style = ImGui::GetStyle();
     for (int k = 0; k < MK_COUNT; ++k) {
-        ImGui::SameLine();
+        // Wrap to the next line when the window is narrow.
+        float w = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(kindNames[k]).x;
+        float right = ImGui::GetItemRectMax().x + style.ItemSpacing.x + w;
+        if (right <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) {
+            ImGui::SameLine();
+        }
         ImGui::PushStyleColor(ImGuiCol_CheckMark, kindColours[k]);
         ImGui::Checkbox(kindNames[k], &show[k]);
         ImGui::PopStyleColor();

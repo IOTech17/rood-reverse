@@ -46,6 +46,7 @@ static struct {
 typedef struct {
     int textured, raw, semi, gouraud;
     int clutX, clutY;
+    const uint32_t* src; /* its first command word: the editor's pixel pick */
 } PrimInfo;
 
 typedef struct {
@@ -56,6 +57,20 @@ typedef struct {
 
 PC_HOST int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
 PC_HOST int pc_gpu_skip_pixels = 0;    /* see pc_gpu.h */
+PC_HOST uintptr_t* pc_gpu_pick = NULL;  /* see pc_gpu.h */
+
+static void pick_mark(int x, int y, int w, int h, uintptr_t what)
+{
+    int i, j;
+    if (pc_gpu_pick == NULL) {
+        return;
+    }
+    for (j = 0; j < h; ++j) {
+        for (i = 0; i < w; ++i) {
+            pc_gpu_pick[((y + j) & (PC_VRAM_H - 1)) * PC_VRAM_W + ((x + i) & (PC_VRAM_W - 1))] = what;
+        }
+    }
+}
 
 /* Fast mode check: 16x16-pixel VRAM tiles where drawing was skipped since
  * the last fill or upload covering them. A read of such a tile by the game
@@ -288,6 +303,9 @@ static void plot(const PrimInfo* p, int x, int y, int r, int g, int b, int u, in
         out |= 0x8000;
     }
     *dst = out;
+    if (pc_gpu_pick != NULL) {
+        pc_gpu_pick[y * PC_VRAM_W + x] = (uintptr_t)p->src;
+    }
 }
 
 /* ---- Triangles ---------------------------------------------------------- */
@@ -509,6 +527,7 @@ static int exec_polygon(const uint32_t* w, int avail)
     p.semi = (op & 0x02) != 0;
     p.raw = (op & 0x01) != 0;
     p.clutX = p.clutY = 0;
+    p.src = w;
     memset(v, 0, sizeof v);
     for (i = 0; i < verts; ++i) {
         if (i == 0) {
@@ -554,6 +573,7 @@ static int exec_line(const uint32_t* w, int avail)
     int k = 1;
 
     memset(&p, 0, sizeof p);
+    p.src = w;
     p.gouraud = (op & 0x10) != 0;
     p.semi = (op & 0x02) != 0;
     memset(&a, 0, sizeof a);
@@ -594,6 +614,7 @@ static int exec_rect(const uint32_t* w, int avail)
         return avail;
     }
     memset(&p, 0, sizeof p);
+    p.src = w;
     memset(&a, 0, sizeof a);
     p.textured = (op & 0x04) != 0;
     p.semi = (op & 0x02) != 0;
@@ -631,6 +652,7 @@ void pc_gpu_fill(int x, int y, int w, int h, uint32_t rgb24)
     }
     uint16_t c = rgb24_to_15(rgb24);
     int i, j;
+    pick_mark(x, y, w, h, PC_GPU_PICK_FILL);
     /* Fill ignores the drawing area and mask; coordinates wrap in VRAM. */
     for (j = 0; j < h; ++j) {
         for (i = 0; i < w; ++i) {
@@ -649,6 +671,7 @@ void pc_gpu_load(int x, int y, int w, int h, const uint16_t* src)
     if (src == NULL || w <= 0 || h <= 0) {
         return;
     }
+    pick_mark(x, y, w, h, PC_GPU_PICK_LOAD);
     for (j = 0; j < h; ++j) {
         for (i = 0; i < w; ++i) {
             uint16_t* dst = &pc_vram[(y + j) & (PC_VRAM_H - 1)][(x + i) & (PC_VRAM_W - 1)];
