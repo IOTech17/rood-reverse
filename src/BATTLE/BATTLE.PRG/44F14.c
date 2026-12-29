@@ -34,7 +34,7 @@ typedef struct {
 
 void func_800AE46C(u_char*);
 void func_800AE474(u_char*);
-void func_800AF844(SVECTOR*, SVECTOR*, int);
+static void alignBoneRotations(SVECTOR*, SVECTOR*, int);
 static void advanceAnimationTrack(int, SVECTOR*, int);
 int func_800B101C(D_800F45E0_t*);
 
@@ -1257,12 +1257,12 @@ void func_800AEF94(MATRIX* camera)
                 }
 
                 view = VS_SCRATCH;
-                view->depthOt += actor->unk6F4.otDepth * 4;
+                view->depthOt += actor->unk6F4.otDepth;
                 applyVector(&actor->unk0.position, actor->unk6F4.x, actor->unk6F4.y,
                     actor->unk6F4.z, +=);
                 func_800B002C(actor, actor->unk17FD);
                 func_800B28A8(actor, camera, actor->unk17FD);
-                view->depthOt -= actor->unk6F4.otDepth * 4;
+                view->depthOt -= actor->unk6F4.otDepth;
                 applyVector(&actor->unk0.position, actor->unk6F4.x, actor->unk6F4.y,
                     actor->unk6F4.z, -=);
             }
@@ -1299,7 +1299,7 @@ void func_800AEF94(MATRIX* camera)
 
     scratch = VS_SCRATCH_AT(D_1F80035C_t*, 0x35C);
     view = VS_SCRATCH;
-    view->depthOt += 16;
+    view->depthOt += 4;
 
     for (i = 0; i < 16; ++i) {
         D_800F45E0_t* object = D_800F45E0[i];
@@ -1332,7 +1332,7 @@ void func_800AEF94(MATRIX* camera)
     }
 
     D_800F4B18 = 0;
-    view->depthOt -= 16;
+    view->depthOt -= 4;
     ++D_800E9308;
 }
 
@@ -1344,7 +1344,7 @@ void func_800AF6E8(D_800F4538_t* arg0)
         int v5b2;
 
         if (arg0->unk5CC == 1) {
-            func_800AF844(arg0->unk704.unk0, arg0->unkC54.unk0, arg0->unk0.nBones);
+            alignBoneRotations(arg0->unk704.unk0, arg0->unkC54.unk0, arg0->unk0.nBones);
         }
 
         v5b2 = arg0->unk5B2;
@@ -1382,7 +1382,7 @@ tail:
     func_800B002C(arg0, 0);
 }
 
-void func_800AF844(SVECTOR* dst, SVECTOR* src, int count)
+static void alignBoneRotations(SVECTOR* dst, SVECTOR* src, int count)
 {
     int i;
 

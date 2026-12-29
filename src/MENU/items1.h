@@ -45,19 +45,19 @@ static void initMenuLayout(int selectedItem, int classAffinityType)
 /**
  * Updates the UI after a new page is selected with L1 / R1
  */
-static void switchItemStatusPage(int row, char* text[], u_int rowType, int page)
+static void switchItemStatusPage(int row, char const* text[], u_int rowType, int page)
 {
     vs_MenuItem* menuItem;
 
     vs_battle_playMenuChangeSfx();
 
-    menuItem = vs_battle_setMenuItem(row, 155, 18, 165, 0, text[0]);
+    menuItem = vs_battle_setMenuItem(row, 155, menuTopY, 165, menuItemBgBlue, text[0]);
     menuItem->highlighted = 1;
     menuItem->rowIcon = (rowType >> 0x1A);
     menuItem->material = (rowType >> 0x10) & 7;
 
     vs_mainmenu_setInformationMessage(text[1]);
-    vs_battle_getMenuItem(31)->itemPage = page + 1;
+    vs_battle_getMenuItem(menuItemAux1)->itemPage = page + 1;
 }
 
 /**
@@ -116,7 +116,7 @@ static int weaponStatusView(int itemInfo)
     static u_char itemIndex;
     static char _;
 
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
     int newIndex;
     int i;
@@ -212,7 +212,7 @@ static int bladeStatusView(int itemInfo)
     static char itemRow;
     static u_char itemIndex;
 
-    char* meunText[2];
+    char const* menuText[2];
     int rowType;
     int newIndex;
 
@@ -262,9 +262,9 @@ static int bladeStatusView(int itemInfo)
             bladeToDisplay = getItemIndex(1, newIndex);
 
             vs_mainMenu_setBladeRow(&vs_main_inventory.blades[bladeToDisplay - 1],
-                meunText, &rowType, vs_battle_stringBuf);
+                menuText, &rowType, vs_battle_stringBuf);
             vs_mainMenu_setStatsFromBlade(bladeToDisplay);
-            switchItemStatusPage(itemRow, meunText, rowType, newIndex);
+            switchItemStatusPage(itemRow, menuText, rowType, newIndex);
         }
         break;
 
@@ -301,7 +301,7 @@ static int gripStatusView(int itemInfo)
     static u_char itemIndex;
     static char _;
 
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
 
     if (itemInfo != 0) {
@@ -389,7 +389,7 @@ static int shieldStatusView(int itemInfo)
     static u_char itemIndex;
     static char _;
 
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
     int newIndex;
     int i;
@@ -487,7 +487,7 @@ static int armorStatusView(int itemInfo)
     static char itemRow;
     static u_char itemIndex;
 
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
     int newIndex;
 
@@ -577,7 +577,7 @@ static int gemStatusView(int itemInfo)
     static char itemRow;
     static u_char itemIndex;
 
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
     int newIndex;
 
@@ -671,7 +671,7 @@ static int itemStatusDispatcher(int itemInfo)
         exitToBattle = 0;
 
         vs_mainMenu_resetStatusViewCursor();
-        vs_battle_getMenuItem(31)->itemPage = page & 0xFF;
+        vs_battle_getMenuItem(menuItemAux1)->itemPage = page & 0xFF;
         vs_mainMenu_setMenuCommand(menuActionNone);
     }
 
@@ -690,7 +690,7 @@ static int itemStatusDispatcher(int itemInfo)
             return page;
         }
 
-        return -2;
+        return menuSelectionQuit;
     }
 
     if (vs_mainmenu_ready() != 0) {
@@ -1115,8 +1115,9 @@ static int sortItems(int initItemCategory)
     static u_char state;
     static u_char itemCategory;
 
-    char* menuText[48];
-    int rowTypes[24];
+    enum { ROWS = 24 };
+    char const* menuText[ROWS * 2];
+    int rowTypes[ROWS];
     int i;
 
     if (initItemCategory != 0) {
@@ -1225,8 +1226,9 @@ static int discardMenu(int params)
     static char discardCount;
     static char maxAmount;
 
-    char* menuText[4];
-    int rowTypes[2];
+    enum { ROWS = 2 };
+    char const* menuText[ROWS * 2];
+    int rowTypes[ROWS];
     int i;
     vs_MenuItem* menuItem;
     int nextStep;
@@ -1257,7 +1259,7 @@ static int discardMenu(int params)
         break;
 
     case discardOneInit:
-        for (i = 0; i < 2; ++i) {
+        for (i = 0; i < ROWS; ++i) {
 
             menuText[i * 2] = (char*)&vs_mainMenu_itemHelp
                 [vs_mainMenu_itemHelp[i + VS_ITEMHELP_BIN_INDEX_confirmYes]];
@@ -1266,7 +1268,7 @@ static int discardMenu(int params)
             rowTypes[i] = 0;
         }
 
-        vs_mainMenu_addMenuActions(2, actionMenuDiscard, menuText, rowTypes);
+        vs_mainMenu_addMenuActions(ROWS, actionMenuDiscard, menuText, rowTypes);
 
         state = discardOne;
         break;
@@ -1287,9 +1289,10 @@ static int discardMenu(int params)
             discardTemplate[i] = '0';
         }
 
-        menuItem = vs_battle_setMenuItem(34, -126, 130, 126, 0, discardTemplate);
-        menuItem->state = 5;
-        menuItem->targetPosition0 = 0;
+        menuItem = vs_battle_setMenuItem(menuItemsSecondary + 2, -126, 130, menuRowWidth,
+            menuItemBgBlue, discardTemplate);
+        menuItem->state = menuItemStateSlideLeftEdge;
+        menuItem->targetPosition = 0;
 
         discardStep = 0;
         discardCount = 0;
@@ -1321,7 +1324,8 @@ static int discardMenu(int params)
             discardTemplate[i] = ' ';
         }
 
-        vs_battle_setMenuItem(34, 0, 130, 126, 0, discardTemplate);
+        vs_battle_setMenuItem(menuItemsSecondary + 2, 0, 130, menuRowWidth,
+            menuItemBgBlue, discardTemplate);
 
         state = determineDiscardAmount;
         // Fallthrough
@@ -1338,22 +1342,23 @@ static int discardMenu(int params)
             discardTemplate[3] = i & 0xF;
             discardTemplate[2] = i >> 4;
 
-            vs_battle_setMenuItem(34, 0, 130, 126, 0, discardTemplate);
+            vs_battle_setMenuItem(menuItemsSecondary + 2, 0, 130, menuRowWidth,
+                menuItemBgBlue, discardTemplate);
 
             if (vs_main_buttonsPressed.all & (PADRup | PADRdown)) {
 
                 vs_battle_playMenuLeaveSfx();
 
                 if (vs_main_buttonsPressed.all & PADRup) {
-                    return -2;
+                    return menuSelectionQuit;
                 }
 
-                return -1;
+                return menuSelectionCancel;
             }
             if (discardCount == 0) {
                 vs_battle_playMenuLeaveSfx();
 
-                return -1;
+                return menuSelectionCancel;
             }
 
             vs_battle_playMenuSelectSfx();
@@ -1421,10 +1426,10 @@ static int discardMenu(int params)
         vs_battle_setFontStyle(5);
 
         i = vs_battle_toBCD(discardCount);
-        vs_battle_printVariableWidthFontChar(i & 0xF, 66, 130, vs_scratch.frontOt - 12);
+        vs_battle_printVariableWidthFontChar(i & 0xF, 66, 130, vs_scratch.frontOt - 3);
         i = vs_battle_toBCD(i >> 4);
-        vs_battle_printVariableWidthFontChar(i & 0xF, 60, 130, vs_scratch.frontOt - 12);
-        vs_battle_printVariableWidthFontChar(i >> 4, 54, 130, vs_scratch.frontOt - 12);
+        vs_battle_printVariableWidthFontChar(i & 0xF, 60, 130, vs_scratch.frontOt - 3);
+        vs_battle_printVariableWidthFontChar(i >> 4, 54, 130, vs_scratch.frontOt - 3);
 
         cursorBrightness = vs_mainMenu_renderCursor(
             cursorBrightness, (54 - (discardStep * 6)) | (114 << 16));
@@ -1434,10 +1439,10 @@ static int discardMenu(int params)
     case discardMultipleConfirm:
         if (vs_mainmenu_ready() != 0) {
 
-            char* menuText[4];
-            int rowTypes[2];
+            char const* menuText[ROWS * 2];
+            int rowTypes[ROWS];
 
-            for (i = 0; i < 2; ++i) {
+            for (i = 0; i < ROWS; ++i) {
                 menuText[i * 2] = (char*)&vs_mainMenu_itemHelp
                     [vs_mainMenu_itemHelp[i + VS_ITEMHELP_BIN_INDEX_confirmYes]];
                 menuText[i * 2 + 1] =
@@ -1445,7 +1450,7 @@ static int discardMenu(int params)
                 rowTypes[i] = 0;
             }
 
-            vs_mainMenu_addMenuActions(2, actionMenuDiscard, menuText, rowTypes);
+            vs_mainMenu_addMenuActions(ROWS, actionMenuDiscard, menuText, rowTypes);
             state = discardMultiple;
         }
 

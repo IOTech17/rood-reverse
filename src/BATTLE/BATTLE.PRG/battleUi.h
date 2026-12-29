@@ -5,6 +5,7 @@
 #include "uiEquipment.h"
 #include "src/SLUS_010.40/cd.h"
 #include "src/SLUS_010.40/memory.h"
+#include "src/include/uiTexture.h"
 #include <sys/types.h>
 #include <libgte.h>
 
@@ -38,14 +39,52 @@ enum warlockSpellIds_e {
 
 enum menuItemScrollable { menuItem_scrollNone, menuItem_scrollUp, menuItem_scrollDown };
 
+enum menuItemSlot {
+    menuItemsPerLevel = 10,
+    menuItemsLevel0 = 0,
+    menuItemsLevel1 = menuItemsPerLevel,
+    menuItemsLevel2 = 2 * menuItemsPerLevel,
+    menuItemAux0 = 3 * menuItemsPerLevel,
+    menuItemAux1,
+    menuItemsSecondary = 32,
+    menuItemCount = 40
+};
+
 enum menuItemState {
     menuItemStateInactive,
     menuItemStateIdle,
-    menuItemStateSlideX,
+    menuItemStateSlideRightEdge,
     menuItemStateSlideY,
     menuItemStateSlideXY,
-    menuItemStateDismiss = 5
+    menuItemStateSlideLeftEdge = 5
 };
+
+enum menuItemBackground {
+    menuItemBgBlue = 0,
+    menuItemBgBlueTealBlend = 1,
+    menuItemBgTeal = 8,
+    menuItemBgPurple = 16,
+    menuItemBgOlive = 24
+};
+
+enum uiLayout { uiScreenWidth = 320, uiScreenHeight = 240, uiMargin = 8 };
+
+enum menuLayout {
+    menuStartX = uiScreenWidth,
+    menuTopY = uiMargin + vs_uiH(menuCommandMenu),
+    menuRowHeight = 16,
+
+    menuTitleX = 180,
+    menuTitleWidth = menuStartX - menuTitleX,
+
+    menuSubtitleY = menuTopY + menuRowHeight,
+
+    menuRowIndent = 14,
+    menuRowX = menuTitleX + menuRowIndent,
+    menuRowWidth = menuStartX - menuRowX
+};
+
+enum { actionCostWidth = 80, actionCostValueX = actionCostWidth - uiMargin };
 
 typedef struct {
     u_char state;
@@ -67,8 +106,8 @@ typedef struct {
     u_short max;
     short x;
     short y;
-    short targetPosition0;
-    short targetPosition1;
+    short targetPosition;
+    short targetY;
     char text[32];
     char* subText;
 } vs_MenuItem;
@@ -83,7 +122,7 @@ enum menuStates {
 typedef struct {
     char currentMenu;
     char returnState;
-    char executeAbilityType;
+    char resumeState;
     char loading;
     vs_CdQueueSlot* cdQueue;
 } vs_MenuState;
@@ -134,7 +173,7 @@ typedef struct {
 } D_800F4EE8_t;
 
 typedef struct {
-    u_int locationId : 9;
+    u_int roomId : 9;
     u_int tileX : 5;
     u_int tileZ : 5;
     u_int mpCost : 13;
@@ -174,6 +213,13 @@ typedef struct {
 
 int vs_battle_setTextBox(int, char*);
 char* vs_battle_printf(char*, char*);
+
+enum rawTextControl {
+    rawTextAlignRight = '#',
+    rawTextAlignCenter = '$',
+    rawTextKern = '['
+};
+
 /**
  * Renders ASCII text and chains it to the provided OT.
  */
@@ -219,7 +265,7 @@ vs_MenuItem* vs_battle_getMenuItem(int row);
  * @return The populated row.
  */
 vs_MenuItem* vs_battle_setMenuItem(
-    int row, int x, int y, int w, int backgroundColor, char* text);
+    int row, int x, int y, int w, int backgroundColor, char const* text);
 void vs_battle_renderMenuItem(vs_MenuItem*);
 int func_800C930C(int);
 /**

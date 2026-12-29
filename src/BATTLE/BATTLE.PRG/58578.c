@@ -760,7 +760,7 @@ int func_800C1D84(void)
 void func_800C1DC4(D_800EB9B8_unk990* arg0)
 {
     int gradient = arg0->unk2;
-    u_long* nextPrim = vs_scratch.frontOt - (arg0->unk1 * 4 - 8);
+    u_long* nextPrim = vs_scratch.frontOt - (arg0->unk1 - 2);
     int color0;
     int color1;
     int isLeft;
@@ -775,8 +775,8 @@ void func_800C1DC4(D_800EB9B8_unk990* arg0)
         gradient = 8;
     }
     color0 = 8 - gradient;
-    color0 = vs_battle_uiGradientStop(color0, arg0->unk7 * 8, 0x80);
-    color1 = vs_battle_uiGradientStop(gradient, arg0->unk7 * 8, 0x80);
+    color0 = vs_battle_uiGradientStop(color0, arg0->unk7 * menuItemBgTeal, 0x80);
+    color1 = vs_battle_uiGradientStop(gradient, arg0->unk7 * menuItemBgTeal, 0x80);
 
     xy = arg0->unk4;
     isLeft = xy < 160;
@@ -1101,12 +1101,12 @@ static int aoeCursorUvs[] = { vs_uiUV0Clut(aoeCursorUpper), vs_uiUV0Clut(aoeCurs
 
 static u_char aoeCursorAnimStep = 0;
 
-void func_800C28AC(SVECTOR* position, int arg1)
+void renderAoeCursor(SVECTOR* position, int arg1)
 {
     int xy;
     int i;
     u_long* prim;
-    u_long* ot = vs_scratch.depthOt - 4;
+    u_long* ot = vs_scratch.depthOt - 1;
 
     gte_ldv0(position);
     gte_rtps2();
@@ -2068,7 +2068,7 @@ void func_800C2E24(SVECTOR* position, MATRIX* m, int scale)
                 u_long* ot;
 
                 posY = vs_getRGB0Raw(primLineF2SemiTrans, (y0 >> 1) << 8);
-                ot = (u_long*)vs_scratch.depthOt + z;
+                ot = vs_scratch.depthOt + z;
                 z = fx0 >> 16;
                 x = spanCounts[y0];
 
@@ -2169,3 +2169,5 @@ u_short vs_battle_statusStrings[] = {
 // The byte after the status strings, used as the state of func_800C58F8
 u_char D_800EABAA = 0;
 UNUSED u_char D_800EABAB = 0x80;
+
+VS_HIDDEN(renderAoeCursor);

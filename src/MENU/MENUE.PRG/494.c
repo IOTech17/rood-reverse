@@ -70,8 +70,7 @@ static void fadeMenuUpper(void);
 static void fadeMenuLower(void);
 static void drawControlsBg(int x, int y, int w, int h);
 
-static UNUSED void func_80102C94(int arg0);
-void func_80102C94(int arg0)
+static UNUSED void func_80102C94(int arg0)
 {
     if (arg0 != 0) {
         vs_mainMenu_setMenuCommand(menuActionMenu);
@@ -82,7 +81,7 @@ void func_80102C94(int arg0)
     vs_mainMenu_hideMenu = 1;
 }
 
-static void setMenuRows(int rowCount, int highlightedRow, char** strings)
+static void setMenuRows(int rowCount, int highlightedRow, char const* strings[])
 {
     int rowTypes[rowCount];
     int i;
@@ -126,20 +125,18 @@ static int getSelectedRow(void)
     return row;
 }
 
-static UNUSED void func_80102E48(char* text);
-void func_80102E48(char* text)
+static UNUSED void func_80102E48(char* text)
 {
-    vs_MenuItem* menuItem;
-
-    menuItem = vs_battle_setMenuItem(10, 320, 34, 0x8C, 9, text);
-    menuItem->state = 2;
-    menuItem->targetPosition0 = 180;
+    // BUG: `9` as a background color is undefined
+    vs_MenuItem* menuItem = vs_battle_setMenuItem(
+        menuItemsLevel1, menuStartX, menuSubtitleY, menuTitleWidth, 9, text);
+    menuItem->state = menuItemStateSlideRightEdge;
+    menuItem->targetPosition = menuTitleX;
     menuItem->highlighted = 1;
     menuItem->fontColor = 1;
 }
 
-static UNUSED void func_80102E9C(void);
-void func_80102E9C(void) { vs_mainMenu_clearMenuExcept(8); }
+static void UNUSED func_80102E9C(void) { vs_mainMenu_clearMenuExcept(8); }
 
 static void menuReady(void) { vs_mainmenu_ready(); }
 
@@ -394,22 +391,17 @@ static int showMenu(void)
             }
         }
         s0 = VS_SCRATCH;
-        vs_mainmenu_renderButton(buttonIdSquare, 8, 16, ((u_long*)s0->depthOt) + 6);
-        vs_battle_renderTextRawColor(
-            "TURN    PAGE", 0x12001C, 0x808080, ((u_long*)s0->depthOt) + 6);
+        vs_mainmenu_renderButton(buttonIdSquare, 8, 16, s0->depthOt + 6);
+        vs_battle_renderTextRawColor("TURN    PAGE", 0x12001C, 0x808080, s0->depthOt + 6);
         drawControlsBg(0x10, 0x12, 0x60, 0xC);
-        vs_mainmenu_renderButton(buttonIdCircle, 8, 34, ((u_long*)s0->depthOt) + 6);
-        vs_battle_renderTextRawColor(
-            "MENU", 0x24001C, 0x808080, ((u_long*)s0->depthOt) + 6);
+        vs_mainmenu_renderButton(buttonIdCircle, 8, 34, s0->depthOt + 6);
+        vs_battle_renderTextRawColor("MENU", 0x24001C, 0x808080, s0->depthOt + 6);
         drawControlsBg(0x10, 0x24, 0x40, 0xC);
-        vs_battle_renderTextRawColor(
-            "PAGE", 0xC400D8, 0x808080, ((u_long*)s0->depthOt) + 7);
+        vs_battle_renderTextRawColor("PAGE", 0xC400D8, 0x808080, s0->depthOt + 7);
         sprintf(charBuf, "#%d/", currentPage + 1);
-        vs_battle_renderTextRawColor(
-            charBuf, 0xC40118, 0x808080, ((u_long*)s0->depthOt) + 7);
+        vs_battle_renderTextRawColor(charBuf, 0xC40118, 0x808080, s0->depthOt + 7);
         sprintf(charBuf, "#%d", lastPage + 1);
-        vs_battle_renderTextRawColor(
-            charBuf, 0xC40130, 0x808080, ((u_long*)s0->depthOt) + 7);
+        vs_battle_renderTextRawColor(charBuf, 0xC40130, 0x808080, s0->depthOt + 7);
         vs_battle_manualDisplayState
             .scrollPositions[vs_battle_manualDisplayState.currentManual] = scrollPosition;
         if (showMenuState != showSubMenu) {
@@ -466,7 +458,7 @@ static int topMenu(int init)
 {
     enum state { initRows, selectRow };
 
-    char* strings[28];
+    char const* strings[28];
     int i;
 
     if (init != 0) {
@@ -785,7 +777,7 @@ static void fadeMenuUpper(void)
             poly->tpage = (j + 32) | 128 | (640 >> 6) | (256 >> 4);
             setSemiTrans(poly, 1);
             setRGB0(poly, transparency[i], transparency[i], transparency[i]);
-            AddPrim((u_long*)VS_SCRATCH->depthOt - 7, poly++);
+            AddPrim(VS_SCRATCH->depthOt - 7, poly++);
         }
     }
 
@@ -796,7 +788,7 @@ static void fadeMenuUpper(void)
         setXY0(&tile[i], 0, i + 52);
         setWH(&tile[i], 320, 1);
         setRGB0(&tile[i], transparency[i], transparency[i], transparency[i]);
-        AddPrim((u_long*)VS_SCRATCH->depthOt - 7, &tile[i]);
+        AddPrim(VS_SCRATCH->depthOt - 7, &tile[i]);
     }
 
     VS_SCRATCH->nextPrim = (void*)poly + 16 * sizeof(TILE);
@@ -837,7 +829,7 @@ static void fadeMenuLower(void)
             poly->tpage = (j + 32) | 128 | (640 >> 6) | (256 >> 4);
             setSemiTrans(poly, 1);
             setRGB0(poly, transparency[i], transparency[i], transparency[i]);
-            AddPrim((u_long*)VS_SCRATCH->depthOt - 7, poly++);
+            AddPrim(VS_SCRATCH->depthOt - 7, poly++);
         }
     }
 
@@ -849,7 +841,7 @@ static void fadeMenuLower(void)
         setXY0(&tile[i], 0, 0xBB - i);
         setWH(&tile[i], 320, 1);
         setRGB0(&tile[i], transparency[i], transparency[i], transparency[i]);
-        AddPrim((u_long*)VS_SCRATCH->depthOt - 7, &tile[i]);
+        AddPrim(VS_SCRATCH->depthOt - 7, &tile[i]);
     }
 
     VS_SCRATCH->nextPrim = (void*)poly + 16 * sizeof(TILE);
@@ -990,7 +982,7 @@ static void drawControlsBg(int x, int y, int w, int h)
         setXY2(line, x, i, (x + j) - 1, i);
         setRGB0(line, 64, 56, 32);
         setRGB1(line, 16, 16, 8);
-        AddPrim((u_long*)VS_SCRATCH->depthOt + 7, line++);
+        AddPrim(VS_SCRATCH->depthOt + 7, line++);
     }
     x += 2;
     y += 2;
@@ -1000,6 +992,6 @@ static void drawControlsBg(int x, int y, int w, int h)
     setRGB0(poly, 0, 0, 0);
 
     p = VS_SCRATCH;
-    AddPrim((u_long*)p->depthOt + 7, poly);
+    AddPrim(p->depthOt + 7, poly);
     p->nextPrim = poly + 1;
 }

@@ -13,7 +13,7 @@ void unloadGim(void);
 void updateMenu(void);
 void func_800CAB40(void);
 void func_800CB23C(void);
-vs_MenuResult* func_800CB66C(void);
+vs_MenuResult* getMenuResult(void);
 void freeMenuItems(void);
 void func_800CB158(vs_LootListNode*);
 void func_800CB18C(vs_Loot*);
@@ -31,9 +31,9 @@ int removeMiscItem(int);
 int func_800CEEBC(void);
 void rearmEffectStage(int arg0);
 int func_800CEF74(int);
-int func_800CF0E8(ActionEffectRequest*, int, int);
+int func_800CF0E8(VisualEffectRequest*, int, int);
 void cancelEffects(void);
-int func_800CF3F8(ActionEffectRequest*, int);
+int func_800CF3F8(VisualEffectRequest*, int);
 int func_800CF48C(void);
 void startTrailEffect(int, int, int, int);
 void fadeOutTrails(int, int);
@@ -88,6 +88,6 @@ extern u_char* spellIds[];
 #ifndef VS_5BF94_INCLUDE
 extern int D_800F5330[33];
 extern u_char D_800F4CB4;
-extern ActionEffectRequest D_800F53C0;
+extern VisualEffectRequest D_800F53C0;
 extern short D_800F5160;
 #endif

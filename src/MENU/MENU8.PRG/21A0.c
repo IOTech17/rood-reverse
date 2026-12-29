@@ -147,7 +147,7 @@ static void renderRenameMenu(int xOffset)
     // Seemingly no purpose, perhaps an unimplemented animation
     static char D_80105EF4 = 0;
 
-    u_int* sp18;
+    u_long* sp18;
     int x;
     int y;
     int j;
@@ -156,7 +156,7 @@ static void renderRenameMenu(int xOffset)
     u_long* prim;
     int counter;
 
-    sp18 = (u_int*)vs_scratch.depthOt - 1;
+    sp18 = vs_scratch.depthOt - 1;
 
     vs_mainmenu_renderButton(buttonIdCross, (-xOffset + 16), 50, 0);
     vs_mainmenu_renderButton(buttonIdSquare, (-xOffset + 16), 66, 0);
@@ -214,14 +214,14 @@ static void renderRenameMenu(int xOffset)
 
         while ((j = *commandString++) != vs_char_terminator) {
             vs_battle_printVariableWidthFontChar(
-                j, x - xOffset, 84 - (i * 16), vs_scratch.depthOt - 0x14);
+                j, x - xOffset, 84 - (i * 16), vs_scratch.depthOt - 5);
 
             x += 6;
         }
     }
 
-    vs_battle_setMenuItem(29, xOffset + 156, 48, 164, 0, namePlaceHolder)->highlighted =
-        1;
+    vs_battle_setMenuItem(29, xOffset + 156, 48, 164, menuItemBgBlue, namePlaceHolder)
+        ->highlighted = 1;
 
     for (j = 0; j < 20; ++j) {
         counter = nameInputBuf[j];
@@ -231,7 +231,7 @@ static void renderRenameMenu(int xOffset)
             int new_var3 = (j * 6 + 0xA2);
 
             vs_battle_printVariableWidthFontChar(
-                counter, xOffset + new_var3, 0x30, vs_scratch.frontOt - 8);
+                counter, xOffset + new_var3, 0x30, vs_scratch.frontOt - 2);
         }
     }
 
@@ -278,7 +278,7 @@ static void renderRenameMenu(int xOffset)
         prim[8] = 0;
         prim[9] = vs_getRGB888(0, 1, 30);
 
-        ((u_long*)vs_scratch.frontOt)[0] = vs_getTagAddr(prim);
+        vs_scratch.frontOt[0] = vs_getTagAddr(prim);
         vs_scratch.nextPrim = prim + 10;
 
         if (++D_80105EF4 >= 12) {
@@ -294,7 +294,7 @@ static void renderRenameMenu(int xOffset)
             int temp_s8 = (xOffset + 0x82);
 
             vs_battle_printVariableWidthFontChar(commandString[i * 15 + j],
-                temp_s8 + j * 12, (i * 16) + 78, vs_scratch.frontOt - 8);
+                temp_s8 + j * 12, (i * 16) + 78, vs_scratch.frontOt - 2);
         }
     }
 
@@ -385,12 +385,12 @@ static int confirmationScreen(int init)
     case 0:
     case 1:
     case 2: {
-        vs_MenuItem* menuItem =
-            vs_battle_setMenuItem(state + 20, 320, (state * 16) + 128, 0x7E, 0,
-                (char*)&renderRenameMenuStrings
-                    [renderRenameMenuStrings[state + VS_rename_INDEX_optionYes]]);
-        menuItem->state = 2;
-        menuItem->targetPosition0 = 194;
+        vs_MenuItem* menuItem = vs_battle_setMenuItem(state + menuItemsLevel2, menuStartX,
+            (state * 16) + 128, menuRowWidth, menuItemBgBlue,
+            (char*)&renderRenameMenuStrings
+                [renderRenameMenuStrings[state + VS_rename_INDEX_optionYes]]);
+        menuItem->state = menuItemStateSlideRightEdge;
+        menuItem->targetPosition = menuRowX;
         ++state;
         break;
     }
@@ -401,13 +401,14 @@ static int confirmationScreen(int init)
 
     case 4:
         for (i = 0; i < 3; ++i) {
-            vs_battle_getMenuItem(i + 20)->highlighted = (selectedRow ^ i) == 0;
+            vs_battle_getMenuItem(i + menuItemsLevel2)->highlighted =
+                (selectedRow ^ i) == 0;
         }
 
         if (vs_main_buttonsPressed.all & (PADRright | PADRdown)) {
 
             for (i = 0; i < 3; ++i) {
-                vs_mainMenu_menuItemFlyoutRight(i + 20);
+                vs_mainMenu_menuItemFlyoutRight(i + menuItemsLevel2);
             }
 
             if (vs_main_buttonsPressed.all & PADRdown) {
@@ -876,7 +877,7 @@ int vs_menu8_execRename(char* state)
 
     case 2:
         if (renameMenuInput(0) != 0) {
-            vs_mainMenu_menuItemFlyoutRight(0xA);
+            vs_mainMenu_menuItemFlyoutRight(menuItemsLevel1);
             vs_mainMenu_menuItemFlyoutLeft(0);
             vs_mainMenu_initInformationBox();
 

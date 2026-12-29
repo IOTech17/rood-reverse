@@ -32,10 +32,10 @@ extern u_int D_800F196C;    /* 146C.c: field/battle UI state (5 = menu open) */
 extern int D_800F55F8;      /* 5BF94.c: effect particles in use */
 extern int D_800F55F0;      /* 5BF94.c: particle pool size */
 short getEventState(void);  /* 4DEA8.c: 4 while event scripts run */
-int func_8008A4FC(void);     /* 146C.c: save point id under Ashley, 0 = none */
+int vs_battle_getSavePointId(void);     /* 146C.c: save point id under Ashley, 0 = none */
 MpdTile* getRoomTile(u_int x, u_int z, int surface); /* 146C.c */
 
-/* func_8008A4FC dereferences the tile under Ashley without a check: the
+/* vs_battle_getSavePointId dereferences the tile under Ashley without a check: the
    game only calls it while that tile exists, but during a room change
    Ashley's tile already belongs to the next room (seen entering zone 12
    from 9/17: segfault). Look the tile up the same way first. */
@@ -51,7 +51,7 @@ static int save_point_id(void)
     } else {
         tile = getRoomTile(p.unk0.unk0.x, p.unk0.unk0.z, p.unk0.unk0.surface);
     }
-    return tile != NULL ? func_8008A4FC() : 0;
+    return tile != NULL ? vs_battle_getSavePointId() : 0;
 }
 
 /* Emulated PS1 RAM (pc_platform.h): heap objects live here. */
@@ -281,7 +281,7 @@ static int room_state(char* buf, int len, int cap)
  *             type (actions.h: 1 spell, 2 ability)] of the
  *             current attack; acting actor 0 = Ashley's chain window, else
  *             the enemy whose hit Ashley may defend against (146C.c
- *             func_80078AB4: a mapped button counts when the timer is past
+ *             resolveBattleAbilityTiming: a mapped button counts when the timer is past
  *             the window by at most a margin of 2-14)
  *   keys      buttons held on the keyboard/gamepad (PC_BTN_* bits), so a
  *             recorder can log a person's play
@@ -602,7 +602,7 @@ int pc_bot_state(char* buf, int cap, long frame)
     }
     len = put(buf, len, cap, "]");
     first = 1;
-    /* The room's save points (func_8008A4FC: a section 9 entry with unk6
+    /* The room's save points (vs_battle_getSavePointId: a section 9 entry with unk6
        16 on the tile; unkA = its id): [x, z, surface, id]. */
     {
         MpdRoomSection9* e = vs_battle_roomData.section9;

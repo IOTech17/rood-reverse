@@ -1131,7 +1131,7 @@ void loadMaterialPalette(int index, int material)
         ((model->clutSlotOffset & 1) * 48) + 160, offset + count);
 }
 
-int func_8009AA84(int index)
+int vs_battle_unloadWep(int index)
 {
     vs_ObjectData objData;
     int i;
@@ -2300,8 +2300,8 @@ int func_8009CFB0(int actorId)
         func_8009CC20(actorId, 0);
 
         if (actorId < 10) {
-            func_8009AA84(actorId * 2);
-            func_8009AA84(actorId * 2 | 1);
+            vs_battle_unloadWep(actorId * 2);
+            vs_battle_unloadWep(actorId * 2 | 1);
         }
 
         if (temp_s1->unk5B0_5) {
@@ -3838,11 +3838,11 @@ void setActorSfxOverride(int arg0, SfxOverride* arg1)
             temp_v1 = temp_s0->unk17E4.mode;
 
             if (temp_v1 == sfxOverrideOff) {
-                func_800AD62C(arg0, &sp10, &sp14, arg0);
+                getActorSfxPanVolume(arg0, &sp10, &sp14, arg0);
                 temp_s0->unk17E4.pan = sp10;
                 temp_s0->unk17E4.volume = sp14;
             } else if (temp_v1 == temp_a2) {
-                func_800AD62C(arg0, &sp10, &sp14, arg0);
+                getActorSfxPanVolume(arg0, &sp10, &sp14, arg0);
                 if (temp_s0->unk17E4.pan == 0) {
                     temp_s0->unk17E4.pan = sp10;
                 }

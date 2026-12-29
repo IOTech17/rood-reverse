@@ -276,10 +276,9 @@ void func_800D6E44(func_800D2904_t* node)
         prim = vs_scratch.nextPrim;
         vs_scratch.nextPrim = prim + 1;
 
-        prim->tag = vs_getTag(prim->code[0], ((u_long*)vs_scratch.depthOt)[depth]);
-        ((u_long*)vs_scratch.depthOt)[depth] =
-            (((u_long*)vs_scratch.depthOt)[depth] & 0xFF000000)
-            | ((u_long)prim & 0xFFFFFF);
+        prim->tag = vs_getTag(prim->code[0], vs_scratch.depthOt[depth]);
+        vs_scratch.depthOt[depth] =
+            (vs_scratch.depthOt[depth] & 0xFF000000) | ((u_long)prim & 0xFFFFFF);
 
         prim->code[0] = vs_getTpage(0, 0, clut4Bit, semiTransparencyHalf, ditheringOn);
         prim->code[1] = 0;
@@ -488,7 +487,7 @@ void func_800D6E44(func_800D2904_t* node)
             gte_llv2bk_b2();
 
             vs_scratch.nextPrim = (u_long*)vs_scratch.nextPrim + 10;
-            poly[0] = vs_getTag(VS_POLY_FT4, ((u_long*)vs_scratch.depthOt)[depth]);
+            poly[0] = vs_getTag(VS_POLY_FT4, vs_scratch.depthOt[depth]);
 
             gte_stir1ir2reg(xy, cos);
 
@@ -501,9 +500,8 @@ void func_800D6E44(func_800D2904_t* node)
             gte_llv0bk_b2();
 
             ++texture;
-            ((u_long*)vs_scratch.depthOt)[depth] =
-                (((u_long*)vs_scratch.depthOt)[depth] & 0xFF000000)
-                | ((u_long)poly & 0xFFFFFF);
+            vs_scratch.depthOt[depth] =
+                (vs_scratch.depthOt[depth] & 0xFF000000) | ((u_long)poly & 0xFFFFFF);
 
             gte_stir1ir2reg(xy, cos);
 
@@ -513,11 +511,10 @@ void func_800D6E44(func_800D2904_t* node)
         prim = vs_scratch.nextPrim;
         vs_scratch.nextPrim = prim + 1;
 
-        prim->tag = vs_getTag(prim->code[0], ((u_long*)vs_scratch.depthOt)[depth]);
+        prim->tag = vs_getTag(prim->code[0], vs_scratch.depthOt[depth]);
 
-        ((u_long*)vs_scratch.depthOt)[depth] =
-            (((u_long*)vs_scratch.depthOt)[depth] & 0xFF000000)
-            | ((u_long)prim & 0xFFFFFF);
+        vs_scratch.depthOt[depth] =
+            (vs_scratch.depthOt[depth] & 0xFF000000) | ((u_long)prim & 0xFFFFFF);
 
         prim->code[0] = vs_getTpage(0, 0, clut4Bit, semiTransparencyHalf, ditheringOff);
         prim->code[1] = 0;
@@ -798,8 +795,7 @@ int func_800D7EF4(void)
     return ret;
 }
 
-static UNUSED void func_800D7FB4(int arg0, int arg1);
-static void func_800D7FB4(int lba, int size)
+static UNUSED void func_800D7FB4(int lba, int size)
 {
     vs_battle_pFileLoadContext.lba = lba;
     vs_battle_pFileLoadContext.size = size;

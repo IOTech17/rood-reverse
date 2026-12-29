@@ -59,7 +59,7 @@ void renderScrollableMenuItem(vs_MenuItem* menuItem)
     }
 
     xy = *(int*)&menuItem->x;
-    before = vs_scratch.frontOt + 8;
+    before = vs_scratch.frontOt + 2;
     w = menuItem->w;
     animState = menuItem->gradientState;
     isScrollable = menuItem->isScrollable - 1;
@@ -77,7 +77,7 @@ void renderScrollableMenuItem(vs_MenuItem* menuItem)
 
     state = menuItem->state;
 
-    if ((state == 1) && (menuItem->x < 128u)) {
+    if ((state == menuItemStateIdle) && (menuItem->x < 128u)) {
 
         var_s0 = navigationAnimState >> 2;
 
@@ -175,7 +175,7 @@ VS_HIDDEN(renderScrollableMenuItem);
  * Stores the current cursor position and page and sets
  * the next menu rows.
  */
-void setRows(int rowCount, int absoluteRow, char* text[])
+void setRows(int rowCount, int absoluteRow, char const* text[])
 {
     int rowTypes[rowCount];
     int i;
@@ -227,12 +227,13 @@ VS_HIDDEN(getSelectedRow);
 /**
  * Unused, possibly copied from another menu.
  */
-static UNUSED void setMenuRow10(char* text);
-static void setMenuRow10(char* text)
+static UNUSED void setMenuRow10(char* text)
 {
-    vs_MenuItem* menuItem = vs_battle_setMenuItem(10, 320, 34, 140, 9, text);
-    menuItem->state = menuItemStateSlideX;
-    menuItem->targetPosition0 = 180;
+    // BUG: `9` as a background color is undefined
+    vs_MenuItem* menuItem = vs_battle_setMenuItem(
+        menuItemsLevel1, menuStartX, menuSubtitleY, menuTitleWidth, 9, text);
+    menuItem->state = menuItemStateSlideRightEdge;
+    menuItem->targetPosition = menuTitleX;
     menuItem->highlighted = 1;
     menuItem->fontColor = 1;
 }
@@ -240,14 +241,12 @@ static void setMenuRow10(char* text)
 /**
  * Unused, possibly copied from another menu.
  */
-static UNUSED void clearMenuExceptRow8(void);
-static void clearMenuExceptRow8(void) { vs_mainMenu_clearMenuExcept(8); }
+static UNUSED void clearMenuExceptRow8(void) { vs_mainMenu_clearMenuExcept(8); }
 
 /**
  * Unused, possibly copied from another menu.
  */
-static UNUSED void menuReady(void);
-static void menuReady(void) { vs_mainmenu_ready(); }
+static UNUSED void menuReady(void) { vs_mainmenu_ready(); }
 
 int vs_menu9_exec(u_char* state)
 {

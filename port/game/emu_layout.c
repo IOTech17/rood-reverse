@@ -92,7 +92,7 @@ int pc_emu_layout(char* buf, int cap)
     FIELD("spawn.zndId", __typeof__(vs_battle_spawnPoint), zndId);
     FIELD("spawn.mpdId", __typeof__(vs_battle_spawnPoint), mpdId);
     FIELD("menu.currentMenu", __typeof__(vs_battle_menuState), currentMenu);
-    FIELD("effect.effectId", ActionEffectRequest, effectId);
+    FIELD("effect.effectId", VisualEffectRequest, effectId);
     len += snprintf(buf + len, cap - len, ",\"inventory.misc\":[%u,%u]",
         OFFSET(__typeof__(vs_main_inventory), misc), (unsigned)sizeof vs_main_inventory.misc);
     len += snprintf(buf + len, cap - len, ",\"flags.size\":%u", (unsigned)sizeof vs_main_stateFlags);

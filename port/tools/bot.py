@@ -2081,7 +2081,7 @@ class Bot:
         """Chain abilities: after a hit, a mapped button (Circle, Triangle,
         Square = chain_map[0..2]) counts when pressed while the ability timer
         is past the target window by at most a margin (146C.c
-        func_80078AB4; the game compares the timer value the state showed,
+        resolveBattleAbilityTiming; the game compares the timer value the state showed,
         so press when it reads window+2..window+4), and never the same button
         twice in a row: alternate the mapped ones. While the window is open,
         no other presses (an attack press would count as a failed input)."""

@@ -101,10 +101,10 @@ typedef struct {
 } PFileActorCommandEvent;
 
 typedef struct {
-    ActionEffectTarget* unk0;
-    ActionEffectTarget* unk4;
-    ActionEffectTarget* unk8;
-    ActionEffectTarget* unkC;
+    VisualEffectTarget* unk0;
+    VisualEffectTarget* unk4;
+    VisualEffectTarget* unk8;
+    VisualEffectTarget* unkC;
     int unk10;
     char* unk14;
     int unk18;
@@ -279,7 +279,7 @@ extern int func_800CE174(func_800D4910_t*, u_int, int);
 void func_800CE67C(void);
 EffectInstance* func_800CE83C(D_800F53B8_t2*);
 int func_800CE9B0(void);
-char func_800CF218(ActionEffectRequest* arg0, int arg1, int arg2);
+char func_800CF218(VisualEffectRequest* arg0, int arg1, int arg2);
 void func_800CF478(int arg0);
 void func_800CF484(int arg0, EffectInstance* arg1);
 int func_800CF49C();
@@ -405,7 +405,7 @@ UNUSED u_char D_800F5220[4];
 int D_800F5224;
 int D_800F5228;
 u_char D_800F522C;
-ActionEffectRequest D_800F5230;
+VisualEffectRequest D_800F5230;
 char D_800F5318;
 u_int D_800F531C;
 int D_800F5320[4];
@@ -413,7 +413,7 @@ int D_800F5330[33];
 int D_800F53B4;
 EffectInstance* D_800F53B8;
 EffectInstance* D_800F53BC;
-ActionEffectRequest D_800F53C0;
+VisualEffectRequest D_800F53C0;
 char D_800F54A8;
 char D_800F54A9;
 UNUSED u_char D_800F54AC[4];
@@ -650,7 +650,7 @@ int func_800C4794(SVECTOR* arg0)
                  + ((stickX * m->m[0][2] + stickY * m->m[2][2] + ONE / 2) >> 12);
     }
 
-    func_800C28AC(arg0, adjustingPlane);
+    renderAoeCursor(arg0, adjustingPlane);
 
     if (!(D_800EB9B8->unk0[1].unk0 & 0x80)) {
         D_800EB9B8->unk0[1].unk1 = 0;
@@ -1257,10 +1257,10 @@ void vs_battle_renderTextRawColor(char const* text, int x, int color, u_long* ne
         c -= ' ';
 
         if (c >= '[' - ' ') {
-            if (c == '[' - ' ') {
+            if (c == rawTextKern - ' ') {
                 --x;
             }
-        } else if (c - ('#' - ' ') < 2u) {
+        } else if (c - (rawTextAlignRight - ' ') < 2u) {
             u_char const* scan;
             u_char ch;
 
@@ -1284,7 +1284,7 @@ void vs_battle_renderTextRawColor(char const* text, int x, int color, u_long* ne
                 }
             }
 
-            x -= width >> (c - ('#' - ' '));
+            x -= width >> (c - (rawTextAlignRight - ' '));
         } else {
             width = (D_800EB7B4[c >> 1] >> ((c << 2) & 4)) & 0xF;
 
@@ -2604,7 +2604,7 @@ void vs_battle_initInformationTextBox(enum informationTextBoxHeader header)
 vs_MenuItem* vs_battle_getMenuItem(int id) { return vs_battle_menuItems + id; }
 
 vs_MenuItem* vs_battle_setMenuItem(
-    int row, int x, int y, int w, int backgroundColor, char* text)
+    int row, int x, int y, int w, int backgroundColor, char const* text)
 {
     vs_MenuItem* menuItem;
     vs_MenuItem* var_a0;
@@ -2612,7 +2612,7 @@ vs_MenuItem* vs_battle_setMenuItem(
     u_int c;
 
     menuItem = &vs_battle_menuItems[row];
-    menuItem->state = 1;
+    menuItem->state = menuItemStateIdle;
     menuItem->w = w;
     menuItem->backgroundColor = backgroundColor;
 
@@ -2684,12 +2684,12 @@ void vs_battle_renderMenuItem(vs_MenuItem* menuItem)
 {
 
     int y = menuItem->gradientState;
-    u_long* scratch = vs_scratch.frontOt + 8;
+    u_long* scratch = vs_scratch.frontOt + 2;
     int w = menuItem->w;
     int bgColor = menuItem->backgroundColor;
     char* text = menuItem->text;
 
-    if (menuItem->state != 0) {
+    if (menuItem->state != menuItemStateInactive) {
         int temp_v1;
         int x;
         int c;
@@ -2819,7 +2819,8 @@ int func_800C930C(int mode)
             }
 
             vs_battle_setMenuItem(mode, vs_battle_rowAnimationSteps[step] + 194,
-                selected * 16 + 18, 126, mode == 10 ? 24 : 0,
+                menuTopY + selected * menuRowHeight, menuRowWidth,
+                mode == 10 ? menuItemBgOlive : menuItemBgBlue,
                 (char*)&vs_battle_menuStrings[vs_battle_menuStrings[mode]]);
             ++selected;
             mask = vs_battle_menuLockFlags;
@@ -2834,7 +2835,8 @@ int func_800C930C(int mode)
 
     if (vs_main_buttonsPressed.all & PADRright) {
         vs_battle_playMenuSelectSfx();
-        items[selected].backgroundColor = items[selected].highlighted = 1;
+        items[selected].highlighted = 1;
+        items[selected].backgroundColor = menuItemBgBlueTealBlend;
         vs_battle_textBoxes[7].state = 0;
         return selected + 1;
     }
@@ -2957,7 +2959,7 @@ void updateMenu(void)
         }
 
         if ((var_s0 >= 0x1F) || (temp_s1 == 0)) {
-            for (i = 0; i < 10; ++i) {
+            for (i = 0; i < menuItemsPerLevel; ++i) {
                 vs_battle_renderMenuItem(var_s2);
                 ++var_s2;
             }
@@ -2982,7 +2984,7 @@ int vs_battle_renderValue(int font, int xy, int value, u_long* before)
     int new_var;
 
     if (before == NULL) {
-        before = vs_scratch.depthOt - 0x10;
+        before = vs_scratch.depthOt - 4;
     }
 
     do {
@@ -3034,7 +3036,7 @@ void vs_battle_renderStatBar(int colorIndex, int w, u_long* before, int xy)
 
 void renderStatBar(int colorIndex, int current, int max)
 {
-    u_long* prim = vs_scratch.depthOt - 0xC;
+    u_long* prim = vs_scratch.depthOt - 3;
     int xy = D_800EBBDC[colorIndex] - D_800EB9B0;
 
     if (max != 0) {
@@ -3076,7 +3078,7 @@ static void renderStatusIcon(int arg0, int arg1, int arg2)
         }
 
         temp_a0 = vs_battle_setSpriteDefaultTexPage(
-            0x80, arg2 | 0x80000, var_s1 | 0x100000, vs_scratch.depthOt - 4);
+            0x80, arg2 | 0x80000, var_s1 | 0x100000, vs_scratch.depthOt - 1);
 
         temp_a0[4] = (var_s2 | (((0x0F0F906A >> arg0) & 1) ? 0x37F90000 : 0x37F80000));
 
@@ -3097,7 +3099,7 @@ static void renderStatusIcon(int arg0, int arg1, int arg2)
             }
 
             vs_battle_setSpriteDefaultTexPage(0x80, arg2 | 0x80000, var_s1 | 0x80000,
-                vs_scratch.depthOt - 4)[4] = var_s2 | 0x37FF0000;
+                vs_scratch.depthOt - 1)[4] = var_s2 | 0x37FF0000;
         }
     }
 }
@@ -3264,7 +3266,7 @@ void func_800CA2DC(void)
     u_char icon;
     u_long* prim;
     vs_ActorStats* stats = vs_battle_characterState->stats;
-    void* nextPrim = vs_scratch.depthOt - 4;
+    void* nextPrim = vs_scratch.depthOt - 1;
 
     func_800C9FE8();
 
@@ -3280,7 +3282,7 @@ void func_800CA2DC(void)
     if (D_800EB9CD != 0) {
         prim = vs_battle_setSprite(0x140,
             ((((D_800EB9CD * 3) - 4) << 16) - D_800EB9B0) | 0xEC, vs_uiWH(textBattleMode),
-            vs_scratch.depthOt - 0xC);
+            vs_scratch.depthOt - 3);
         prim[1] = 0xE1000017;
         prim[2] += rsin(D_800EBD64 & 0x7FF) >> 5;
         prim[4] = vs_uiUV0Clut(textBattleMode);
@@ -3326,7 +3328,7 @@ void func_800CA2DC(void)
 
     if (risk == 0) {
         vs_battle_renderTextRaw(
-            "RISK  ZERO", 0x16000C - D_800EB9B0, vs_scratch.depthOt - 0xC);
+            "RISK  ZERO", 0x16000C - D_800EB9B0, vs_scratch.depthOt - 3);
     }
 
     if (D_800EB9AE != 0) {
@@ -3490,7 +3492,7 @@ void func_800CAB40(void)
     } else {
         vs_battle_menuState.currentMenu = vs_battle_menuState.returnState;
         vs_battle_submenuStates[vs_battle_menuState.returnState & 0xF] =
-            vs_battle_menuState.executeAbilityType;
+            vs_battle_menuState.resumeState;
     }
     if (D_800F4FDB == 0) {
         func_8007DFF0(0x1A, 3, 6);
@@ -3577,7 +3579,7 @@ int openMenu(int menuId, int mode)
                 }
             }
 
-            if (vs_main_stateFlags.unkB5 != 0) {
+            if (vs_main_stateFlags.teleportationState != teleportationNotLearned) {
                 var_a1 |= 1;
             }
             if (vs_main_stateFlags.introState >= 3) {
@@ -3833,14 +3835,14 @@ void renderTimer(vs_Gametime* value)
         timerText[7 - i * 3] = (bcd & 0xF) + '0';
     }
 
-    vs_battle_renderTextRaw(timerText, vs_getXY(128, 200), vs_scratch.depthOt - 4);
+    vs_battle_renderTextRaw(timerText, vs_getXY(128, 200), vs_scratch.depthOt - 1);
 }
 
 void func_800CB654(int arg0) { D_800EB9AF = arg0; }
 
 void func_800CB660(int arg0) { D_800EB9CC = arg0; }
 
-vs_MenuResult* func_800CB66C(void) { return &vs_battle_menuResult; }
+vs_MenuResult* getMenuResult(void) { return &vs_battle_menuResult; }
 
 void loadScreff2(int arg0)
 {
@@ -3865,7 +3867,7 @@ void loadScreff2(int arg0)
     }
 }
 
-void func_800CB708(void)
+static void applyScreenEffects(void)
 {
     ScreenEffects* temp_s0 = screenEffects;
     if (temp_s0 != NULL) {
@@ -4012,7 +4014,7 @@ void func_800CB83C(void)
         }
     }
 
-    AddPrims(vs_scratch.depthOt - 24, D_800F51B8, D_800F51B8 + 33);
+    AddPrims(vs_scratch.depthOt - 6, D_800F51B8, D_800F51B8 + 33);
     D_800EB9CE = D_800EB9CE == 2 ? 0 : D_800EB9CE + 1;
     D_800F51B8 = D_800F4CD0[(int)D_800EB9CE];
     ClearOTag(D_800F51B8, 34);
@@ -4021,7 +4023,7 @@ void func_800CB83C(void)
         renderTimer(&vs_main_battleTimer.time);
     }
 
-    func_800CB708();
+    applyScreenEffects();
     vs_battle_getRandBits(0);
 }
 
@@ -4419,8 +4421,8 @@ void func_800CCA90(int arg0)
 
     D_800F51C8 = 0;
     D_800EC25C[gim->drawMode](gim, clut << 16,
-        gim->scale & 0x4000 ? vs_scratch.depthOt + 0x1FF8 - arg0 * 4
-                            : vs_scratch.frontOt + 0x18 - arg0 * 8);
+        gim->scale & 0x4000 ? vs_scratch.depthOt + 0x7FE - arg0
+                            : vs_scratch.frontOt + 6 - arg0 * 2);
 }
 
 /**
@@ -4913,7 +4915,7 @@ void func_800CDCBC(EffectTrailState* t, int head, int tail)
         p->g2 = p->g3 = D_800EC308[t->config.color].g * tail - 128;
         p->b2 = p->b3 = D_800EC308[t->config.color].b * tail - 128;
         func_800CF988(p, head, head, 0);
-        addPrim(vs_scratch.depthOt + depth * 4, p);
+        addPrim(vs_scratch.depthOt + depth, p);
     } else {
         u_char column;
         u_char row;
@@ -4937,7 +4939,7 @@ void func_800CDCBC(EffectTrailState* t, int head, int tail)
         p->r2 = p->r3 = (D_800EC2E8[t->config.color].r * tail) / 8;
         p->g2 = p->g3 = (D_800EC2E8[t->config.color].g * tail) / 8;
         p->b2 = p->b3 = (D_800EC2E8[t->config.color].b * tail) / 8;
-        addPrim(vs_scratch.depthOt + depth * 4, p);
+        addPrim(vs_scratch.depthOt + depth, p);
     }
 }
 
@@ -5427,7 +5429,7 @@ int func_800CF060(void)
     return temp_s1 | temp_s0;
 }
 
-int func_800CF0E8(ActionEffectRequest* arg0, int arg1, int arg2)
+int func_800CF0E8(VisualEffectRequest* arg0, int arg1, int arg2)
 {
     D_800F5230 = *arg0;
 
@@ -5462,7 +5464,7 @@ void cancelEffects(void)
     }
 }
 
-char func_800CF218(ActionEffectRequest* arg0, int arg1, int arg2)
+char func_800CF218(VisualEffectRequest* arg0, int arg1, int arg2)
 {
     D_800F53B8_t2 spawn;
     UNUSED int _[4];
@@ -5515,7 +5517,7 @@ char func_800CF218(ActionEffectRequest* arg0, int arg1, int arg2)
     return token;
 }
 
-int func_800CF3F8(ActionEffectRequest* arg0, int arg1)
+int func_800CF3F8(VisualEffectRequest* arg0, int arg1)
 {
     UNUSED int _[4];
     func_800D7890(0);
@@ -5524,7 +5526,7 @@ int func_800CF3F8(ActionEffectRequest* arg0, int arg1)
     return func_800CF218(arg0, 0, arg1);
 }
 
-int func_800CF458(ActionEffectRequest* arg0, int arg1, int arg2)
+int func_800CF458(VisualEffectRequest* arg0, int arg1, int arg2)
 {
     return func_800CF218(arg0, arg1, arg2);
 }
@@ -5651,7 +5653,7 @@ void func_800CF70C(EffectInstance* arg0, func_800D4910_t* arg1)
 
 void startTrailEffect(int actor, int bone, int color, int texture)
 {
-    ActionEffectRequest request;
+    VisualEffectRequest request;
 
     request.effectId = 54;
     request.count = 1;
@@ -5683,7 +5685,7 @@ void fadeOutTrails(UNUSED int actor, UNUSED int bone)
 
 void func_800CF8BC(void)
 {
-    ActionEffectRequest request;
+    VisualEffectRequest request;
 
     request.effectId = 56;
     request.count = 1;
@@ -5811,8 +5813,7 @@ int vs_battle_randUniformInt(int arg0, int arg1)
     return arg0;
 }
 
-UNUSED int absMax3(int arg0, int arg1, int arg2);
-int absMax3(int arg0, int arg1, int arg2)
+static UNUSED int absMax3(int arg0, int arg1, int arg2)
 {
     int var_v0;
     int new_var = 0;
@@ -5832,8 +5833,7 @@ int absMax3(int arg0, int arg1, int arg2)
     return arg0;
 }
 
-UNUSED int absMax2(int arg0, int arg1);
-int absMax2(int arg0, int arg1)
+static UNUSED int absMax2(int arg0, int arg1)
 {
     int abs0 = arg0 >= 0 ? arg0 : -arg0;
 
@@ -5895,8 +5895,7 @@ int func_800CFE1C(short* arg0, int arg1)
     return (((arg0[1] - new_var) * arg1) >> 7) + new_var;
 }
 
-UNUSED void addSVectorToVector(SVECTOR* svec, VECTOR* vec, VECTOR* out);
-void addSVectorToVector(SVECTOR* svec, VECTOR* vec, VECTOR* out)
+static UNUSED void addSVectorToVector(SVECTOR* svec, VECTOR* vec, VECTOR* out)
 {
     int v = svec->vy;
     out->vx = vec->vx + svec->vx;
@@ -8210,7 +8209,7 @@ int updateTargetActorColorTrack(
     }
 
     if (allTargets != 0) {
-        ActionEffectRequest* effect = &D_800F5230;
+        VisualEffectRequest* effect = &D_800F5230;
 
         for (i = 0; i < D_800F5230.count; ++i) {
             if ((effect->targets[i].type == 4)
@@ -8689,7 +8688,7 @@ VS_HIDDEN(unloadGim);
 VS_HIDDEN(updateMenu);
 VS_HIDDEN(func_800CAB40);
 VS_HIDDEN(func_800CB23C);
-VS_HIDDEN(func_800CB66C);
+VS_HIDDEN(getMenuResult);
 VS_HIDDEN(freeMenuItems);
 VS_HIDDEN(func_800CB158);
 VS_HIDDEN(func_800CB18C);

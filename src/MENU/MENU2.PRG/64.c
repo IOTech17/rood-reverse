@@ -25,7 +25,7 @@ static void setRiskCost(int id)
     int i;
     int cost;
 
-    vs_mainmenu_setActionCost(1, "RISK", 8, 0);
+    vs_mainmenu_setActionCost(actionCostLabel, "RISK", uiMargin, 0);
 
     cost = vs_main_actions[id].cost;
     stringBuffer[15] = 0;
@@ -40,9 +40,9 @@ static void setRiskCost(int id)
     } while (cost != 0);
 
     --i;
-    stringBuffer[i] = '#';
+    stringBuffer[i] = rawTextAlignRight;
 
-    vs_mainmenu_setActionCost(0, &stringBuffer[i], 72, 0);
+    vs_mainmenu_setActionCost(actionCostValue, &stringBuffer[i], actionCostValueX, 0);
 }
 
 u_short battleAbilityStrings[] = {
@@ -88,7 +88,7 @@ static int initAbilityMenu(int abilityCount, int abilityType, u_short** menuText
         j = menuCursorPage(abilityType);
     }
 
-    abilitiesOverflowCount = abilityCount - 8;
+    abilitiesOverflowCount = abilityCount - menuVisibleRows(2);
 
     if (abilitiesOverflowCount < 0) {
 
@@ -234,15 +234,15 @@ static int abilityMenu(void)
     int previousFirstAbility;
     int ability;
     vs_MenuItem* menuItem;
-    u_long* scratch = vs_scratch.frontOt + 8;
+    u_long* scratch = vs_scratch.frontOt + 2;
 
     if (abilityMenuState < 10) {
 
-        menuItem = vs_battle_setMenuItem(abilityMenuState + 20, 320,
-            (abilityMenuState * 16) + 50, 0x7E, 0,
-            (char*)&abilityText[(firstAbility + abilityMenuState) * 64]);
-        menuItem->state = 2;
-        menuItem->targetPosition0 = 194;
+        menuItem = vs_battle_setMenuItem(abilityMenuState + menuItemsLevel2, menuStartX,
+            menuTopY + (abilityMenuState + 2) * menuRowHeight, menuRowWidth,
+            menuItemBgBlue, (char*)&abilityText[(firstAbility + abilityMenuState) * 64]);
+        menuItem->state = menuItemStateSlideRightEdge;
+        menuItem->targetPosition = menuRowX;
 
         if ((abilityMenuState == init) && (firstAbility != 0)) {
             menuItem->isScrollable = 1;
@@ -263,7 +263,7 @@ static int abilityMenu(void)
         return 0;
     }
 
-    vs_battle_getMenuItem(highlightedAbility + 20);
+    vs_battle_getMenuItem(highlightedAbility + menuItemsLevel2);
     vs_mainmenu_setInformationMessage(
         (char*)(abilityText + (((highlightedAbility + firstAbility) << 6) + 16)));
 
@@ -279,7 +279,7 @@ static int abilityMenu(void)
         selectedAbility = highlightedAbility + firstAbility;
         previousFirstAbility = firstAbility;
 
-        if (menuAbilityCount < 9) {
+        if (menuAbilityCount <= menuVisibleRows(2)) {
             for (i = 0; i < menuAbilityCount; ++i) {
                 if (selectedAbilityType == abilityTypeChain) {
 
@@ -369,7 +369,7 @@ static int abilityMenu(void)
             mapAbility(selectedAbilityType, 2, selectedAbility);
         }
 
-        vs_battle_getMenuItem(highlightedAbility + 20)->highlighted = 0;
+        vs_battle_getMenuItem(highlightedAbility + menuItemsLevel2)->highlighted = 0;
 
         if (vs_main_buttonsPressed.all & PADRdown) {
 
@@ -384,7 +384,7 @@ static int abilityMenu(void)
         }
 
         if (vs_main_buttonRepeat & PADLup) {
-            if (menuAbilityCount < 9) {
+            if (menuAbilityCount <= menuVisibleRows(2)) {
                 if (highlightedAbility == 0) {
                     highlightedAbility = menuAbilityCount - 1;
                 } else {
@@ -394,8 +394,8 @@ static int abilityMenu(void)
                 if (firstAbility == 0) {
                     if (highlightedAbility == 0) {
                         if (vs_main_buttonsPressed.all & PADLup) {
-                            highlightedAbility = 7;
-                            firstAbility = menuAbilityCount - 8;
+                            highlightedAbility = menuVisibleRows(2) - 1;
+                            firstAbility = menuAbilityCount - menuVisibleRows(2);
                         }
                     } else {
                         --highlightedAbility;
@@ -411,15 +411,15 @@ static int abilityMenu(void)
         }
 
         if (vs_main_buttonRepeat & PADLdown) {
-            if (menuAbilityCount < 9) {
+            if (menuAbilityCount <= menuVisibleRows(2)) {
                 if (highlightedAbility == (menuAbilityCount - 1)) {
                     highlightedAbility = 0;
                 } else {
                     ++highlightedAbility;
                 }
             } else {
-                if (firstAbility == (menuAbilityCount - 8)) {
-                    if (highlightedAbility == 7) {
+                if (firstAbility == (menuAbilityCount - menuVisibleRows(2))) {
+                    if (highlightedAbility == menuVisibleRows(2) - 1) {
                         if (vs_main_buttonsPressed.all & PADLdown) {
                             highlightedAbility = 0;
                             firstAbility = 0;
@@ -427,7 +427,7 @@ static int abilityMenu(void)
                     } else {
                         ++highlightedAbility;
                     }
-                } else if (highlightedAbility == 6) {
+                } else if (highlightedAbility == menuVisibleRows(2) - 2) {
                     ++firstAbility;
                 } else {
                     ++highlightedAbility;
@@ -445,17 +445,18 @@ static int abilityMenu(void)
                 }
 
                 ability = menuAbilityCount;
-                if (menuAbilityCount >= 9) {
-                    ability = 8;
+                if (menuAbilityCount > menuVisibleRows(2)) {
+                    ability = menuVisibleRows(2);
                 }
 
                 for (i = 0; i < ability; ++i) {
                     abilityBuf[i + previousFirstAbility] =
-                        vs_battle_getMenuItem(i + 20)->gradientState;
+                        vs_battle_getMenuItem(i + menuItemsLevel2)->gradientState;
                 }
 
                 for (i = 0;;) {
-                    menuItem = vs_battle_setMenuItem(i + 20, 194, i * 16 + 50, 0x7E, 0,
+                    menuItem = vs_battle_setMenuItem(i + menuItemsLevel2, menuRowX,
+                        menuTopY + (i + 2) * menuRowHeight, menuRowWidth, menuItemBgBlue,
                         (char*)(abilityText + ((firstAbility + i) << 6)));
                     menuItem->gradientState = abilityBuf[i + firstAbility];
 
@@ -467,8 +468,8 @@ static int abilityMenu(void)
 
                     if (i == menuAbilityCount) {
                         break;
-                    } else if (i == 8) {
-                        if ((firstAbility + 8) < menuAbilityCount) {
+                    } else if (i == menuVisibleRows(2)) {
+                        if ((firstAbility + menuVisibleRows(2)) < menuAbilityCount) {
                             menuItem->isScrollable = 2;
                         }
                         break;
@@ -477,7 +478,7 @@ static int abilityMenu(void)
             }
         }
 
-        vs_battle_getMenuItem(highlightedAbility + 20)->highlighted = 1;
+        vs_battle_getMenuItem(highlightedAbility + menuItemsLevel2)->highlighted = 1;
         cursorAnimStep = vs_battle_drawCursor(cursorAnimStep, highlightedAbility + 2);
 
         if (selectedAbilityType == abilityTypeChain) {
@@ -651,7 +652,7 @@ static void setNextAbilityUnlockPointsRemaining(int row)
     } while (points != 0);
 
     pointsStr = pointsBuf + i;
-    *pointsStr = '#';
+    *pointsStr = rawTextAlignRight;
 
     vs_battle_renderTextRaw("NEXT", pos, 0);
     vs_battle_renderTextRaw(pointsStr, pos + 0x60, 0);
@@ -678,8 +679,9 @@ int vs_menu2_exec(u_char* state)
     static char menuAnimating;
     static u_char pointsAnimStep;
 
-    char* menuStrings[4];
-    int rowTypes[2];
+    enum { ROWS = 2 };
+    char const* menuStrings[ROWS * 2];
+    int rowTypes[ROWS];
     int temp_s0;
     int val;
 
@@ -698,7 +700,8 @@ int vs_menu2_exec(u_char* state)
 
             int type = vs_battle_shortcutInvoked - 7;
 
-            vs_battle_setMenuItem(vs_battle_shortcutInvoked + 3, 0x140, 0x22, 0x8C, 8,
+            vs_battle_setMenuItem(vs_battle_shortcutInvoked + 3, menuStartX,
+                menuSubtitleY, menuTitleWidth, menuItemBgTeal,
                 (char*)&battleAbilityStrings[battleAbilityStrings[type * 3]])
                 ->highlighted = 1;
 
@@ -749,7 +752,7 @@ int vs_menu2_exec(u_char* state)
             }
 
             vs_mainmenu_setMenuRows(
-                2, menuRowInfo(vsSubmenuBattleAbilities, 1, 0), menuStrings, rowTypes);
+                ROWS, menuRowInfo(vsSubmenuBattleAbilities, 1, 0), menuStrings, rowTypes);
 
             vs_main_settings.cursorMemory = val;
             *state = selectType;
@@ -778,7 +781,7 @@ int vs_menu2_exec(u_char* state)
 
             vs_mainMenu_clearMenuExcept(vs_mainMenu_menuItemIds_none);
 
-            if (val != -2) {
+            if (val != menuSelectionQuit) {
                 *state = exitToMainMenu;
             } else {
                 *state = exitToBattle;

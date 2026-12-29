@@ -233,7 +233,7 @@ static void drawGemInfo(vs_UiEquipment* gem)
  * Prints the blade description.
  */
 static void initBladeDescription(
-    vs_UiEquipment* blade, char* menuText[], UNUSED int rowTypes[])
+    vs_UiEquipment* blade, char const* menuText[], UNUSED int rowTypes[])
 {
     char* str;
 
@@ -258,7 +258,8 @@ static void initBladeDescription(
 /**
  * Prints the grip description.
  */
-static void initGripInfo(vs_UiEquipment* grip, char* menuText[], UNUSED int rowTypes[])
+static void initGripInfo(
+    vs_UiEquipment* grip, char const* menuText[], UNUSED int rowTypes[])
 {
     char* str;
 
@@ -278,7 +279,8 @@ static void initGripInfo(vs_UiEquipment* grip, char* menuText[], UNUSED int rowT
 /**
  * Prints the gem description.
  */
-static void initGemInfo(vs_UiEquipment* gem, char* menuText[], UNUSED int rowTypes[])
+static void initGemInfo(
+    vs_UiEquipment* gem, char const* menuText[], UNUSED int rowTypes[])
 {
     vs_battle_memcpy(vs_battle_stringBuf,
         &vs_mainMenu_itemHelp[vs_mainMenu_itemHelp[gem->id - 261
@@ -295,9 +297,9 @@ static char* limbStatuses[] = { "DYING", "BAD", "AVERAGE", "GOOD", "EXCELLENT", 
  *
  * @return The description text.
  */
-static char* drawWeaponInfoRow(int row, vs_UiWeapon* weapon)
+static char const* drawWeaponInfoRow(int row, vs_UiWeapon* weapon)
 {
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
 
     menuText[1] = (char*)&vs_mainMenu_itemHelp[VS_ITEMHELP_BIN_OFFSET_noGems];
@@ -331,7 +333,7 @@ static char* drawWeaponInfoRow(int row, vs_UiWeapon* weapon)
         break;
     }
 
-    vs_battle_getMenuItem(row + 0x14)->highlighted = 1;
+    vs_battle_getMenuItem(row + menuItemsLevel2)->highlighted = 1;
 
     return menuText[1];
 }
@@ -341,9 +343,9 @@ static char* drawWeaponInfoRow(int row, vs_UiWeapon* weapon)
  *
  * @return The description text.
  */
-static char* drawShieldInfoRow(int row, vs_UiShield* shield)
+static char const* drawShieldInfoRow(int row, vs_UiShield* shield)
 {
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
 
     menuText[1] = (char*)&vs_mainMenu_itemHelp[VS_ITEMHELP_BIN_OFFSET_noGems];
@@ -354,14 +356,14 @@ static char* drawShieldInfoRow(int row, vs_UiShield* shield)
 
     } else if (row < 4) {
         if (shield->gems[row - 1].id != 0) {
-            initGemInfo(&shield->gems[row - 1], (char**)&menuText, &rowType);
+            initGemInfo(&shield->gems[row - 1], menuText, &rowType);
             drawGemInfo(&shield->gems[row - 1]);
         } else {
             vs_mainMenu_renderDpPpBars(8);
             vs_mainMenu_resetStats();
         }
     }
-    vs_battle_getMenuItem(row + 20)->highlighted = 1;
+    vs_battle_getMenuItem(row + menuItemsLevel2)->highlighted = 1;
     return menuText[1];
 }
 
@@ -370,9 +372,9 @@ static char* drawShieldInfoRow(int row, vs_UiShield* shield)
  *
  * @return The description text.
  */
-static char* drawArmorInfoRow(vs_UiArmor* arg0)
+static char const* drawArmorInfoRow(vs_UiArmor* arg0)
 {
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
 
     vs_mainMenu_setArmorRow(arg0, menuText, &rowType, vs_battle_stringBuf);
@@ -385,9 +387,9 @@ static char* drawArmorInfoRow(vs_UiArmor* arg0)
  *
  * @return The description text.
  */
-static char* drawAccessoryInfoRow(vs_UiAccessory* arg0)
+static char const* drawAccessoryInfoRow(vs_UiAccessory* arg0)
 {
-    char* menuText[2];
+    char const* menuText[2];
     vs_InventoryArmor armor;
     int rowType[2];
 
@@ -609,8 +611,8 @@ static int switchCurrentActor(int init)
 
         selectedActor = init & 0xF;
 
-        vs_battle_setMenuItem(
-            4, 180, 18, 140, 8, vs_battle_actors[selectedActor - 1]->stats->name)
+        vs_battle_setMenuItem(4, menuTitleX, menuTopY, menuTitleWidth, menuItemBgTeal,
+            vs_battle_actors[selectedActor - 1]->stats->name)
             ->highlighted = 1;
 
         return 0;
@@ -737,7 +739,7 @@ static void renderStatBar(int colorIndex, int current, int max, int xy)
     current <<= 6;
 
     vs_battle_renderStatBar(
-        colorIndex & 0xFF, ((current + max) - 1) / max, vs_scratch.depthOt - 0xC, xy);
+        colorIndex & 0xFF, ((current + max) - 1) / max, vs_scratch.depthOt - 3, xy);
 }
 
 /**
@@ -748,7 +750,7 @@ static void renderBasicStats(void)
     int i;
     int y;
     vs_ActorStats* stats = vs_battle_actors[selectedActor - 1]->stats;
-    u_long* insertBefore = vs_scratch.depthOt - 0xC;
+    u_long* insertBefore = vs_scratch.depthOt - 3;
 
     switch (renderBasicStatsState) {
     case 0:
@@ -938,14 +940,14 @@ static void renderStatusIcons(vs_ActorStats* stats, int animationStep)
             if (i >= new_var) {
                 // Element indicator
                 vs_battle_setSpriteDefaultTexPage(128, ((x + 8) & 0xFFFF) | y,
-                    vs_getWH(8, 8), vs_scratch.depthOt - 8)[4] =
+                    vs_getWH(8, 8), vs_scratch.depthOt - 2)[4] =
                     ((((i & 3) * 8) + vs_uiUV(elementAir))
                         | (vs_uiGetClutAt(VS_UI_CLUT_18) << 16));
             }
 
             // Nasty match hack
             stats = (vs_ActorStats*)vs_battle_setSpriteDefaultTexPage(
-                128, (x & 0xFFFF) | y, vs_getWH(16, 16), vs_scratch.depthOt - 8);
+                128, (x & 0xFFFF) | y, vs_getWH(16, 16), vs_scratch.depthOt - 2);
 
             // 0x0F0F906A = Flags for toggling the icon palette
             ((u_long*)stats)[4] =
@@ -1305,9 +1307,9 @@ static void setActiveRow(int row)
 
     vs_mainMenu_menuItemFlyoutRight(4);
 
-    menuItem = vs_battle_getMenuItem(row + 10);
-    menuItem->state = menuItemStateSlideX;
-    menuItem->targetPosition0 = 155;
+    menuItem = vs_battle_getMenuItem(row + menuItemsLevel1);
+    menuItem->state = menuItemStateSlideRightEdge;
+    menuItem->targetPosition = 155;
     menuItem->highlighted = 1;
     menuItem->subText = NULL;
 }
@@ -1321,13 +1323,14 @@ static void setActiveRow(int row)
 static void animateEquipmentDetailTransition(int selectedRow)
 {
     char icon;
-    vs_MenuItem* menuItem = vs_battle_setMenuItem(32, -164, 18, 164, 8,
-        (char*)&statusStrings[statusStrings[selectedRow < 2
-                                                ? selectedRow + VS_status_INDEX_weapon
-                                                : VS_status_INDEX_armor]]);
+    vs_MenuItem* menuItem =
+        vs_battle_setMenuItem(menuItemsSecondary, -164, menuTopY, 164, menuItemBgTeal,
+            (char*)&statusStrings[statusStrings[selectedRow < 2
+                                                    ? selectedRow + VS_status_INDEX_weapon
+                                                    : VS_status_INDEX_armor]]);
 
-    menuItem->state = 5;
-    menuItem->targetPosition0 = 16;
+    menuItem->state = menuItemStateSlideLeftEdge;
+    menuItem->targetPosition = 16;
     menuItem->highlighted = 1;
 
     icon = 28;
@@ -1340,9 +1343,9 @@ static void animateEquipmentDetailTransition(int selectedRow)
 
     menuItem->rowIcon = icon;
 
-    menuItem = vs_battle_getMenuItem(selectedRow + 10);
-    menuItem->state = 3;
-    menuItem->targetPosition0 = 18;
+    menuItem = vs_battle_getMenuItem(selectedRow + menuItemsLevel1);
+    menuItem->state = menuItemStateSlideY;
+    menuItem->targetPosition = menuTopY;
 }
 
 /**
@@ -1360,7 +1363,7 @@ static void initUi(int selectedRow, int classAffinity)
  */
 static void setWeaponRow(int row, vs_UiWeapon* weapon, int init)
 {
-    char* menuText[2];
+    char const* menuText[2];
     u_int rowType;
 
     int xOffset = 158;
@@ -1396,18 +1399,19 @@ static void setWeaponRow(int row, vs_UiWeapon* weapon, int init)
         }
     }
 
-    vs_mainMenu_deactivateMenuItem(row + 20);
+    vs_mainMenu_deactivateMenuItem(row + menuItemsLevel2);
 
     if (xOffset != 0) {
-        vs_MenuItem* menuItem = vs_battle_setMenuItem(
-            row + 20, 320 - xOffset, (row * 16) + 18, xOffset, 0, menuText[0]);
+        vs_MenuItem* menuItem =
+            vs_battle_setMenuItem(row + menuItemsLevel2, 320 - xOffset,
+                menuTopY + row * menuRowHeight, xOffset, menuItemBgBlue, menuText[0]);
 
         menuItem->unselectable = menuText[1] == 0;
 
         if (init & 1) {
             menuItem->x = 320;
-            menuItem->state = 2;
-            menuItem->targetPosition0 = 320 - xOffset;
+            menuItem->state = menuItemStateSlideRightEdge;
+            menuItem->targetPosition = 320 - xOffset;
         }
 
         menuItem->rowIcon = rowType >> 26;
@@ -1420,7 +1424,7 @@ static void setWeaponRow(int row, vs_UiWeapon* weapon, int init)
  */
 static void setShieldRow(int row, vs_UiShield* shield, int init)
 {
-    char* menuText[2];
+    char const* menuText[2];
     int rowType;
     int gemSlot = row - 1;
 
@@ -1441,17 +1445,17 @@ static void setShieldRow(int row, vs_UiShield* shield, int init)
         gemSlot = 0;
     }
 
-    vs_mainMenu_deactivateMenuItem(row + 20);
+    vs_mainMenu_deactivateMenuItem(row + menuItemsLevel2);
 
     if (gemSlot != 0) {
-        vs_MenuItem* meuItem = vs_battle_setMenuItem(
-            row + 20, 320 - gemSlot, (row * 16) + 18, gemSlot, 0, menuText[0]);
+        vs_MenuItem* meuItem = vs_battle_setMenuItem(row + menuItemsLevel2, 320 - gemSlot,
+            menuTopY + row * menuRowHeight, gemSlot, menuItemBgBlue, menuText[0]);
         meuItem->unselectable = menuText[1] == 0;
 
         if (init & 1) {
             meuItem->x = 320;
-            meuItem->state = 2;
-            meuItem->targetPosition0 = 320 - gemSlot;
+            meuItem->state = menuItemStateSlideRightEdge;
+            meuItem->targetPosition = 320 - gemSlot;
         }
 
         meuItem->rowIcon = 22;
@@ -1492,7 +1496,7 @@ static int equipmentDetailScreen(int row)
     static char equipmentDetailRowToRender;
     static char equipmentDetailSelectedElement;
 
-    char* sp18[2];
+    char const* sp18[2];
     vs_InventoryArmor armor;
     u_int sp48;
     int limbs;
@@ -1502,7 +1506,7 @@ static int equipmentDetailScreen(int row)
     int i;
     int var_s2;
     int newSelection;
-    char* var_s3;
+    char const* var_s3;
     int previousSelection;
     vs_MenuItem* menuItem;
     unsigned char state;
@@ -1652,7 +1656,7 @@ static int equipmentDetailScreen(int row)
 
                 vs_battle_playMenuChangeSfx();
 
-                for (i = 10; i < 26; ++i) {
+                for (i = menuItemsLevel1; i < 26; ++i) {
                     vs_mainMenu_deactivateMenuItem(i);
                 }
 
@@ -1705,14 +1709,16 @@ static int equipmentDetailScreen(int row)
                     break;
                 }
 
-                menuItem = vs_battle_setMenuItem(var_s2 + 10, 155, 18, 165, 0, sp18[0]);
+                menuItem = vs_battle_setMenuItem(var_s2 + menuItemsLevel1, 155, menuTopY,
+                    165, menuItemBgBlue, sp18[0]);
                 menuItem->highlighted = 1;
                 menuItem->rowIcon = (sp48 >> 0x1A);
                 menuItem->material = ((sp48 & 0xFFFF0000) >> 16) & 7;
 
                 vs_mainmenu_setInformationMessage(sp18[1]);
 
-                menuItem = vs_battle_setMenuItem(0x20, 0x10, 0x12, 0xA4, 8,
+                menuItem = vs_battle_setMenuItem(menuItemsSecondary, 0x10, menuTopY, 0xA4,
+                    menuItemBgTeal,
                     (char*)&statusStrings
                         [statusStrings[var_s2 < 2 ? (var_s2 + VS_status_INDEX_weapon)
                                                   : VS_status_INDEX_armor]]);
@@ -1888,9 +1894,10 @@ static int equipmentScreen(int element)
     static char equipmentScreenState;
     static u_char timer;
 
-    char* rowStrings[18];
-    int rowTypes[9];
-    char equipmentDescriptions[9][96];
+    enum { ROWS = 9 };
+    char const* rowStrings[ROWS * 2];
+    int rowTypes[ROWS];
+    char equipmentDescriptions[ROWS][96];
     vs_InventoryArmor sp3E0;
     int rowCount;
     int limbCount;
@@ -1915,7 +1922,7 @@ static int equipmentScreen(int element)
 
     switch (equipmentScreenState) {
     case init:
-        for (i = 0; i < 9; ++i) {
+        for (i = 0; i < ROWS; ++i) {
             rowStrings[i * 2] = (char*)&statusStrings[VS_status_OFFSET_none];
             rowStrings[i * 2 + 1] =
                 (char*)&statusStrings[VS_status_OFFSET_nothingEquipped];
@@ -1963,8 +1970,8 @@ static int equipmentScreen(int element)
         temp_s1_2 = vs_main_settings.cursorMemory;
         vs_main_settings.cursorMemory = 1;
 
-        vs_mainmenu_setMenuRows(rowCount, menuRowInfo(vsSubmenuStatusEquipment, 1, 25),
-            (char**)rowStrings, rowTypes);
+        vs_mainmenu_setMenuRows(
+            rowCount, menuRowInfo(vsSubmenuStatusEquipment, 1, 25), rowStrings, rowTypes);
 
         vs_main_settings.cursorMemory = temp_s1_2;
 
@@ -2052,8 +2059,8 @@ static int equipmentScreen(int element)
             menuItem = vs_battle_getMenuItem(4);
 
             if (menuItem->x >= 181) {
-                menuItem->state = 2;
-                menuItem->targetPosition0 = 180;
+                menuItem->state = menuItemStateSlideRightEdge;
+                menuItem->targetPosition = menuTitleX;
                 menuItem->highlighted = 1;
             }
 
@@ -2066,7 +2073,7 @@ static int equipmentScreen(int element)
 
         if (i != 0) {
             if (i < 0) {
-                return -2;
+                return menuSelectionQuit;
             }
             menuCursorRow(vsSubmenuStatusEquipment) = i - 1;
             equipmentScreenState = waitActorInit;
@@ -2687,7 +2694,7 @@ int vs_menu4_exec(u_char* state)
         userInput = equipmentScreen(0);
 
         if (userInput != 0) {
-            if (userInput != -2) {
+            if (userInput != menuSelectionQuit) {
                 animWait = 8;
                 *state = waitForMenu;
             } else {

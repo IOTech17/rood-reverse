@@ -485,10 +485,10 @@ static int promptYesNo(int initParams)
     u_int buttons;
 
     if (initParams != 0) {
-        menuItem = vs_battle_setMenuItem(0x1E, 320, 146, 0x7E, 0,
-            (char*)&containerStrings[VS_container_OFFSET_yesOption]);
-        menuItem->state = 2;
-        menuItem->targetPosition0 = 194;
+        menuItem = vs_battle_setMenuItem(menuItemAux0, menuStartX, 146, menuRowWidth,
+            menuItemBgBlue, (char*)&containerStrings[VS_container_OFFSET_yesOption]);
+        menuItem->state = menuItemStateSlideRightEdge;
+        menuItem->targetPosition = menuRowX;
         state = init;
         selectedOption = (initParams - 1) & 1;
         cancelWithMenuButton = initParams >> 2;
@@ -496,18 +496,18 @@ static int promptYesNo(int initParams)
     }
     switch (state) {
     case init:
-        menuItem = vs_battle_setMenuItem(0x1F, 320, 162, 0x7E, 0,
-            (char*)&containerStrings[VS_container_OFFSET_noOption]);
-        menuItem->state = 2;
-        menuItem->targetPosition0 = 194;
+        menuItem = vs_battle_setMenuItem(menuItemAux1, menuStartX, 162, menuRowWidth,
+            menuItemBgBlue, (char*)&containerStrings[VS_container_OFFSET_noOption]);
+        menuItem->state = menuItemStateSlideRightEdge;
+        menuItem->targetPosition = menuRowX;
         state = animWait;
         break;
     case animWait:
         state += vs_mainmenu_ready();
         break;
     case handleInput:
-        vs_battle_getMenuItem(30 + selectedOption)->highlighted = 1;
-        vs_battle_getMenuItem(31 - selectedOption)->highlighted = 0;
+        vs_battle_getMenuItem(menuItemAux0 + selectedOption)->highlighted = 1;
+        vs_battle_getMenuItem(menuItemAux1 - selectedOption)->highlighted = 0;
         buttons = vs_main_buttonsPressed.all;
         if (cancelWithMenuButton == 0) {
             if (buttons & PADRup) {
@@ -719,10 +719,11 @@ int vs_menu7_saveContainerMenu(u_char* state)
                 initMemcard(1);
                 vs_mainMenu_toggleBackgroundFade(1);
                 vs_mainMenu_setMenuCommand(menuActionMenu);
-                menuItem = vs_battle_setMenuItem(0, 0x140, 0x12, 0x7E, 8,
+                menuItem = vs_battle_setMenuItem(0, menuStartX, menuTopY, menuRowWidth,
+                    menuItemBgTeal,
                     (char*)&containerStrings[VS_container_OFFSET_container]);
-                menuItem->state = 2;
-                menuItem->targetPosition0 = 180;
+                menuItem->state = menuItemStateSlideRightEdge;
+                menuItem->targetPosition = menuTitleX;
                 menuItem->highlighted = 1;
                 *state = 2;
             } else {
@@ -922,7 +923,7 @@ static void drawPlayTime(void)
     if (time[3] >= 100) {
         *(int*)&time = 0;
         time[3] = 0;
-        vs_battle_renderTextRaw("1", 0xC800D8, vs_scratch.depthOt - 0x14);
+        vs_battle_renderTextRaw("1", 0xC800D8, vs_scratch.depthOt - 5);
     } else {
         time[0] = ((((time[0] << 14) + vs_battle_getRandBits(15)) * 5u) >> 14) / 3;
     }
@@ -932,8 +933,8 @@ static void drawPlayTime(void)
         playTime[9 - i * 3] = (digits >> 4) + 48;
         playTime[10 - i * 3] = (digits & 0xF) + 48;
     }
-    vs_battle_renderTextRaw(playTime, 0xC800E0, vs_scratch.depthOt - 0x14);
-    vs_battle_renderTextRaw("PLAY    TIME", 0xBC00E0, vs_scratch.depthOt - 0x14);
+    vs_battle_renderTextRaw(playTime, 0xC800E0, vs_scratch.depthOt - 5);
+    vs_battle_renderTextRaw("PLAY    TIME", 0xBC00E0, vs_scratch.depthOt - 5);
 }
 
 /**
@@ -952,8 +953,9 @@ int vs_menu7_dataMenu(u_char* state)
         handleInput
     };
 
-    char* menuStrings[4];
-    int rowTypes[2];
+    enum { ROWS = 2 };
+    char const* menuStrings[ROWS * 2];
+    int rowTypes[ROWS];
     RECT rect;
     int row;
 
@@ -973,14 +975,14 @@ int vs_menu7_dataMenu(u_char* state)
         }
     // Fallthrough
     case 5:
-        for (row = 0; row < 2; ++row) {
+        for (row = 0; row < ROWS; ++row) {
             menuStrings[row * 2] = (char*)(&textTable[textTable[row * 2]]);
             menuStrings[row * 2 + 1] =
                 (char*)(&textTable[VS_MCMAN_BIN_OFFSET_saveDisabled]);
             rowTypes[row] = 0;
         }
 
-        D_800F4E6B = func_8008A4FC();
+        D_800F4E6B = vs_battle_getSavePointId();
         if (!D_800F4E6B || (vs_main_stateFlags.unkA7 != 0)) {
             rowTypes[0] |= rowTypeDisabled;
         }
@@ -990,7 +992,7 @@ int vs_menu7_dataMenu(u_char* state)
         }
 
         vs_mainmenu_setMenuRows(
-            2, menuRowInfo(vsSubmenuData, 1, 0), menuStrings, rowTypes);
+            ROWS, menuRowInfo(vsSubmenuData, 1, 0), menuStrings, rowTypes);
         vs_main_settings.cursorMemory = row;
         func_8008A4DC(0);
         *state = 6;
@@ -1015,7 +1017,7 @@ int vs_menu7_dataMenu(u_char* state)
             } else {
                 func_8008A4DC(1);
                 vs_mainMenu_clearMenuExcept(vs_mainMenu_menuItemIds_none);
-                if (row == -2) {
+                if (row == menuSelectionQuit) {
                     *state = 12;
                 } else {
                     *state = 11;

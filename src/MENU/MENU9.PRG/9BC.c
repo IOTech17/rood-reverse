@@ -1104,7 +1104,7 @@ static int topMenu(int initialize)
     static int state;
     static int selectedRow;
 
-    char* menuText[8];
+    char const* menuText[8];
     int i;
 
     if (initialize != 0) {
@@ -1240,7 +1240,7 @@ static void renderEnemyInfoBg(int x, int y, int w, int h, int color)
         setRGB1(
             line, bgColorStops1[color].r, bgColorStops1[color].g, bgColorStops1[color].b);
 
-        AddPrim(VS_SCRATCH->depthOt + 0x1C, line++);
+        AddPrim(VS_SCRATCH->depthOt + 7, line++);
     }
 
     x += 2;
@@ -1253,7 +1253,7 @@ static void renderEnemyInfoBg(int x, int y, int w, int h, int color)
 
     scratch = VS_SCRATCH;
 
-    AddPrim(scratch->depthOt + 0x1C, poly++);
+    AddPrim(scratch->depthOt + 7, poly++);
 
     scratch->nextPrim = poly;
 
@@ -1293,7 +1293,7 @@ static void renderGradientQuad(int x, int y, int w, int h, int color)
     setRGB2(polyG4, r0, g0, b0);
     setRGB3(polyG4, r1, g1, b1);
 
-    AddPrim(scratch->depthOt + 0x1C, polyG4++);
+    AddPrim(scratch->depthOt + 7, polyG4++);
 
     x += 2;
     y += 2;
@@ -1303,7 +1303,7 @@ static void renderGradientQuad(int x, int y, int w, int h, int color)
     setXY4(polyF4, x, y, (x + w) - 1, y, x, (y + h) - 1, (x + w) - 1, (y + h) - 1);
     setRGB0(polyF4, 0, 0, 0);
 
-    AddPrim(scratch->depthOt + 0x1C, polyF4++);
+    AddPrim(scratch->depthOt + 7, polyF4++);
 
     scratch->nextPrim = polyF4;
 
@@ -1328,7 +1328,7 @@ static void renderFooterBg(int x)
     setRGB3(polyG4, 128, 128, 128);
     setSemiTrans(polyG4, 1);
 
-    AddPrim(scratch->depthOt + 0x1C, polyG4++);
+    AddPrim(scratch->depthOt + 7, polyG4++);
 
     polyF4 = (POLY_F4*)polyG4;
 
@@ -1336,7 +1336,7 @@ static void renderFooterBg(int x)
     setXY4(polyF4, 0, x + 8, 320, x + 8, 0, 240, 320, 240);
     setRGB0(polyF4, 0, 0, 0);
 
-    AddPrim(scratch->depthOt + 0x1C, polyF4++);
+    AddPrim(scratch->depthOt + 7, polyF4++);
 
     scratch->nextPrim = polyF4;
 
@@ -1375,14 +1375,14 @@ static void renderTopMenu(int animStep)
     scratch = VS_SCRATCH;
 
     vs_battle_renderTextRawColor("SCORE", (((animStep * 16) - 120) & 0xFFFF) | (16 << 16),
-        vs_getRGB888(128, 128, 128), scratch->depthOt + 0x1C);
+        vs_getRGB888(128, 128, 128), scratch->depthOt + 7);
     vs_battle_renderTextRawColor(sp28, ((animStep * 16) & 0xFFFF) | (16 << 16),
-        vs_getRGB888(128, 128, 128), scratch->depthOt + 0x1C);
+        vs_getRGB888(128, 128, 128), scratch->depthOt + 7);
 
     renderGradientQuad((animStep * 16) - 128, 16, 136, 12, 2);
     vs_battle_renderTextRawColor("RISK   BREAKER   RANK",
         (((animStep * 16) - 120) & 0xFFFF) | (184 << 16), vs_getRGB888(128, 128, 128),
-        scratch->depthOt + 0x1C);
+        scratch->depthOt + 7);
 
     renderGradientQuad((animStep * 16) - 128, 184, 136, 12, 1);
     renderFooterBg(236 - (animStep * 6));
@@ -1470,7 +1470,7 @@ static void renderTitleMenu(int animState)
             }
         }
 
-        menuItem = vs_battle_setMenuItem(0, row->x, y, 200, 0, row->title);
+        menuItem = vs_battle_setMenuItem(0, row->x, y, 200, menuItemBgBlue, row->title);
 
         if (row->unk1 == 0) {
             menuItem->fontColor = 3;
@@ -1494,7 +1494,7 @@ static void renderTitleMenu(int animState)
         }
     }
 
-    vs_battle_getMenuItem(0)->state = 0;
+    vs_battle_getMenuItem(0)->state = menuItemStateInactive;
 }
 
 /**
@@ -1709,9 +1709,9 @@ static void renderEnemyMenu(int animState)
         }
 
         if (enemy->unlocked != 0) {
-            menuItem = vs_battle_setMenuItem(0, x, y, 200, 0, enemy->name);
+            menuItem = vs_battle_setMenuItem(0, x, y, 200, menuItemBgBlue, enemy->name);
         } else {
-            menuItem = vs_battle_setMenuItem(0, x, y, 0xC8, 0,
+            menuItem = vs_battle_setMenuItem(0, x, y, 0xC8, menuItemBgBlue,
                 (char*)&miscInfo[miscInfo[VS_miscInfo_INDEX_enemyNameNone]]);
             menuItem->fontColor = 3;
         }
@@ -1736,7 +1736,7 @@ static void renderEnemyMenu(int animState)
         }
     }
 
-    vs_battle_getMenuItem(0)->state = 0;
+    vs_battle_getMenuItem(0)->state = menuItemStateInactive;
 }
 
 /**
@@ -1785,30 +1785,30 @@ static void renderEnemyDetailScreen(int animState, int state)
     if (hideUi == 0) {
         temp_s2 = (8 - animState) * 16;
 
-        vs_battle_renderMenuItem(vs_battle_setMenuItem(
-            0, temp_s2 + 184, 166, 256, 0, &monBinData[selectedEnemy].name[2]));
-        vs_battle_getMenuItem(0)->state = 0;
+        vs_battle_renderMenuItem(vs_battle_setMenuItem(0, temp_s2 + 184, 166, 256,
+            menuItemBgBlue, &monBinData[selectedEnemy].name[2]));
+        vs_battle_getMenuItem(0)->state = menuItemStateInactive;
 
         temp_s4 = animState * 16;
         scratch = VS_SCRATCH;
 
-        vs_mainmenu_renderButton(buttonIdL2, temp_s4 - 120, 15, scratch->depthOt + 24);
+        vs_mainmenu_renderButton(buttonIdL2, temp_s4 - 120, 15, scratch->depthOt + 6);
 
         temp_s0 = (temp_s4 - 100) & 0xFFFF;
 
         vs_battle_renderTextRawColor(
-            "ROTATION", temp_s0 | (18 << 16), rotationColor, scratch->depthOt + 24);
+            "ROTATION", temp_s0 | (18 << 16), rotationColor, scratch->depthOt + 6);
 
         temp_s6 = temp_s4 - 112;
 
         renderEnemyInfoBg(temp_s6, 18, 96, 12, 3);
-        vs_mainmenu_renderButton(buttonIdR2, temp_s4 - 120, 34, scratch->depthOt + 24);
+        vs_mainmenu_renderButton(buttonIdR2, temp_s4 - 120, 34, scratch->depthOt + 6);
         vs_battle_renderTextRawColor(
-            "ZOOM", temp_s0 | (36 << 16), zoomColor, scratch->depthOt + 24);
+            "ZOOM", temp_s0 | (36 << 16), zoomColor, scratch->depthOt + 6);
         renderEnemyInfoBg(temp_s6, 36, 78, 12, 3);
         sprintf(sp60, "NO.   %03d/%03d", selectedEnemy + 1, 78);
-        vs_battle_renderTextRawColor(sp60, ((temp_s4 - 120) & 0xFFFF) | 0xA00000,
-            0x808080, scratch->depthOt + 0x1C);
+        vs_battle_renderTextRawColor(
+            sp60, ((temp_s4 - 120) & 0xFFFF) | 0xA00000, 0x808080, scratch->depthOt + 7);
         renderGradientQuad(temp_s4 - 128, 160, 100, 12, 2);
         vs_battle_renderTextRawColor(enemyClassName[monBinData[selectedEnemy].classId],
             ((temp_s2 + 188) & 0xFFFF) | 0x9B0000, 0x808080, NULL);
@@ -1832,7 +1832,7 @@ static void renderScreenEdgeFade(void)
     setRGB3(poly, 0, 0, 0);
     setSemiTrans(poly, 1);
 
-    AddPrim(scratch->depthOt + 0x20, poly++);
+    AddPrim(scratch->depthOt + 8, poly++);
 
     setPolyG4(poly);
     setXY4(poly, 256, 0, 320, 0, 256, 240, 320, 240);
@@ -1842,7 +1842,7 @@ static void renderScreenEdgeFade(void)
     setRGB3(poly, 128, 128, 128);
     setSemiTrans(poly, 1);
 
-    AddPrim(scratch->depthOt + 32, poly++);
+    AddPrim(scratch->depthOt + 8, poly++);
 
     scratch->nextPrim = poly;
 
@@ -1949,7 +1949,8 @@ static void renderBossRushDetails(int animState)
                 cursorAnimStep, ((row->x - 0xC) & 0xFFFF) | ((var_s4 - 8) << 0x10));
         }
 
-        menuItem = vs_battle_setMenuItem(0, row->x, var_s4, 0x8E, 0, row->title);
+        menuItem =
+            vs_battle_setMenuItem(0, row->x, var_s4, 0x8E, menuItemBgBlue, row->title);
         menuItem->gradientState = row->animationState;
 
         if ((i == 0) && (new_var->recordTimePage != 0)) {
@@ -1998,7 +1999,8 @@ static void renderBossRushDetails(int animState)
         --s5;
         sp18[0] = 0xFA;
         sp18[1] = v1 - (row->x - 0x72);
-        menuItem = vs_battle_setMenuItem(0, row->x + 0x8E, var_s4, 0x8E, 0, sp18);
+        menuItem =
+            vs_battle_setMenuItem(0, row->x + 0x8E, var_s4, 0x8E, menuItemBgBlue, sp18);
         menuItem->gradientState = 8 - row->animationState;
 
         if ((i == 0) && (new_var->recordTimePage != 0)) {
@@ -2015,7 +2017,7 @@ static void renderBossRushDetails(int animState)
         }
     }
 
-    vs_battle_getMenuItem(0)->state = 0;
+    vs_battle_getMenuItem(0)->state = menuItemStateInactive;
 }
 
 /**
@@ -2168,8 +2170,8 @@ static void leaveBossRushMenu(void)
     for (i = 0; i < 8; ++i, ++p) {
         if (p->animationState == 0) {
             vs_MenuItem* menuItem = vs_battle_getMenuItem(i);
-            menuItem->state = 2;
-            menuItem->targetPosition0 = 320;
+            menuItem->state = menuItemStateSlideRightEdge;
+            menuItem->targetPosition = 320;
         } else {
             p->animationState = -1;
         }
@@ -2207,13 +2209,14 @@ static void renderBossRushRecords(int selected)
     for (i = 0; i < 8; ++i, ++var_s1) {
         if (var_s1->animationState != 0) {
             if (!(--var_s1->animationState)) {
-                menuItem = vs_battle_setMenuItem(
-                    i, 0x140, 0x32 + i * 0x10, 0x88, 0, var_s1->title);
+                menuItem = vs_battle_setMenuItem(i, menuStartX,
+                    menuTopY + (i + 2) * menuRowHeight, 0x88, menuItemBgBlue,
+                    var_s1->title);
                 menuItem->unselectable = var_s1->disabled;
-                menuItem->state = 2;
-                menuItem->targetPosition0 = 0xC2;
+                menuItem->state = menuItemStateSlideRightEdge;
+                menuItem->targetPosition = menuRowX;
             }
-        } else if (vs_battle_getMenuItem(i)->state == 1) {
+        } else if (vs_battle_getMenuItem(i)->state == menuItemStateIdle) {
             ++var_s7;
         }
     }
@@ -2250,14 +2253,14 @@ static void renderBossRushRecords(int selected)
 
     p = VS_SCRATCH;
     vs_battle_renderTextRawColor("PLAYER TIME", vs_getXY((selected * 0x10) - 0x78, 0x20),
-        0x808080, p->depthOt + 0x1C);
+        0x808080, p->depthOt + 7);
     renderGradientQuad((selected * 0x10) - 0x80, 0x20, 0x60, 0xC, 1);
     vs_battle_renderTextRawColor(
-        "1ST", vs_getXY((selected * 0x10) - 0x68, 0x32), 0x808080, p->depthOt + 0x1C);
+        "1ST", vs_getXY((selected * 0x10) - 0x68, 0x32), 0x808080, p->depthOt + 7);
     vs_battle_renderTextRawColor(
-        "2ND", vs_getXY((selected * 0x10) - 0x68, 0x50), 0x808080, p->depthOt + 0x1C);
+        "2ND", vs_getXY((selected * 0x10) - 0x68, 0x50), 0x808080, p->depthOt + 7);
     vs_battle_renderTextRawColor(
-        "3RD", vs_getXY((selected * 0x10) - 0x68, 0x6E), 0x808080, p->depthOt + 0x1C);
+        "3RD", vs_getXY((selected * 0x10) - 0x68, 0x6E), 0x808080, p->depthOt + 7);
 
     for (j = 0; j < 3; ++j) {
 
@@ -2269,33 +2272,33 @@ static void renderBossRushRecords(int selected)
             q = VS_SCRATCH;
             vs_battle_renderTextRawColor(sp28,
                 vs_getXY_2((selected * 16) - 40, 50 + j * 30), vs_getRGB(128, 128, 128),
-                q->depthOt + 0x1C);
+                q->depthOt + 7);
             sprintf(sp28, "ROUND    %d",
                 vs_main_scoredata.bossTimeTrialScores[sp38][j].round + 1);
             vs_battle_renderTextRawColor(sp28,
                 vs_getXY_2((selected * 16) - 60, 62 + j * 30), vs_getRGB(128, 128, 128),
-                q->depthOt + 0x1C);
+                q->depthOt + 7);
         } else {
             q = VS_SCRATCH;
             vs_battle_renderTextRawColor("$--:--:--",
                 vs_getXY_2((selected * 16) - 40, 50 + j * 30), vs_getRGB(80, 80, 80),
-                q->depthOt + 0x1C);
+                q->depthOt + 7);
         }
     }
 
     renderGradientQuad((selected * 0x10) - 0x70, 0x32, 0x80, 0x54, 2);
     r = VS_SCRATCH;
     vs_battle_renderTextRawColor("REFERENCE TIME", vs_getXY(selected * 16 - 0x78, 0x8C),
-        vs_getRGB(128, 128, 128), r->depthOt + 0x1C);
+        vs_getRGB(128, 128, 128), r->depthOt + 7);
     renderGradientQuad((selected * 0x10) - 0x80, 0x8C, 0x70, 0xC, 1);
 
     if ((var_s7 == 8) && (selected == var_s7)) {
         if (sp3C->disabled != 0) {
             vs_battle_renderTextRawColor(
-                "$--:--:--", vs_getXY(88, 158), vs_getRGB(80, 80, 80), r->depthOt + 0x1C);
+                "$--:--:--", vs_getXY(88, 158), vs_getRGB(80, 80, 80), r->depthOt + 7);
         } else {
             vs_battle_renderTextRawColor(timeAttackReferenceTimes[sp38],
-                vs_getXY(88, 158), vs_getRGB(128, 128, 128), r->depthOt + 0x1C);
+                vs_getXY(88, 158), vs_getRGB(128, 128, 128), r->depthOt + 7);
         }
     }
     renderGradientQuad((selected * 0x10) - 0x70, 0x9E, 0x80, 0xC, 2);
