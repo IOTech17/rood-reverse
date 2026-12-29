@@ -34,13 +34,31 @@ struct Edit {
     std::string path;
     uint64_t before, after;
     int zone = -1, room = -1; // room edits: the room whose data they change
+    int group = 0;            // edits of one group are undone and redone together
 };
 
 const char* const kRoomPrefix = "vs_battle_roomData";
 
+// Data that belongs to the room being played (its loaded sections, its
+// actors and objects): edits of it are saved with the room.
+bool room_local(const std::string& path)
+{
+    static const char* const roots[] = { "vs_battle_roomData", "D_800F4538", "D_800F45E0", "vs_battle_actors" };
+    for (const char* r : roots) {
+        size_t n = strlen(r);
+        if (path.compare(0, n, r) == 0 && (path.size() == n || strchr(".[*+", path[n]))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The loaded layer, and the room data it was last applied to.
 std::vector<Edit> layer;
 long appliedZone = -2, appliedRoom = -2;
+std::vector<size_t> pendingEdits; // layer edits of this room visit not written yet
+int pendingFrames;
+int groupDepth, groupNext = 1, groupNow; // edit groups: one undo step
 uint64_t appliedData;
 bool globalsApplied;
 
@@ -160,14 +178,33 @@ bool edit_set(const std::string& path, uint64_t raw)
     if (!resolve_path(path, &loc) || !read_raw(loc, &before) || !write_raw(loc, raw)) {
         return false;
     }
+    int bits = loc.bitSize ? loc.bitSize : (int)loc.size * 8;
+    if (bits > 0 && bits < 64) {
+        raw &= (1ull << bits) - 1; // the field's own bits: -64 in a short is 65472
+    }
     Edit e { path, before, raw };
-    if (path.rfind(kRoomPrefix, 0) == 0) {
+    if (room_local(path)) {
         e.zone = (int)current("vs_battle_spawnPoint.zndId");
         e.room = (int)current("vs_battle_spawnPoint.mpdId");
     }
+    e.group = groupDepth > 0 ? groupNow : 0;
     done.push_back(e);
     undone.clear();
     return true;
+}
+
+void edit_group_begin()
+{
+    if (groupDepth++ == 0) {
+        groupNow = groupNext++;
+    }
+}
+
+void edit_group_end()
+{
+    if (groupDepth > 0) {
+        --groupDepth;
+    }
 }
 
 bool edits_save_layer_file(const char* file)
@@ -238,51 +275,74 @@ void layer_tick()
     long zone = current("vs_battle_spawnPoint.zndId"), room = current("vs_battle_spawnPoint.mpdId");
     Location data;
     uint64_t dataAddr = 0;
-    std::string chests = std::string(kRoomPrefix) + ".section13";
-    if (zone < 0 || !resolve_path(chests + "[0]", &data)) {
+    // Every room has a collision map: its address tells a new load.
+    if (zone < 0 || !resolve_path(std::string(kRoomPrefix) + ".collisionMapSection*", &data)) {
         return; // no room data yet
     }
     dataAddr = data.addr;
-    if (zone == appliedZone && room == appliedRoom && dataAddr == appliedData) {
+    if (zone != appliedZone || room != appliedRoom || dataAddr != appliedData) {
+        appliedZone = zone;
+        appliedRoom = room;
+        appliedData = dataAddr;
+        pendingEdits.clear();
+        for (size_t i = 0; i < layer.size(); ++i) {
+            if (layer[i].zone == zone && layer[i].room == room) {
+                pendingEdits.push_back(i);
+            }
+        }
+        pendingFrames = 0;
+    }
+    if (pendingEdits.empty()) {
         return;
     }
-    appliedZone = zone;
-    appliedRoom = room;
-    appliedData = dataAddr;
-    for (const Edit& e : layer) {
-        if (e.zone == zone && e.room == room) {
-            Location loc;
-            bool ok = resolve_path(e.path, &loc) && write_raw(loc, e.after);
-            SDL_Log("edits: room %ld/%ld: %s = %llu%s", zone, room, e.path.c_str(), (unsigned long long)e.after,
-                ok ? "" : " (not found)");
+    // An object or actor may appear some frames after the room data: each
+    // edit is written once, as soon as its path resolves (10 s at most).
+    ++pendingFrames;
+    for (size_t k = 0; k < pendingEdits.size();) {
+        const Edit& e = layer[pendingEdits[k]];
+        Location loc;
+        if (resolve_path(e.path, &loc) && write_raw(loc, e.after)) {
+            SDL_Log("edits: room %ld/%ld: %s = %llu", zone, room, e.path.c_str(), (unsigned long long)e.after);
+            pendingEdits.erase(pendingEdits.begin() + k);
+        } else if (pendingFrames > 600) {
+            SDL_Log("edits: room %ld/%ld: %s not found", zone, room, e.path.c_str());
+            pendingEdits.erase(pendingEdits.begin() + k);
+        } else {
+            ++k;
         }
     }
 }
 
 void edits_undo()
 {
-    if (done.empty()) {
-        return;
-    }
-    Edit e = done.back();
-    done.pop_back();
-    if (!write_path(e.path, e.before)) {
-        message = "cannot undo " + e.path + " (not reachable now)";
-    }
-    undone.push_back(e);
+    int group = done.empty() ? 0 : done.back().group;
+    do {
+        if (done.empty()) {
+            return;
+        }
+        Edit e = done.back();
+        done.pop_back();
+        if (!write_path(e.path, e.before)) {
+            message = "cannot undo " + e.path + " (not reachable now)";
+        }
+        undone.push_back(e);
+    } while (group != 0 && !done.empty() && done.back().group == group);
 }
 
 void edits_redo()
 {
-    if (undone.empty()) {
-        return;
-    }
-    Edit e = undone.back();
-    undone.pop_back();
-    if (!write_path(e.path, e.after)) {
-        message = "cannot redo " + e.path + " (not reachable now)";
-    }
-    done.push_back(e);
+    int group = undone.empty() ? 0 : undone.back().group;
+    do {
+        if (undone.empty()) {
+            return;
+        }
+        Edit e = undone.back();
+        undone.pop_back();
+        if (!write_path(e.path, e.after)) {
+            message = "cannot redo " + e.path + " (not reachable now)";
+        }
+        done.push_back(e);
+    } while (group != 0 && !undone.empty() && undone.back().group == group);
 }
 
 void edits_menu()

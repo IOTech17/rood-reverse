@@ -38,6 +38,9 @@ bool write_raw(const Location& loc, uint64_t raw);
 // Edits (edits.cpp): every change is a command, undoable, kept by path in
 // the session's edit list, which can be saved and applied again.
 bool edit_set(const std::string& path, uint64_t raw);
+// Edits between begin and end are one undo step (a move: x, y, z, tile).
+void edit_group_begin();
+void edit_group_end();
 void edits_undo();
 void edits_redo();
 void edits_window(bool* show);
@@ -64,5 +67,7 @@ std::string game_text(const unsigned char* b, size_t n);
 // Markers over the Game panel (markers.cpp).
 void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
 void markers_toggles();
+// QA: moves actor i to a game-picture point as a drag would.
+bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy);
 
 } // namespace ed

@@ -35,7 +35,17 @@ struct Marker {
     std::string label;
     std::string path; // opened in the Inspector on a click
     int x, y, z;      // world position
+    std::string move; // the model record a drag moves (actors), else empty
 };
+
+// A drag in progress: the actor's model record and its values before.
+struct Drag {
+    std::string move;
+    long before[8]; // position x y z, lastPosition x y z, tile x z
+    bool active = false;
+} drag;
+const char* const kMoveFields[8] = { ".position.vx", ".position.vy", ".position.vz", ".lastPosition.vx",
+    ".lastPosition.vy", ".lastPosition.vz", ".currentTile.x", ".currentTile.z" };
 
 bool show[MK_COUNT] = { true, true, true, true };
 const char* const kindNames[MK_COUNT] = { "Actors", "Objects", "Chests", "Doors" };
@@ -126,6 +136,8 @@ void collect(std::vector<Marker>& out)
             m.label = i == 0 ? "Ashley" : (n.empty() ? "Actor " + std::to_string(i) : n);
             snprintf(p, sizeof p, "vs_battle_actors[%d]*", i);
             m.path = p;
+            snprintf(p, sizeof p, "D_800F4538[%d]*.unk0", i);
+            m.move = p;
             out.push_back(m);
             continue;
         }
@@ -194,7 +206,116 @@ bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy
     return true;
 }
 
+// Game-picture pixel to the world point on the horizontal plane at height
+// y (the inverse of project); false when the ray misses it.
+bool unproject(const PcEditorHost& host, float sx, float sy, int y, int* wx, int* wz)
+{
+    if (host.gte_ctrl == nullptr || !readable(kViewMatrix, 32)) {
+        return false;
+    }
+    int16_t m[9];
+    int32_t t[3];
+    memcpy(m, (const void*)kViewMatrix, sizeof m);
+    memcpy(t, (const void*)(kViewMatrix + 20), sizeof t);
+    double a[9], inv[9];
+    for (int i = 0; i < 9; ++i) {
+        a[i] = m[i] / 4096.0;
+    }
+    double det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6])
+        + a[2] * (a[3] * a[7] - a[4] * a[6]);
+    if (det == 0) {
+        return false;
+    }
+    inv[0] = (a[4] * a[8] - a[5] * a[7]) / det;
+    inv[1] = (a[2] * a[7] - a[1] * a[8]) / det;
+    inv[2] = (a[1] * a[5] - a[2] * a[4]) / det;
+    inv[3] = (a[5] * a[6] - a[3] * a[8]) / det;
+    inv[4] = (a[0] * a[8] - a[2] * a[6]) / det;
+    inv[5] = (a[2] * a[3] - a[0] * a[5]) / det;
+    inv[6] = (a[3] * a[7] - a[4] * a[6]) / det;
+    inv[7] = (a[1] * a[6] - a[0] * a[7]) / det;
+    inv[8] = (a[0] * a[4] - a[1] * a[3]) / det;
+    double h = (double)(uint16_t)host.gte_ctrl[26];
+    double d[3] = { (sx - (int32_t)host.gte_ctrl[24] / 65536.0) / h, (sy - (int32_t)host.gte_ctrl[25] / 65536.0) / h, 1 };
+    double id[3], it[3];
+    for (int r = 0; r < 3; ++r) {
+        id[r] = inv[r * 3] * d[0] + inv[r * 3 + 1] * d[1] + inv[r * 3 + 2] * d[2];
+        it[r] = inv[r * 3] * t[0] + inv[r * 3 + 1] * t[1] + inv[r * 3 + 2] * t[2];
+    }
+    if (id[1] == 0) {
+        return false;
+    }
+    double vz = (y + it[1]) / id[1]; // P = vz * id - it, with P.y = y
+    if (vz <= 16) {
+        return false;
+    }
+    *wx = (int)(vz * id[0] - it[0]);
+    *wz = (int)(vz * id[2] - it[2]);
+    return true;
+}
+
+void write_move(const std::string& move, const long v[8])
+{
+    for (int f = 0; f < 8; ++f) {
+        Location loc;
+        if (resolve_path(move + kMoveFields[f], &loc)) {
+            write_raw(loc, (uint64_t)v[f]);
+        }
+    }
+}
+
+void drag_begin(const std::string& move)
+{
+    drag.move = move;
+    bool ok = true;
+    for (int f = 0; f < 8; ++f) {
+        ok = ok && num(move + kMoveFields[f], &drag.before[f]);
+    }
+    drag.active = ok;
+}
+
+// The dragged actor at a game-picture point, on the floor there.
+void drag_to(const PcEditorHost& host, float sx, float sy)
+{
+    int wx, wz;
+    if (unproject(host, sx, sy, (int)drag.before[1], &wx, &wz)) {
+        int tx = wx >> 7, tz = wz >> 7;
+        int y = tile_height(tx, tz, (int)drag.before[1]);
+        long now[8] = { wx, y, wz, wx, y, wz, tx, tz };
+        write_move(drag.move, now);
+    }
+}
+
+void drag_end()
+{
+    long after[8];
+    for (int f = 0; f < 8; ++f) {
+        after[f] = drag.before[f];
+        num(drag.move + kMoveFields[f], &after[f]);
+    }
+    write_move(drag.move, drag.before); // so each edit records the true value before
+    edit_group_begin();
+    for (int f = 0; f < 8; ++f) {
+        edit_set(drag.move + kMoveFields[f], (uint64_t)after[f]);
+    }
+    edit_group_end();
+    drag.active = false;
+}
+
 } // namespace
+
+bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy)
+{
+    char p[48];
+    snprintf(p, sizeof p, "D_800F4538[%d]*.unk0", actor);
+    drag_begin(p);
+    if (!drag.active) {
+        return false;
+    }
+    drag_to(host, sx, sy);
+    drag_end();
+    return true;
+}
 
 void markers_toggles()
 {
@@ -256,9 +377,23 @@ void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
         }
     }
     dl->PopClipRect();
+    // Dragging an actor: it follows the pointer on the floor (its height
+    // from the tile it is over); on release the move becomes one edit group
+    // (undo, saved with the room).
+    if (drag.active) {
+        drag_to(host, (mouse.x - origin.x) / kx, (mouse.y - origin.y) / ky);
+        if (!ImGui::IsMouseDown(0)) {
+            drag_end();
+        }
+        return;
+    }
     if (best >= 0) {
-        ImGui::SetTooltip("%s\n%s\nworld %d, %d, %d\nclick: open in the Inspector", ms[best].label.c_str(),
-            ms[best].path.c_str(), ms[best].x, ms[best].y, ms[best].z);
+        ImGui::SetTooltip("%s\n%s\nworld %d, %d, %d\nclick: open in the Inspector%s", ms[best].label.c_str(),
+            ms[best].path.c_str(), ms[best].x, ms[best].y, ms[best].z,
+            ms[best].move.empty() ? "" : "\ndrag: move it (pause first: F2)");
+        if (ImGui::IsMouseClicked(0) && !ms[best].move.empty()) {
+            drag_begin(ms[best].move);
+        }
         if (ImGui::IsMouseClicked(0)) {
             selectedPath = ms[best].path;
             inspector_open(selectedPath.c_str());

@@ -399,9 +399,17 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
             size_t semi = testEdits.find(';', start);
             std::string one = testEdits.substr(start, semi == std::string::npos ? std::string::npos : semi - start);
             size_t eq = one.find('=');
-            if (one == "botcheck") {
+            int actor;
+            float tx, ty;
+            if (sscanf(one.c_str(), "move:%d:%f:%f", &actor, &tx, &ty) == 3) {
+                bool ok = ed::markers_test_move(host, actor, tx, ty);
+                SDL_Log("editor: test move actor %d to %g,%g: %s", actor, tx, ty, ok ? "done" : "FAILED");
+            } else if (one == "botcheck") {
                 ed::botcheck_request();
                 SDL_Log("editor: test bot check");
+            } else if (one.rfind("save:", 0) == 0) {
+                bool ok = ed::edits_save_layer_file(one.c_str() + 5);
+                SDL_Log("editor: test save %s: %s", one.c_str() + 5, ok ? "done" : "FAILED");
             } else if (one == "undo") {
                 ed::edits_undo();
                 SDL_Log("editor: test undo");
