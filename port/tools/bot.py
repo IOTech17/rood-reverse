@@ -1973,12 +1973,18 @@ class Bot:
             if s.get("ui") == UI_TARGET and job.get("use"):
                 # Reading a grimoire casts its spell once: a targeted one
                 # opens the sphere (446 Grimoire Clef, Unlock: a chest bound
-                # by magic; 393 Grimoire Exsorcer, Exorcism: the undead).
-                # Aimed at its target, else out of it and kept (discarded,
-                # Clef took Unlock away for good: no other in the game).
+                # by magic; attack spells: an enemy). Read to free the bag,
+                # an attack one is discarded (as before: the bag space is
+                # what is needed; fin-pc kept 24 of them, 15000 frames, the
+                # bag still full). Clef is kept (discarded, it took Unlock
+                # away for good: no other source) and read at such a chest.
                 sphere = s.get("sphere") or [0, [], 255]
                 sel = sphere[2] if len(sphere) > 2 else sphere[0]
                 want = job.get("target")
+                if want is None and item != GRIMOIRE_CLEF:
+                    self.log(frame, "item %d opens the target sphere: discarding it" % item)
+                    job["use"], job["phase"], job["t0"] = False, "close", frame
+                    return press("cross")
                 if want is None or (sel != 255 and not any(e[0] == want for e in sphere[1])):
                     self.log(frame, "item %d opens the target sphere%s: kept for a target" % (
                         item, "" if want is None else " without its target %d (%s)" % (want, sphere[1])))
