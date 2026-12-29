@@ -7,6 +7,7 @@
 #include "pc_cd.h"
 #include "pc_frame_dump.h"
 #include "pc_gpu.h"
+#include "pc_gte.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
 #include "pc_texpack.h"
@@ -247,6 +248,7 @@ static void usage(const char* argv0)
         "  --scale N          its resolution: N x the PS1's (default 1)\n"
         "  --gl-exact         its colours rounded to 15 bits as the PS1's (tests)\n"
         "  --gl-sw            an OpenGL window showing the software GPU's picture\n"
+        "  --aspect W:H       picture shape, e.g. 16:9 (3D shows more of the world; default 4:3)\n"
         "  --texture-dump DIR save each texture the game draws with as DIR/<name>.png (with --gl)\n"
         "  --texture-pack DIR draw with DIR/<name>.png where present, at any size (with --gl)\n"
         "  --edits FILE       apply saved editor edits (room edits each time their room loads)\n"
@@ -673,6 +675,14 @@ int main(int argc, char** argv)
             if (glChosen) {
                 pc_window_use_gl(1, glScale, glExact);
             }
+        } else if (strcmp(argv[i], "--aspect") == 0 && i + 1 < argc) {
+            int aw = 0, ah = 0;
+            if (sscanf(argv[++i], "%d:%d", &aw, &ah) != 2 || aw <= 0 || ah <= 0 || aw * 3 < ah * 4 || aw > ah * 4) {
+                fprintf(stderr, "--aspect: W:H from 4:3 to 4:1, e.g. 16:9\n");
+                return 2;
+            }
+            pc_aspect_w = aw;
+            pc_aspect_h = ah;
         } else if (strcmp(argv[i], "--texture-dump") == 0 && i + 1 < argc) {
             pc_texpack_dirs(argv[++i], NULL);
         } else if (strcmp(argv[i], "--texture-pack") == 0 && i + 1 < argc) {

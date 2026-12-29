@@ -5,6 +5,7 @@
  * --window-shot read-back. */
 #include "pc_present_gl.h"
 #include "pc_gl.h"
+#include "pc_gte.h"
 #include "pc_platform.h"
 
 #include <stdlib.h>
@@ -130,10 +131,10 @@ void pc_present_gl_draw(int winW, int winH)
     if (gameW <= 0 || gameH <= 0 || winW <= 0 || winH <= 0) {
         return;
     }
-    if (outW * 3 > outH * 4) {
-        outW = outH * 4 / 3; /* pillarboxed */
+    if (outW * pc_aspect_h > outH * pc_aspect_w) {
+        outW = outH * pc_aspect_w / pc_aspect_h; /* pillarboxed */
     } else {
-        outH = outW * 3 / 4; /* letterboxed */
+        outH = outW * pc_aspect_h / pc_aspect_w; /* letterboxed */
     }
     x = (winW - outW) / 2;
     y = (winH - outH) / 2;

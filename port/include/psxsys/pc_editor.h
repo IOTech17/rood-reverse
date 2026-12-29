@@ -46,6 +46,9 @@ typedef struct PcEditorHost {
      * with the CLUT at clutX, clutY; 0 if unknown (pc_texpack.h). */
     int (*texture_name)(int pageX, int pageY, int depth, int clutX, int clutY, int u0, int v0, int u1, int v1,
         char* out, int size);
+    /* The picture's shape (pc_gte.h pc_aspect_*): wider than 4:3, the game's
+     * projection squeezes screen X by (4/3) / (aspectW/aspectH). */
+    int aspectW, aspectH;
 } PcEditorHost;
 
 /* 0 if the editor cannot start (the game runs without it). renderer NULL:

@@ -27,8 +27,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define WINDOW_SCALE   3   /* initial size: 320x240 * 3 */
-#define LOGICAL_W      640 /* 4:3 drawing area, letterboxed by SDL */
+#define WINDOW_SCALE   3   /* initial size: 320x240 * 3 (wider with --aspect) */
+#define LOGICAL_W      (LOGICAL_H * pc_aspect_w / pc_aspect_h) /* drawing area, letterboxed by SDL */
 #define LOGICAL_H      480
 
 static PC_HOST SDL_Window* window;
@@ -90,6 +90,8 @@ static uintptr_t pick_at(int x, int y)
     return pc_gpu_pick[((pc_display.y + y) & (PC_VRAM_H - 1)) * PC_VRAM_W + ((pc_display.x + x) & (PC_VRAM_W - 1))];
 }
 
+static void write_ppm(const char* path, const uint8_t* rgb, int w, int h);
+
 static void save_window_shot(void)
 {
     SDL_Surface* s = NULL;
@@ -97,12 +99,17 @@ static void save_window_shot(void)
     FILE* f;
     if (glContext != NULL) {
         int w = 0, h = 0;
+        uint8_t* packed;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        rgb24 = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGB24);
-        if (rgb24 != NULL && (rgb24->pitch != w * 3 || !pc_present_gl_read(w, h, rgb24->pixels))) {
-            SDL_DestroySurface(rgb24);
-            rgb24 = NULL;
+        packed = malloc((size_t)w * (size_t)h * 3);
+        if (packed != NULL && pc_present_gl_read(w, h, packed)) {
+            write_ppm(shotPath, packed, w, h);
+            pc_log("window: frame %ld saved to %s (%dx%d)", shotFrame, shotPath, w, h);
+        } else {
+            pc_log("window: cannot read the window for %s", shotPath);
         }
+        free(packed);
+        return;
     } else {
         s = SDL_RenderReadPixels(renderer, NULL);
         rgb24 = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24) : NULL;
@@ -251,7 +258,8 @@ int pc_window_open(void)
     {
         PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file,
             pc_state_request_save, pc_gte_ctrl, pick_enable, pick_at,
-            glContext ? pc_present_gl_texture_rgba : NULL, pc_gpu_gl_on ? pc_gpu_gl_texture_name : NULL };
+            glContext ? pc_present_gl_texture_rgba : NULL, pc_gpu_gl_on ? pc_gpu_gl_texture_name : NULL,
+            pc_aspect_w, pc_aspect_h };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {
@@ -560,10 +568,10 @@ static void draw_sharp(int w, int h)
         SDL_RenderTexture(renderer, texture, NULL, NULL);
         return;
     }
-    if (outW * 3 > outH * 4) {
-        outW = outH * 4 / 3; /* pillarboxed */
+    if (outW * pc_aspect_h > outH * pc_aspect_w) {
+        outW = outH * pc_aspect_w / pc_aspect_h; /* pillarboxed */
     } else {
-        outH = outW * 3 / 4; /* letterboxed */
+        outH = outW * pc_aspect_h / pc_aspect_w; /* letterboxed */
     }
     /* Smallest whole factor that reaches the output size on both axes. */
     kx = (outW + w - 1) / w;

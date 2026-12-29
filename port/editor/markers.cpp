@@ -183,6 +183,12 @@ void collect(std::vector<Marker>& out)
 }
 
 // World to game-picture pixels; false when behind the camera.
+// The game's horizontal squeeze for a wide picture (pc_editor.h aspectW/H).
+double squeeze(const PcEditorHost& host)
+{
+    return host.aspectW > 0 && host.aspectH > 0 ? 4.0 * host.aspectH / (3.0 * host.aspectW) : 1.0;
+}
+
 bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy)
 {
     if (host.gte_ctrl == nullptr || !readable(kViewMatrix, 32)) {
@@ -201,7 +207,7 @@ bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy
     }
     double ofx = (int32_t)host.gte_ctrl[24] / 65536.0, ofy = (int32_t)host.gte_ctrl[25] / 65536.0;
     double h = (double)(uint16_t)host.gte_ctrl[26];
-    *sx = (float)(ofx + h * v[0] / v[2]);
+    *sx = (float)(ofx + h * squeeze(host) * v[0] / v[2]);
     *sy = (float)(ofy + h * v[1] / v[2]);
     return true;
 }
@@ -236,7 +242,8 @@ bool unproject(const PcEditorHost& host, float sx, float sy, int y, int* wx, int
     inv[7] = (a[1] * a[6] - a[0] * a[7]) / det;
     inv[8] = (a[0] * a[4] - a[1] * a[3]) / det;
     double h = (double)(uint16_t)host.gte_ctrl[26];
-    double d[3] = { (sx - (int32_t)host.gte_ctrl[24] / 65536.0) / h, (sy - (int32_t)host.gte_ctrl[25] / 65536.0) / h, 1 };
+    double d[3] = { (sx - (int32_t)host.gte_ctrl[24] / 65536.0) / (h * squeeze(host)),
+        (sy - (int32_t)host.gte_ctrl[25] / 65536.0) / h, 1 };
     double id[3], it[3];
     for (int r = 0; r < 3; ++r) {
         id[r] = inv[r * 3] * d[0] + inv[r * 3 + 1] * d[1] + inv[r * 3 + 2] * d[2];

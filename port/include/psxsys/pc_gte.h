@@ -26,6 +26,11 @@ void pc_gte_dpcs(int sf, int lm);
 /* mx: 0 RT, 1 LLM, 2 LCM; v: 0-2 V0-V2, 3 IR; cv: 0 TR, 1 BK, 2 FC, 3 none */
 void pc_gte_mvmva(int sf, int lm, int mx, int v, int cv);
 
+/* Screen shape (--aspect W:H, default 4:3). Wider than 4:3, perspective
+ * projection squeezes screen X by (4/3) / (W/H), so more of the world fits
+ * in the PS1 picture, which the window then stretches to W:H. */
+extern int pc_aspect_w, pc_aspect_h;
+
 #define PC_GTE_LW(p, off) (*(uint32_t*)((char*)(p) + (off)))
 
 /* ---- vs_inline_c.h ---- */

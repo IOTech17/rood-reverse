@@ -139,11 +139,13 @@ void game_panel(uintptr_t game, int w, int h)
     if (ImGui::Begin(kGame, &showGame, ImGuiWindowFlags_NoScrollbar)) {
         ImVec2 avail = ImGui::GetContentRegionAvail();
         if (game != 0 && w > 0 && h > 0 && avail.x > 0 && avail.y > 0) {
-            // The PS1 picture is 4:3 whatever its horizontal resolution.
-            float dw = avail.x, dh = avail.x * 3.0f / 4.0f;
+            // The PS1 picture is 4:3 (or the --aspect shape) whatever its
+            // horizontal resolution.
+            float aspect = host.aspectW > 0 && host.aspectH > 0 ? (float)host.aspectW / host.aspectH : 4.0f / 3.0f;
+            float dw = avail.x, dh = avail.x / aspect;
             if (dh > avail.y) {
                 dh = avail.y;
-                dw = avail.y * 4.0f / 3.0f;
+                dw = avail.y * aspect;
             }
             ImVec2 pos = ImGui::GetCursorPos();
             ImGui::SetCursorPos(ImVec2(pos.x + (avail.x - dw) * 0.5f, pos.y + (avail.y - dh) * 0.5f));
