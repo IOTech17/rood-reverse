@@ -21,6 +21,7 @@
  *  - Dithering (E1 bit 9) applies to shaded / modulated primitives.
  */
 #include "pc_gpu.h"
+#include "pc_gpu_gl.h"
 #include "pc_platform.h"
 
 #include <stdlib.h>
@@ -49,11 +50,7 @@ typedef struct {
     const uint32_t* src; /* its first command word: the editor's pixel pick */
 } PrimInfo;
 
-typedef struct {
-    int x, y;
-    int r, g, b;
-    int u, v;
-} Vertex;
+typedef PcGlVertex Vertex; /* the same for the OpenGL renderer */
 
 PC_HOST int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
 PC_HOST int pc_gpu_skip_pixels = 0;    /* see pc_gpu.h */
@@ -131,6 +128,9 @@ static PcDisplayWrites displayWrites;
 static void note_write(int x0, int y0, int x1, int y1, int isLoad)
 {
     PcDisplayWrites* w = &displayWrites;
+    if (pc_gpu_gl_on) {
+        pc_gpu_gl_dirty(x0, y0, x1, y1);
+    }
     int dx0 = pc_display.x, dy0 = pc_display.y;
     int dx1 = dx0 + pc_display.w - 1, dy1 = dy0 + pc_display.h - 1;
     if (!pc_display.enabled || x1 < dx0 || x0 > dx1 || y1 < dy0 || y0 > dy1) {
@@ -259,6 +259,31 @@ static uint16_t blend(uint16_t back, uint16_t front)
 
 /* Writes one pixel with colour (r, g, b in 0-255) or texel, applying
  * modulation, dithering, semi-transparency and the mask bit. */
+/* The primitive and the current state, for the OpenGL renderer. */
+static void gl_prim(const PrimInfo* p, PcGlPrim* g)
+{
+    g->textured = p->textured;
+    g->raw = p->raw;
+    g->semi = p->semi;
+    g->gouraud = p->gouraud;
+    g->clutX = p->clutX;
+    g->clutY = p->clutY;
+    g->texPageX = st.texPageX;
+    g->texPageY = st.texPageY;
+    g->texDepth = st.texDepth;
+    g->blendMode = st.blendMode;
+    g->texWinMaskX = st.texWinMaskX;
+    g->texWinMaskY = st.texWinMaskY;
+    g->texWinOffX = st.texWinOffX;
+    g->texWinOffY = st.texWinOffY;
+    g->clipX0 = st.clipX0;
+    g->clipY0 = st.clipY0;
+    g->clipX1 = st.clipX1;
+    g->clipY1 = st.clipY1;
+    g->setMask = st.setMask;
+    g->checkMask = st.checkMask;
+}
+
 static void plot(const PrimInfo* p, int x, int y, int r, int g, int b, int u, int v, int dither)
 {
     uint16_t* dst;
@@ -561,6 +586,14 @@ static int exec_polygon(const uint32_t* w, int avail)
     if (verts == 4) {
         draw_triangle(&p, v[1], v[2], v[3]);
     }
+    if (pc_gpu_gl_on) {
+        PcGlPrim g;
+        gl_prim(&p, &g);
+        pc_gpu_gl_triangle(&g, &v[0], &v[1], &v[2]);
+        if (verts == 4) {
+            pc_gpu_gl_triangle(&g, &v[1], &v[2], &v[3]);
+        }
+    }
     return need;
 }
 
@@ -593,6 +626,11 @@ static int exec_line(const uint32_t* w, int avail)
         if ((op & 0x08) && (w[k] & 0xF000F000) == 0x50005000) { ++k; break; }
         decode_xy(w[k++], &b);
         draw_line(&p, a, b);
+        if (pc_gpu_gl_on) {
+            PcGlPrim g;
+            gl_prim(&p, &g);
+            pc_gpu_gl_line(&g, &a, &b);
+        }
         a = b;
         if (!(op & 0x08)) {
             break; /* single segment */
@@ -641,6 +679,11 @@ static int exec_rect(const uint32_t* w, int avail)
     default: width = height = 16; break;
     }
     draw_rect(&p, a, width, height);
+    if (pc_gpu_gl_on) {
+        PcGlPrim g;
+        gl_prim(&p, &g);
+        pc_gpu_gl_rect(&g, &a, width, height);
+    }
     return k;
 }
 
@@ -659,9 +702,22 @@ void pc_gpu_fill(int x, int y, int w, int h, uint32_t rgb24)
             pc_vram[(y + j) & (PC_VRAM_H - 1)][(x + i) & (PC_VRAM_W - 1)] = c;
         }
     }
+    if (pc_gpu_gl_on) {
+        pc_gpu_gl_fill(x, y, w, h, rgb24);
+    }
 }
 
+static void load_pixels(int x, int y, int w, int h, const uint16_t* src);
+
 void pc_gpu_load(int x, int y, int w, int h, const uint16_t* src)
+{
+    load_pixels(x, y, w, h, src);
+    if (pc_gpu_gl_on && src != NULL && w > 0 && h > 0) {
+        pc_gpu_gl_load(x, y, w, h);
+    }
+}
+
+static void load_pixels(int x, int y, int w, int h, const uint16_t* src)
 {
     if (w > 0 && h > 0) {
         note_write(x, y, x + w - 1, y + h - 1, 1);
@@ -710,7 +766,10 @@ void pc_gpu_move(int sx, int sy, int dx, int dy, int w, int h)
     }
     /* Through a temporary so overlapping copies behave like a snapshot. */
     pc_gpu_store(sx, sy, w, h, tmp);
-    pc_gpu_load(dx, dy, w, h, tmp);
+    load_pixels(dx, dy, w, h, tmp);
+    if (pc_gpu_gl_on) {
+        pc_gpu_gl_move(sx, sy, dx, dy, w, h);
+    }
 }
 
 /* Width/height fields of transfer commands: 0 means the maximum. */

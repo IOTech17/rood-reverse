@@ -7,6 +7,8 @@
 int pc_present_gl_init(void);
 /* The game picture (8-bit RGB, w x h) for the next draws. */
 void pc_present_gl_upload(const uint8_t* rgb, int w, int h);
+/* The picture from a framebuffer's rectangle (the GL renderer's target). */
+void pc_present_gl_from_fbo(unsigned fbo, int x, int y, int w, int h);
 /* Clears the window, then draws the picture into its 4:3 area. */
 void pc_present_gl_clear(int winW, int winH);
 void pc_present_gl_draw(int winW, int winH);
@@ -18,3 +20,5 @@ uintptr_t pc_present_gl_game_texture(void);
 uintptr_t pc_present_gl_texture_rgba(uintptr_t tex, int w, int h, const void* rgba, int* allocated);
 /* The window's pixels (8-bit RGB, top row first) into rgb. */
 int pc_present_gl_read(int winW, int winH, uint8_t* rgb);
+/* A framebuffer's rectangle (8-bit RGB, rows as stored) into rgb. */
+int pc_present_gl_read_fbo(unsigned fbo, int x, int y, int w, int h, uint8_t* rgb);

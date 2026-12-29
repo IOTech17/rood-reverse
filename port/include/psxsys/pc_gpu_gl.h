@@ -1,0 +1,48 @@
+/* OpenGL renderer (port/src/gpu_gl.c): draws every primitive, fill, upload
+ * and copy of the software GPU (gpu.c) again into an RGBA8 target of the
+ * VRAM's size times a scale. The software GPU stays the truth for the
+ * game (its VRAM reads, save states, headless runs): the target is only
+ * what the window shows. Textures are decoded from a 16-bit copy of the
+ * native VRAM, refreshed per 64x256 tile when a draw samples a changed one.
+ */
+#pragma once
+
+#include <stdint.h>
+
+/* A vertex as gpu.c decodes it (drawing offset added). */
+typedef struct {
+    int x, y;
+    int r, g, b;
+    int u, v;
+} PcGlVertex;
+
+/* The primitive and the drawing state it is drawn with. */
+typedef struct {
+    int textured, raw, semi, gouraud;
+    int clutX, clutY;
+    int texPageX, texPageY, texDepth, blendMode;
+    int texWinMaskX, texWinMaskY, texWinOffX, texWinOffY; /* 8-pixel units */
+    int clipX0, clipY0, clipX1, clipY1;                   /* inclusive */
+    int setMask, checkMask;
+} PcGlPrim;
+
+/* Set while the renderer runs (gpu.c then calls the functions below). */
+extern int pc_gpu_gl_on;
+
+/* Starts the renderer in the current GL context at scale (1-8); exact: PS1
+ * colours (15-bit, for comparisons with the software GPU). 0 on failure. */
+int pc_gpu_gl_init(int scale, int exact);
+
+void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b, const PcGlVertex* c);
+void pc_gpu_gl_line(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b);
+void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h);
+void pc_gpu_gl_fill(int x, int y, int w, int h, uint32_t rgb24);
+/* After the native VRAM received an upload: the same pixels into the target. */
+void pc_gpu_gl_load(int x, int y, int w, int h);
+void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h);
+/* The native VRAM changed in [x0..x1] x [y0..y1] (textures to refresh). */
+void pc_gpu_gl_dirty(int x0, int y0, int x1, int y1);
+
+/* Draws what is queued; then the target's framebuffer and its scale, for
+ * the presentation of the display area. */
+void pc_gpu_gl_finish(unsigned* fbo, int* scale);

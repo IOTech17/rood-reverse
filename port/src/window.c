@@ -15,6 +15,7 @@
 #include "pc_clock.h"
 #include "pc_editor.h"
 #include "pc_gpu.h"
+#include "pc_gpu_gl.h"
 #include "pc_gte.h"
 #include "pc_iso9660.h"
 #include "pc_pad.h"
@@ -48,11 +49,17 @@ static PC_HOST uint16_t keyboardButtons;
 static PC_HOST SDL_Gamepad* gamepads[4];
 static PC_HOST int editorAtStart;
 /* --gl: an OpenGL 3.3 window (present_gl.c) instead of SDL's renderer. */
-static PC_HOST int useGl;
+static PC_HOST int useGl;    /* 1 the GL renderer draws, 2 the software picture in a GL window */
+static PC_HOST int glScale = 1, glExact;
 static PC_HOST SDL_GLContext glContext;
 
 void pc_window_open_editor_at_start(void) { editorAtStart = 1; }
-void pc_window_use_gl(void) { useGl = 1; }
+void pc_window_use_gl(int renderer, int scale, int exact)
+{
+    useGl = renderer ? 1 : 2;
+    glScale = scale;
+    glExact = exact;
+}
 
 /* --window-shot: the whole window (editor included) saved at one frame. */
 static PC_HOST long shotFrame = -1;
@@ -205,6 +212,9 @@ static int open_gl(void)
     }
     /* The game paces itself on the emulated vblank (timing.c). */
     SDL_GL_SetSwapInterval(0);
+    if (useGl == 1 && !pc_gpu_gl_init(glScale, glExact)) {
+        pc_log("window: the GL renderer failed, showing the software picture");
+    }
     return 1;
 }
 
@@ -405,6 +415,57 @@ static void show_frame(int w, int h)
     SDL_RenderPresent(renderer);
 }
 
+static void write_ppm(const char* path, const uint8_t* rgb, int w, int h)
+{
+    FILE* f = fopen(path, "wb");
+    if (f != NULL) {
+        fprintf(f, "P6\n%d %d\n255\n", w, h);
+        fwrite(rgb, 3, (size_t)w * h, f);
+        fclose(f);
+    }
+}
+
+/* VS_GL_COMPARE=F1,F2,...:PREFIX (QA): at those frames, the software GPU's
+ * picture (PREFIX-F-sw.ppm) and the GL renderer's (PREFIX-F-gl.ppm), the
+ * same frame of the same run. */
+static void compare_pictures(unsigned fbo, int s)
+{
+    static PC_HOST const char* frames; /* "F1,F2,...:PREFIX" */
+    static PC_HOST const char* prefix;
+    static PC_HOST int read;
+    char path[512];
+    int w = 0, h = 0, due = 0;
+    long frame = pc_frames_shown();
+    const char* f;
+    uint8_t* gl;
+    if (!read) {
+        read = 1;
+        frames = SDL_getenv("VS_GL_COMPARE");
+        prefix = frames && SDL_strchr(frames, ':') ? SDL_strchr(frames, ':') + 1 : NULL;
+    }
+    if (prefix == NULL) {
+        return;
+    }
+    for (f = frames; f < prefix; f = SDL_strchr(f, ',') ? SDL_strchr(f, ',') + 1 : prefix) {
+        due |= atol(f) == frame;
+    }
+    if (!due) {
+        return;
+    }
+    if (!pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h)) {
+        return;
+    }
+    SDL_snprintf(path, sizeof path, "%s-%ld-sw.ppm", prefix, frame);
+    write_ppm(path, rgb, w, h);
+    gl = malloc((size_t)w * s * h * s * 3);
+    if (gl != NULL && pc_present_gl_read_fbo(fbo, pc_display.x * s, pc_display.y * s, w * s, h * s, gl)) {
+        SDL_snprintf(path, sizeof path, "%s-%ld-gl.ppm", prefix, frame);
+        write_ppm(path, gl, w * s, h * s);
+        pc_log("window: frame %ld compared pictures saved to %s-%ld-*.ppm", frame, prefix, frame);
+    }
+    free(gl);
+}
+
 void pc_window_present(void)
 {
     int w = texW, h = texH;
@@ -412,7 +473,19 @@ void pc_window_present(void)
         return;
     }
     pc_window_poll_input();
-    int fresh = pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0;
+    int fresh;
+    if (pc_gpu_gl_on && pc_display.enabled && !pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
+        unsigned fbo;
+        int s;
+        pc_gpu_gl_finish(&fbo, &s);
+        compare_pictures(fbo, s);
+        pc_present_gl_from_fbo(fbo, pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s);
+        texW = pc_display.w;
+        texH = pc_display.h;
+        show_frame(texW, texH);
+        goto held;
+    }
+    fresh = pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0;
     if (fresh && glContext != NULL) {
         pc_present_gl_upload(rgb, w, h);
         texW = w;
@@ -433,6 +506,7 @@ void pc_window_present(void)
         SDL_UpdateTexture(texture, NULL, rgb, w * 3);
     }
     show_frame(w, h);
+held:
     /* Pause in the editor: the game waits here, at a frame boundary, with
      * the host clock stopped so it resumes without catching up. */
     if (pc_editor_hold()) {

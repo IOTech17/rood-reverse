@@ -242,7 +242,10 @@ static void usage(const char* argv0)
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
         "  --editor           open the editor (F1) at start\n"
-        "  --gl               draw the window with OpenGL 3.3\n"
+        "  --gl               draw with the OpenGL 3.3 renderer\n"
+        "  --scale N          its resolution: N x the PS1's (default 1)\n"
+        "  --gl-exact         its colours rounded to 15 bits as the PS1's (tests)\n"
+        "  --gl-sw            an OpenGL window showing the software GPU's picture\n"
         "  --edits FILE       apply saved editor edits (room edits each time their room loads)\n"
         "  --window-shot F FILE  save the whole window (editor included) at frame F (PPM)\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
@@ -438,6 +441,7 @@ static void apply_presses(long frame)
 static PC_HOST const char* vramDumpPath; /* --dump-vram: written when exiting */
 static long framesShown; /* machine state: a loaded state continues its count */
 static PC_HOST int editsLoaded; /* --edits */
+static PC_HOST int glScale = 1, glExact, glChosen; /* --gl, --scale, --gl-exact */
 
 long pc_frames_shown(void) { return framesShown; }
 
@@ -652,7 +656,20 @@ int main(int argc, char** argv)
             }
             editsLoaded = 1;
         } else if (strcmp(argv[i], "--gl") == 0) {
-            pc_window_use_gl();
+            pc_window_use_gl(1, glScale, glExact);
+            glChosen = 1;
+        } else if (strcmp(argv[i], "--gl-sw") == 0) {
+            pc_window_use_gl(0, 1, 0);
+        } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
+            glScale = atoi(argv[++i]);
+            if (glChosen) {
+                pc_window_use_gl(1, glScale, glExact);
+            }
+        } else if (strcmp(argv[i], "--gl-exact") == 0) {
+            glExact = 1;
+            if (glChosen) {
+                pc_window_use_gl(1, glScale, glExact);
+            }
         } else if (strcmp(argv[i], "--editor") == 0) {
             pc_window_open_editor_at_start();
         } else if (strcmp(argv[i], "--window-shot") == 0 && i + 2 < argc) {

@@ -12,7 +12,7 @@
 
 #define MAX_UPSCALED 4096
 
-static PC_HOST GLuint program, vao, gameTex, upTex, upFbo;
+static PC_HOST GLuint program, vao, gameTex, upTex, upFbo, gameFbo;
 static PC_HOST int gameW, gameH, upW, upH;
 static PC_HOST GLint uSource, uToTarget;
 
@@ -61,12 +61,41 @@ void pc_present_gl_upload(const uint8_t* rgb, int w, int h)
     gl_BindTexture(GL_TEXTURE_2D, gameTex);
     gl_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     if (w != gameW || h != gameH) {
-        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
         gameW = w;
         gameH = h;
     } else {
         gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb);
     }
+}
+
+void pc_present_gl_from_fbo(unsigned fbo, int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (gameFbo == 0) {
+        gl_GenFramebuffers(1, &gameFbo);
+    }
+    gl_BindTexture(GL_TEXTURE_2D, gameTex);
+    if (w != gameW || h != gameH) {
+        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        gameW = w;
+        gameH = h;
+    }
+    gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, gameFbo);
+    gl_FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gameTex, 0);
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)fbo);
+    gl_BlitFramebuffer(x, y, x + w, y + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    /* The target's alpha is the PS1 mask bit: opaque for the editor's image. */
+    gl_BindFramebuffer(GL_FRAMEBUFFER, gameFbo);
+    gl_Viewport(0, 0, w, h);
+    gl_Disable(GL_SCISSOR_TEST);
+    gl_ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    gl_ClearColor(0, 0, 0, 1);
+    gl_Clear(GL_COLOR_BUFFER_BIT);
+    gl_ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 uintptr_t pc_present_gl_game_texture(void) { return gameTex; }
@@ -183,4 +212,13 @@ int pc_present_gl_read(int winW, int winH, uint8_t* rgb)
     }
     free(row);
     return 1;
+}
+
+int pc_present_gl_read_fbo(unsigned fbo, int x, int y, int w, int h, uint8_t* rgb)
+{
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)fbo);
+    gl_PixelStorei(GL_PACK_ALIGNMENT, 1);
+    gl_ReadPixels(x, y, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb); /* the target's rows are the VRAM's */
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    return gl_GetError() == GL_NO_ERROR;
 }

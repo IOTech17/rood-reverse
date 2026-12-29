@@ -45,6 +45,7 @@
     X(void, Uniform1f, (GLint, GLfloat))                                                           \
     X(void, Uniform2f, (GLint, GLfloat, GLfloat))                                                  \
     X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat))                                \
+    X(void, Uniform4i, (GLint, GLint, GLint, GLint, GLint))                                        \
     X(void, GenVertexArrays, (GLsizei, GLuint*))                                                   \
     X(void, BindVertexArray, (GLuint))                                                             \
     X(void, GenBuffers, (GLsizei, GLuint*))                                                        \
