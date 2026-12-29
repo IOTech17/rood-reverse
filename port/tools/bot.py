@@ -3951,6 +3951,7 @@ def emu_command(args, state_path, input_path):
            "shots_from": args.shots_from, "qa_arts_ready": args.qa_arts_ready, "qa_hp": args.qa_hp,
            "qa_learn": qa_learn_ids(args.qa_learn), "qa_mp": args.qa_mp, "qa_learn_all": bool(args.qa_learn and "all" in args.qa_learn),
            "qa_one_hit": bool(args.qa_one_hit),
+           "ram_dump": os.path.abspath(args.emu_ram) if args.emu_ram else None,
            "layout": layout, "addr": addr}
     with open(os.path.join(EMU_DIR, "bridge_config.lua"), "w") as f:
         f.write("BRIDGE = %s\n" % lua(cfg))
@@ -4066,6 +4067,8 @@ def main():
     # Extra Lua run after the bridge (experiment breakpoints; the bridge's
     # BRIDGE table, PCSX and the ELF addresses in BRIDGE.addr are available).
     p.add_argument("--emu-script", action="append", default=[], help=argparse.SUPPRESS)
+    p.add_argument("--emu-ram", metavar="FILE",
+                   help="with --emu: write the PS1 RAM to FILE every 30 frames (the editor's PS1 column)")
     p.add_argument("--readelf", default=os.path.expanduser(
         "~/.local/opt/mipsel/bin/mipsel-linux-gnu-readelf"), help=argparse.SUPPRESS)
     p.add_argument("--shots", type=int, default=0, metavar="N",

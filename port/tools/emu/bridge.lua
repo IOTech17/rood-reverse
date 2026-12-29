@@ -541,6 +541,18 @@ local function on_vsync()
     if B.shots_dir and frame >= (B.shots_from or 0) and frame % B.shots_every == 0 then
         write_shot(frame)
     end
+    if B.ram_dump and frame % 30 == 0 then
+        -- The editor's PS1 column reads this: 2 MiB of RAM then the frame
+        -- (int32), written aside then renamed so it never reads half a dump.
+        local tmp = B.ram_dump .. ".tmp"
+        local f = io.open(tmp, "wb")
+        if f then
+            f:write(ffi.string(mem, 0x200000))
+            f:write(string.char(frame % 256, math.floor(frame / 256) % 256, math.floor(frame / 65536) % 256, 0))
+            f:close()
+            os.rename(tmp, B.ram_dump)
+        end
+    end
     frame = frame + 1
     if frame >= B.max_frames then
         PCSX.quit(0)

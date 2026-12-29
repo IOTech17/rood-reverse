@@ -386,6 +386,10 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
     ed::inspector_windows(&showGlobals, &showInspector);
     ed::edits_window(&showEdits);
     ed::room_window(&showRoom, host);
+    static int focusInspector = SDL_getenv("VS_EDITOR_INSPECT") ? 2 : 0; // QA: its tab in front
+    if (focusInspector > 0 && --focusInspector == 0) {
+        ImGui::SetWindowFocus(ed::kInspector);
+    }
     if (testEditsFrame >= 0 && host.frame && host.frame() >= testEditsFrame) {
         size_t start = 0;
         while (start < testEdits.size()) {

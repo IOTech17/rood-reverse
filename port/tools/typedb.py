@@ -15,6 +15,7 @@ Format: one record per line, fields separated by tabs; type ids are numbers.
     M type name offset member_type [bit_offset bit_size]   (struct/union member)
     E type value name                                      (enumerator)
     G name address type
+    P name ps1_address                                     (the global in the PS1 build)
 Base type names keep their encoding as a prefix: s: signed, u: unsigned,
 f: float, b: boolean.
 """
@@ -230,6 +231,28 @@ def read(exe, db, globals_):
                 globals_[name] = (addr, db.resolve(db.type_of(spec)))
 
 
+def ps1_addresses(exe):
+    """name -> address of the globals of the PS1 build (build/data/**/*.elf,
+    from `make`), for the inspector's PS1 column. D_8xxxxxxx names are their
+    address. Missing build: none (the column stays empty)."""
+    root = os.path.join(os.path.dirname(os.path.abspath(exe)), "..", "build", "data")
+    found = {}
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            if not f.endswith(".elf") or f.endswith(".sym.elf"):
+                continue
+            try:
+                out = subprocess.run(["readelf", "-sW", os.path.join(dirpath, f)], capture_output=True,
+                                     text=True, check=True).stdout
+            except (OSError, subprocess.CalledProcessError):
+                continue
+            for line in out.splitlines():
+                cols = line.split()
+                if len(cols) >= 8 and cols[3] in ("OBJECT", "NOTYPE") and cols[6] not in ("ABS", "UND"):
+                    found.setdefault(cols[7], int(cols[1], 16))
+    return found
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -251,6 +274,19 @@ def main():
         for name in sorted(globals_):
             addr, tid = globals_[name]
             f.write("G\t%s\t%d\t%d\n" % (name, addr, tid))
+        ps1 = ps1_addresses(exe)
+        matched = 0
+        for name in sorted(globals_):
+            a = ps1.get(name)
+            if a is None and name.startswith("D_8") and len(name) == 10:
+                try:
+                    a = int(name[2:], 16)
+                except ValueError:
+                    a = None
+            if a is not None:
+                f.write("P\t%s\t%d\n" % (name, a))
+                matched += 1
+        print("typedb: %d globals with a PS1 address" % matched)
     print("typedb: %d globals, %d types -> %s" % (len(globals_), len(db.ids), out))
 
 

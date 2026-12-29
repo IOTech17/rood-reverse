@@ -50,10 +50,74 @@ struct Global {
     std::string name;
     uintptr_t addr;
     int type;
+    uint32_t ps1 = 0; // its address in the PS1 build (0: port only)
 };
 
 std::vector<Type> types;
 std::vector<Global> globals;
+std::vector<std::pair<std::string, uint32_t>> ps1Names;
+
+// The PS1 side: PCSX-Redux's RAM written by the bridge (bot.py --emu
+// --emu-ram FILE): 2 MiB then the frame. Reread when the file changes.
+std::string ps1Path;
+std::vector<uint8_t> ps1Ram;
+long ps1Frame = -1;
+uint64_t ps1CheckedAt;
+SDL_Time ps1Mtime;
+bool showPs1 = true;
+
+void refresh_ps1()
+{
+    uint64_t now = SDL_GetTicks();
+    if (now - ps1CheckedAt < 500) {
+        return;
+    }
+    ps1CheckedAt = now;
+    if (ps1Path.empty()) {
+        const char* env = SDL_getenv("VS_EDITOR_PS1_RAM");
+        if (env != nullptr) {
+            ps1Path = env;
+        } else {
+            char exe[4096];
+            ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+            exe[n > 0 ? n : 0] = 0;
+            std::string d(exe);
+            ps1Path = d.substr(0, d.rfind('/')) + "/qa/emu/ps1ram.bin";
+        }
+    }
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(ps1Path.c_str(), &info) || info.size != 0x200004) {
+        return;
+    }
+    if (info.modify_time == ps1Mtime) {
+        return;
+    }
+    FILE* f = fopen(ps1Path.c_str(), "rb");
+    if (f == nullptr) {
+        return;
+    }
+    std::vector<uint8_t> buf(0x200004);
+    if (fread(buf.data(), 1, buf.size(), f) == buf.size()) {
+        ps1Frame = buf[0x200000] | (buf[0x200001] << 8) | (buf[0x200002] << 16);
+        buf.resize(0x200000);
+        ps1Ram.swap(buf);
+        ps1Mtime = info.modify_time;
+    }
+    fclose(f);
+}
+
+bool ps1_ok(uint32_t addr, uint32_t size)
+{
+    uint32_t o = addr & 0x1FFFFFFF; // kuseg/kseg0/kseg1 mirrors
+    return !ps1Ram.empty() && addr != 0 && o < 0x200000 && o + size <= 0x200000;
+}
+
+uint64_t ps1_read(uint32_t addr, uint32_t size)
+{
+    uint64_t v = 0;
+    memcpy(&v, &ps1Ram[addr & 0x1FFFFF], size > 8 ? 8 : size); // little-endian like the PS1
+    return v;
+}
 std::string loadError;
 bool loaded;
 
@@ -140,6 +204,8 @@ void load()
                 types.resize(id + 1);
             }
             types[id].enumerators.emplace_back(strtoll(v[2].c_str(), nullptr, 10), v[3]);
+        } else if (v[0] == "P" && v.size() >= 3) {
+            ps1Names.emplace_back(v[1], (uint32_t)strtoul(v[2].c_str(), nullptr, 10));
         } else if (v[0] == "G" && v.size() >= 4) {
             globals.push_back({ v[1], (uintptr_t)strtoull(v[2].c_str(), nullptr, 10), atoi(v[3].c_str()) });
         }
@@ -154,6 +220,13 @@ void load()
         }
     }
     std::sort(globals.begin(), globals.end(), [](const Global& a, const Global& b) { return a.name < b.name; });
+    std::unordered_map<std::string, uint32_t> byName(ps1Names.begin(), ps1Names.end());
+    for (Global& g : globals) {
+        auto it = byName.find(g.name);
+        if (it != byName.end()) {
+            g.ps1 = it->second;
+        }
+    }
 }
 
 // An unsigned byte type (the "+N" path step), added once if none exists.
@@ -255,17 +328,25 @@ std::string enum_name(const Type* t, int64_t v)
     return std::to_string(v);
 }
 
+std::string format_raw(const Type* t, uint64_t raw, int bitSize);
+
+uint64_t bits_of(uint64_t raw, int bitOffset, int bitSize)
+{
+    return bitSize > 0 ? (raw >> bitOffset) & ((bitSize >= 64) ? ~0ull : ((1ull << bitSize) - 1)) : raw;
+}
+
 // The value of a scalar as text (base, enum, pointer, bitfield).
 std::string scalar_text(const Type* t, uintptr_t addr, int bitOffset, int bitSize)
 {
-    char buf[96];
     if (!readable(addr, t->size ? t->size : 1)) {
         return "<unreadable>";
     }
-    uint64_t raw = read_uint(addr, t->size);
-    if (bitSize > 0) {
-        raw = (raw >> bitOffset) & ((bitSize >= 64) ? ~0ull : ((1ull << bitSize) - 1));
-    }
+    return format_raw(t, bits_of(read_uint(addr, t->size), bitOffset, bitSize), bitSize);
+}
+
+std::string format_raw(const Type* t, uint64_t raw, int bitSize)
+{
+    char buf[96];
     if (t->kind == K_PTR) {
         snprintf(buf, sizeof buf, "0x%08llX", (unsigned long long)raw);
         return buf;
@@ -295,15 +376,15 @@ std::string scalar_text(const Type* t, uintptr_t addr, int bitOffset, int bitSiz
     return buf;
 }
 
-std::string char_array_text(uintptr_t addr, uint32_t count)
+std::string char_array_text(uintptr_t addr, uint32_t count, bool ps1 = false)
 {
     uint32_t n = std::min<uint32_t>(count, 64);
-    if (!readable(addr, n)) {
+    if (ps1 ? !ps1_ok((uint32_t)addr, n) : !readable(addr, n)) {
         return "<unreadable>";
     }
     std::string s = "\"";
     for (uint32_t i = 0; i < n; ++i) {
-        unsigned char c = ((const unsigned char*)addr)[i];
+        unsigned char c = ps1 ? ps1Ram[(addr + i) & 0x1FFFFF] : ((const unsigned char*)addr)[i];
         if (c == 0) {
             break;
         }
@@ -413,13 +494,59 @@ void value_cell(const std::string& path, const Type* t, uintptr_t addr, int bitO
     }
 }
 
-void node(const char* label, const std::string& path, int typeId, uintptr_t addr, int bitOffset, int bitSize, int depth);
+void node(const char* label, const std::string& path, int typeId, uintptr_t addr, uint32_t ps1, int bitOffset,
+    int bitSize, int depth);
 
-void children(const Type* t, const std::string& path, uintptr_t addr, int depth)
+bool ps1_active() { return showPs1 && !ps1Ram.empty(); }
+
+// The PS1 value beside the port's; red when a number differs (pointers
+// differ by nature and are only shown).
+void ps1_cell(const Type* t, uintptr_t addr, uint32_t ps1, int bitOffset, int bitSize, bool compound)
+{
+    if (ps1 == 0) {
+        if (!compound) {
+            ImGui::TextDisabled("-");
+        }
+        return;
+    }
+    if (t->kind == K_ARRAY && is_char(type_at(t->target))) {
+        std::string a = char_array_text(addr, t->count), b = char_array_text(ps1, t->count, true);
+        if (a != b) {
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", b.c_str());
+        } else {
+            ImGui::TextDisabled("%s", b.c_str());
+        }
+        return;
+    }
+    if (compound) {
+        return;
+    }
+    uint32_t size = t->size ? t->size : 1;
+    if (!ps1_ok(ps1, size)) {
+        ImGui::TextDisabled("<outside RAM>");
+        return;
+    }
+    uint64_t q = bits_of(ps1_read(ps1, size), bitOffset, bitSize);
+    std::string text = format_raw(t, q, bitSize);
+    bool differs = t->kind != K_PTR && readable(addr, size)
+        && bits_of(read_uint(addr, size), bitOffset, bitSize) != q;
+    if (differs) {
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", text.c_str());
+    } else {
+        ImGui::TextDisabled("%s", text.c_str());
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("PCSX-Redux RAM at %08X (frame %ld)", ps1, ps1Frame);
+    }
+}
+
+// ps1: the same value's address in PCSX-Redux's RAM (0: none).
+void children(const Type* t, const std::string& path, uintptr_t addr, uint32_t ps1, int depth)
 {
     if (t->kind == K_STRUCT || t->kind == K_UNION) {
         for (const Member& m : t->members) {
-            node(m.name.c_str(), path + "." + m.name, m.type, addr + m.offset, m.bitOffset, m.bitSize, depth + 1);
+            node(m.name.c_str(), path + "." + m.name, m.type, addr + m.offset, ps1 ? ps1 + m.offset : 0, m.bitOffset,
+                m.bitSize, depth + 1);
         }
     } else if (t->kind == K_ARRAY) {
         const Type* e = type_at(t->target);
@@ -434,7 +561,8 @@ void children(const Type* t, const std::string& path, uintptr_t addr, int depth)
                     for (uint32_t i = g; i < end; ++i) {
                         char l[24];
                         snprintf(l, sizeof l, "[%u]", i);
-                        node(l, path + l, t->target, addr + (uintptr_t)i * step, -1, 0, depth + 1);
+                        node(l, path + l, t->target, addr + (uintptr_t)i * step, ps1 ? ps1 + i * step : 0, -1, 0,
+                            depth + 1);
                     }
                     ImGui::TreePop();
                 }
@@ -443,22 +571,24 @@ void children(const Type* t, const std::string& path, uintptr_t addr, int depth)
             for (uint32_t i = 0; i < t->count; ++i) {
                 char l[24];
                 snprintf(l, sizeof l, "[%u]", i);
-                node(l, path + l, t->target, addr + (uintptr_t)i * step, -1, 0, depth + 1);
+                node(l, path + l, t->target, addr + (uintptr_t)i * step, ps1 ? ps1 + i * step : 0, -1, 0, depth + 1);
             }
         }
     } else if (t->kind == K_PTR) {
-        if (!readable(addr, 4)) {
-            return;
-        }
-        uintptr_t p = (uintptr_t)read_uint(addr, t->size ? t->size : sizeof(void*));
         const Type* target = type_at(t->target);
+        uintptr_t p = readable(addr, 4) ? (uintptr_t)read_uint(addr, t->size ? t->size : sizeof(void*)) : 0;
+        uint32_t q = ps1 && ps1_ok(ps1, 4) ? (uint32_t)ps1_read(ps1, 4) : 0;
+        if (q != 0 && !ps1_ok(q, target->size ? target->size : 1)) {
+            q = 0;
+        }
         if (p != 0 && target->size > 0 && readable(p, target->size)) {
-            node("*", path + "*", t->target, p, -1, 0, depth + 1);
+            node("*", path + "*", t->target, p, q, -1, 0, depth + 1);
         }
     }
 }
 
-void node(const char* label, const std::string& path, int typeId, uintptr_t addr, int bitOffset, int bitSize, int depth)
+void node(const char* label, const std::string& path, int typeId, uintptr_t addr, uint32_t ps1, int bitOffset,
+    int bitSize, int depth)
 {
     const Type* t = type_at(typeId);
     if (depth > 24) {
@@ -488,6 +618,10 @@ void node(const char* label, const std::string& path, int typeId, uintptr_t addr
     } else if (!compound) {
         value_cell(path, t, addr, bitOffset, bitSize);
     }
+    if (ps1_active()) {
+        ImGui::TableNextColumn();
+        ps1_cell(t, addr, ps1, bitOffset, bitSize, compound);
+    }
     ImGui::TableNextColumn();
     ImGui::TextDisabled("%s", type_name(typeId).c_str());
     ImGui::TableNextColumn();
@@ -497,7 +631,7 @@ void node(const char* label, const std::string& path, int typeId, uintptr_t addr
         ImGui::TextDisabled("%08llX", (unsigned long long)addr);
     }
     if (open) {
-        children(t, path, addr, depth);
+        children(t, path, addr, ps1, depth);
         ImGui::TreePop();
     }
     ImGui::PopID();
@@ -560,18 +694,29 @@ void inspector_window(bool* show)
         return;
     }
     refresh_ranges();
+    refresh_ps1();
+    if (!ps1Ram.empty()) {
+        ImGui::Checkbox("PS1 column", &showPs1);
+        ImGui::SameLine();
+        ImGui::TextDisabled("PCSX-Redux RAM, frame %ld (%s)", ps1Frame, ps1Path.c_str());
+    } else {
+        ImGui::TextDisabled("PS1 column: no RAM dump (bot.py --emu --emu-ram %s)", ps1Path.c_str());
+    }
     ImGuiTableFlags flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV
         | ImGuiTableFlags_ScrollY;
-    if (ImGui::BeginTable("tree", 4, flags)) {
+    if (ImGui::BeginTable(ps1_active() ? "tree5" : "tree", ps1_active() ? 5 : 4, flags)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 3.0f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        if (ps1_active()) {
+            ImGui::TableSetupColumn("PS1", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        }
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 1.2f);
         ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed, 90.0f);
         ImGui::TableHeadersRow();
         for (int i : roots) {
             const Global& g = globals[i];
-            node(g.name.c_str(), g.name, g.type, g.addr, -1, 0, 0);
+            node(g.name.c_str(), g.name, g.type, g.addr, g.ps1, -1, 0, 0);
         }
         ImGui::EndTable();
     }
