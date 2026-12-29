@@ -4865,7 +4865,7 @@ int func_80074374(void)
     return temp_s0;
 }
 
-void func_800743E0()
+void openChest()
 {
     int temp_v1 = D_800F1910.unk0->keyOrSigil;
     int arg1;
@@ -7796,7 +7796,7 @@ void vs_battle_exec(void)
 
                             case 2:
                                 if (func_8007424C()) {
-                                    func_800743E0();
+                                    openChest();
                                 }
                                 break;
 
