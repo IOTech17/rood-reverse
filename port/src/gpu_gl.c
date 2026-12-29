@@ -352,13 +352,20 @@ static const char* const drawFs =
     "    vec2 duvX = dFdx(uv), duvY = dFdy(uv);\n" /* before any discard: for the pack's mipmaps */
     "    vec3 c = floor(col + 0.001);\n"
     "    uint mask = fInfo.w;\n"
+    /* The texel of the native pixel this pixel is part of: uv at that
+     * pixel's centre. At scale 1 that is this pixel; at higher scales the
+     * pixels near a primitive's top-left edges would otherwise read the
+     * texel before its first one (seams between the tiles of a picture). */
+    "    vec2 nat = gl_FragCoord.xy / float(scaleI);\n"
+    "    vec2 off = (floor(nat) + 0.5 - nat) * float(scaleI);\n"
+    "    vec2 uvN = floor(uv + duvX * off.x + duvY * off.y + 0.001);\n"
     "    if (fInfo.x != 0u) {\n"
-    "        ivec2 t = ivec2(floor(uv + 0.001)) & 255;\n"
+    "        ivec2 t = ivec2(uvN) & 255;\n"
     "        t.x = (t.x & ~(texWin.x * 8)) | ((texWin.z & texWin.x) * 8);\n"
     "        t.y = (t.y & ~(texWin.y * 8)) | ((texWin.w & texWin.y) * 8);\n"
     "        int px = int(fPage.x), py = int(fPage.y) + t.y;\n"
     "        uint i;\n"
-    "        uint w = word(ivec2(floor(uv + 0.001)), i);\n"
+    "        uint w = word(ivec2(uvN), i);\n"
     "        vec3 t8 = rgb8(w);\n"
     "        if (smoothTex != 0 && fInfo.x == 1u) {\n" /* bilinear: the 4 nearest texels, transparent ones left out */
     "            ivec2 b = ivec2(floor(uv + 0.001));\n"
@@ -382,7 +389,7 @@ static const char* const drawFs =
     "        if ((pass == 1 && stp != 0u) || (pass == 2 && stp == 0u)) discard;\n"
     "        if (fInfo.x >= 3u) {\n" /* the pack's colours at the texel's place in its upload */
     "            int k = fInfo.z == 0u ? 4 : fInfo.z == 1u ? 2 : 1;\n"
-    "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv - floor(uv + 0.001), 0.002, 0.998);\n"
+    "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv + 0.5 - uvN, 0.002, 0.998);\n"
     "            vec4 r = textureGrad(repTex, (a - vec2(fRep.xy)) / vec2(fRep.zw), duvX / vec2(fRep.zw), duvY / vec2(fRep.zw));\n"
     "            if (r.a < 0.5) discard;\n"
     "            vec3 c8 = r.rgb * 255.0;\n"
@@ -813,6 +820,17 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     }
 }
 
+/* VS_GL_TRACE=FRAME (QA): log each triangle and rectangle of that frame. */
+static int trace_on(void)
+{
+    static PC_HOST long at = -2;
+    if (at == -2) {
+        const char* e = getenv("VS_GL_TRACE");
+        at = e != NULL ? atol(e) : -1;
+    }
+    return at >= 0 && pc_frames_shown() == at;
+}
+
 static int min3(int a, int b, int c) { return a < b ? (a < c ? a : c) : (b < c ? b : c); }
 static int max3(int a, int b, int c) { return a > b ? (a > c ? a : c) : (b > c ? b : c); }
 
@@ -840,6 +858,11 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
     int maxY = a->y > b->y ? (a->y > c->y ? a->y : c->y) : (b->y > c->y ? b->y : c->y);
     if (maxX - minX > 1023 || maxY - minY > 511) {
         return; /* as the hardware (gpu.c) */
+    }
+    if (trace_on()) {
+        pc_log("gl trace: tri tex %d page %d,%d d%d clut %d,%d  (%d,%d %d,%d) (%d,%d %d,%d) (%d,%d %d,%d)",
+            p->textured, p->texPageX, p->texPageY, p->texDepth, p->clutX, p->clutY, a->x, a->y, a->u, a->v,
+            b->x, b->y, b->u, b->v, c->x, c->y, c->u, c->v);
     }
     begin(p, 3);
     put(p, (float)a->x, (float)a->y, (float)a->u, (float)a->v, a->r, a->g, a->b);
@@ -878,6 +901,10 @@ void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h)
         p = &q;
         mark_blocks(a->x < p->clipX0 ? p->clipX0 : a->x, a->y < p->clipY0 ? p->clipY0 : a->y,
             a->x + w - 1 > p->clipX1 ? p->clipX1 : a->x + w - 1, a->y + h - 1 > p->clipY1 ? p->clipY1 : a->y + h - 1, 1);
+        if (trace_on()) {
+            pc_log("gl trace: rect tex %d page %d,%d d%d clut %d,%d  (%d,%d %d,%d) %dx%d", p->textured,
+                p->texPageX, p->texPageY, p->texDepth, p->clutX, p->clutY, a->x, a->y, a->u, a->v, w, h);
+        }
         box(p, a->x, a->y, w, h, a->u, a->v, a->r, a->g, a->b);
     }
 }
