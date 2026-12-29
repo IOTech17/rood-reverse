@@ -144,7 +144,9 @@ void game_panel(SDL_Texture* game, int w, int h)
             }
             ImVec2 pos = ImGui::GetCursorPos();
             ImGui::SetCursorPos(ImVec2(pos.x + (avail.x - dw) * 0.5f, pos.y + (avail.y - dh) * 0.5f));
+            ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image(ImTextureRef((ImTextureID)(intptr_t)game), ImVec2(dw, dh));
+            ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
         }
     }
     ImGui::End();
@@ -168,6 +170,7 @@ void frame_window()
         }
         ImGui::EndDisabled();
         ImGui::TextDisabled("Editor %.0f fps", ImGui::GetIO().Framerate);
+        ed::markers_toggles();
     }
     ImGui::End();
 }

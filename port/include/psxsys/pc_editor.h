@@ -30,6 +30,8 @@ typedef struct PcEditorHost {
     uint32_t (*read_disc_file)(const char* path, void** data);
     /* Saves a state at the next frame boundary (pc_state_request_save). */
     void (*save_state)(const char* path);
+    /* The GTE control registers (OFX 24, OFY 25, H 26): the game's projection. */
+    const uint32_t* gte_ctrl;
 } PcEditorHost;
 
 /* 0 if the editor cannot start (the game runs without it). */

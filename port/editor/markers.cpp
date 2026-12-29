@@ -1,0 +1,274 @@
+// Markers over the Game panel: the game's objects (Ashley and the other
+// actors, crates and cubes, chests, doors) projected with the game's own
+// camera, clickable. A click opens the object's data in the Inspector (by
+// path, so the selection is the same thing a saved edit or a mod names),
+// and a chest also in the Room window.
+//
+// Projection: vs_scratch.viewMatrix (scratchpad 0x1F800014, world to view,
+// set by vs_battle_updateViewMatrix with the X aspect and the far clip
+// scale) then the GTE's perspective: SX = OFX + H * x / z, SY = OFY + H * y / z
+// (control registers 24, 25, 26).
+//
+// Read-only on the game; works on the software renderer. The OpenGL
+// renderer will add picking of the drawn geometry itself.
+
+#include "editor_internal.h"
+
+#include "imgui.h"
+
+#include <SDL3/SDL.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include <string>
+#include <vector>
+
+namespace ed {
+
+namespace {
+
+enum MarkerKind { MK_ACTOR, MK_OBJECT, MK_CHEST, MK_DOOR, MK_COUNT };
+
+struct Marker {
+    MarkerKind kind;
+    std::string label;
+    std::string path; // opened in the Inspector on a click
+    int x, y, z;      // world position
+};
+
+bool show[MK_COUNT] = { true, true, true, true };
+const char* const kindNames[MK_COUNT] = { "Actors", "Objects", "Chests", "Doors" };
+const ImU32 kindColours[MK_COUNT] = { IM_COL32(90, 200, 255, 255), IM_COL32(255, 200, 80, 255),
+    IM_COL32(120, 255, 120, 255), IM_COL32(230, 120, 255, 255) };
+std::string selectedPath;
+
+const uintptr_t kViewMatrix = 0x1F800014; // vs_Scratch.viewMatrix (src/include/scratch.h)
+
+bool num(const std::string& path, long* v)
+{
+    Location loc;
+    uint64_t raw;
+    if (!resolve_path(path, &loc) || !read_raw(loc, &raw)) {
+        return false;
+    }
+    // Sign-extend by size: positions and heights are signed.
+    int bits = loc.bitSize ? loc.bitSize : (int)loc.size * 8;
+    if (bits > 0 && bits < 64 && (raw >> (bits - 1)) & 1) {
+        raw |= ~0ull << bits;
+    }
+    *v = (long)(int64_t)raw;
+    return true;
+}
+
+bool vec(const std::string& path, int* x, int* y, int* z)
+{
+    long a, b, c;
+    if (!num(path + ".vx", &a) || !num(path + ".vy", &b) || !num(path + ".vz", &c)) {
+        return false;
+    }
+    *x = (int)a;
+    *y = (int)b;
+    *z = (int)c;
+    return true;
+}
+
+// The floor height at a tile's centre (bot_state.c tile_height, 2EA3C.c
+// func_80099514): world units, negative is up; fallback when off the map.
+int tile_height(int tx, int tz, int fallback)
+{
+    const std::string map = "vs_battle_roomData.collisionMapSection*";
+    Location m;
+    long w, h, unk4, unk6;
+    if (!resolve_path(map, &m) || !num(map + ".width", &w) || !num(map + ".height", &h) || !num(map + ".unk4", &unk4)
+        || !num(map + ".unk6", &unk6) || tx < 0 || tz < 0 || tx >= w || tz >= h) {
+        return fallback;
+    }
+    uintptr_t cells = m.addr + m.size;
+    uintptr_t blocks = cells + (uintptr_t)unk6 * 4;
+    uintptr_t cellAt = cells + (uintptr_t)(tz * w + tx) * 2;
+    if (!readable(cellAt, 2)) {
+        return fallback;
+    }
+    uint16_t cell;
+    memcpy(&cell, (const void*)cellAt, 2);
+    uintptr_t subAt = blocks + (uintptr_t)(cell & 0x7FF) * 16 + 2 * 4 + 2;
+    if (!readable(subAt, 1)) {
+        return fallback;
+    }
+    int sub = *(const signed char*)subAt;
+    int y = ((int)unk4 - ((sub + ((cell & 0xF800) >> 9)) & 0x7F) * 2) * 8;
+    return y > 0 ? fallback : y;
+}
+
+std::string actor_name(int i)
+{
+    char p[64];
+    snprintf(p, sizeof p, "vs_battle_actors[%d]*.stats*.name", i);
+    Location loc;
+    if (!resolve_path(p, &loc) || loc.size == 0 || loc.size > 64) {
+        return "";
+    }
+    return game_text((const unsigned char*)loc.addr, loc.size);
+}
+
+void collect(std::vector<Marker>& out)
+{
+    char p[96];
+    int ax = 0, ay = 0, az = 0;
+    bool ashley = vec("D_800F4538[0]*.unk0.position", &ax, &ay, &az);
+    for (int i = 0; i < 16; ++i) {
+        Marker m;
+        snprintf(p, sizeof p, "D_800F4538[%d]*.unk0.position", i);
+        if (vec(p, &m.x, &m.y, &m.z)) {
+            m.kind = MK_ACTOR;
+            std::string n = actor_name(i);
+            m.label = i == 0 ? "Ashley" : (n.empty() ? "Actor " + std::to_string(i) : n);
+            snprintf(p, sizeof p, "vs_battle_actors[%d]*", i);
+            m.path = p;
+            out.push_back(m);
+            continue;
+        }
+        snprintf(p, sizeof p, "D_800F45E0[%d]*.unk0.position", i);
+        if (vec(p, &m.x, &m.y, &m.z)) {
+            m.kind = MK_OBJECT;
+            m.label = "Object " + std::to_string(i);
+            snprintf(p, sizeof p, "D_800F45E0[%d]*", i);
+            m.path = p;
+            out.push_back(m);
+        }
+    }
+    int floor = ashley ? ay : 0;
+    long n = 0, size = 0;
+    Location c0;
+    if (num("vs_battle_roomData.header.section13Len", &n) && resolve_path("vs_battle_roomData.section13[0]", &c0)
+        && c0.size > 0) {
+        size = c0.size;
+        for (long k = 0; k < n / size && k < 64; ++k) {
+            long tx, tz;
+            snprintf(p, sizeof p, "vs_battle_roomData.section13[%ld]", k);
+            if (num(std::string(p) + ".unk0", &tx) && num(std::string(p) + ".unk2", &tz)) {
+                Marker m { MK_CHEST, "Chest " + std::to_string(k), p, (int)tx * 128 + 64, 0, (int)tz * 128 + 64 };
+                m.y = tile_height((int)tx, (int)tz, floor);
+                out.push_back(m);
+            }
+        }
+    }
+    if (num("vs_battle_roomData.header.doorSectionLen", &n)) {
+        for (long k = 0; k < n / 12 && k < 64; ++k) {
+            long tx, tz, zone, room;
+            snprintf(p, sizeof p, "vs_battle_roomData.doorSection[%ld]", k);
+            std::string d = p;
+            if (num(d + ".triggerTile.x", &tx) && num(d + ".triggerTile.z", &tz) && num(d + ".zndId", &zone)
+                && num(d + ".mpdId", &room)) {
+                Marker m { MK_DOOR, "Door to " + std::to_string(zone) + "/" + std::to_string(room), d,
+                    (int)tx * 128 + 64, 0, (int)tz * 128 + 64 };
+                m.y = tile_height((int)tx, (int)tz, floor);
+                out.push_back(m);
+            }
+        }
+    }
+}
+
+// World to game-picture pixels; false when behind the camera.
+bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy)
+{
+    if (host.gte_ctrl == nullptr || !readable(kViewMatrix, 32)) {
+        return false;
+    }
+    int16_t m[9];
+    int32_t t[3];
+    memcpy(m, (const void*)kViewMatrix, sizeof m);
+    memcpy(t, (const void*)(kViewMatrix + 20), sizeof t);
+    double v[3];
+    for (int r = 0; r < 3; ++r) {
+        v[r] = ((double)m[r * 3] * x + (double)m[r * 3 + 1] * y + (double)m[r * 3 + 2] * z) / 4096.0 + t[r];
+    }
+    if (v[2] < 16) {
+        return false;
+    }
+    double ofx = (int32_t)host.gte_ctrl[24] / 65536.0, ofy = (int32_t)host.gte_ctrl[25] / 65536.0;
+    double h = (double)(uint16_t)host.gte_ctrl[26];
+    *sx = (float)(ofx + h * v[0] / v[2]);
+    *sy = (float)(ofy + h * v[1] / v[2]);
+    return true;
+}
+
+} // namespace
+
+void markers_toggles()
+{
+    ImGui::TextDisabled("Markers:");
+    for (int k = 0; k < MK_COUNT; ++k) {
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_CheckMark, kindColours[k]);
+        ImGui::Checkbox(kindNames[k], &show[k]);
+        ImGui::PopStyleColor();
+    }
+}
+
+void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH)
+{
+    if (gameW <= 0 || gameH <= 0) {
+        return;
+    }
+    std::vector<Marker> ms;
+    collect(ms);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float kx = size.x / gameW, ky = size.y / gameH;
+    ImVec2 mouse = ImGui::GetMousePos();
+    bool hoveredPanel = ImGui::IsWindowHovered();
+    int best = -1;
+    float bestD = 12.0f * 12.0f;
+    std::vector<ImVec2> at(ms.size());
+    std::vector<bool> visible(ms.size(), false);
+    dl->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const Marker& m = ms[i];
+        float sx, sy;
+        if (!show[m.kind] || !project(host, m.x, m.y, m.z, &sx, &sy)) {
+            continue;
+        }
+        at[i] = ImVec2(origin.x + sx * kx, origin.y + sy * ky);
+        visible[i] = true;
+        float dx = at[i].x - mouse.x, dy = at[i].y - mouse.y;
+        if (hoveredPanel && dx * dx + dy * dy < bestD) {
+            bestD = dx * dx + dy * dy;
+            best = (int)i;
+        }
+    }
+    for (size_t i = 0; i < ms.size(); ++i) {
+        if (!visible[i]) {
+            continue;
+        }
+        const Marker& m = ms[i];
+        bool sel = m.path == selectedPath, hov = (int)i == best;
+        ImU32 col = kindColours[m.kind];
+        float r = sel || hov ? 7.0f : 5.0f;
+        dl->AddCircleFilled(at[i], r, IM_COL32(0, 0, 0, 160));
+        dl->AddCircle(at[i], r, col, 0, sel ? 3.0f : 2.0f);
+        static const bool allLabels = SDL_getenv("VS_EDITOR_LABELS") != nullptr; // QA
+        if (sel || hov || allLabels) {
+            ImVec2 ts = ImGui::CalcTextSize(m.label.c_str());
+            ImVec2 p(at[i].x - ts.x / 2, at[i].y - r - ts.y - 3);
+            dl->AddRectFilled(ImVec2(p.x - 3, p.y - 1), ImVec2(p.x + ts.x + 3, p.y + ts.y + 1), IM_COL32(0, 0, 0, 190), 3);
+            dl->AddText(p, col, m.label.c_str());
+        }
+    }
+    dl->PopClipRect();
+    if (best >= 0) {
+        ImGui::SetTooltip("%s\n%s\nworld %d, %d, %d\nclick: open in the Inspector", ms[best].label.c_str(),
+            ms[best].path.c_str(), ms[best].x, ms[best].y, ms[best].z);
+        if (ImGui::IsMouseClicked(0)) {
+            selectedPath = ms[best].path;
+            inspector_open(selectedPath.c_str());
+            if (ms[best].kind == MK_CHEST) {
+                room_focus();
+            }
+        }
+    }
+}
+
+void markers_select(const char* path) { selectedPath = path; }
+
+} // namespace ed

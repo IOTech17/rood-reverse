@@ -15,6 +15,7 @@
 #include "pc_clock.h"
 #include "pc_editor.h"
 #include "pc_gpu.h"
+#include "pc_gte.h"
 #include "pc_iso9660.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
@@ -168,7 +169,7 @@ int pc_window_open(void)
     pc_log("window: %s renderer", SDL_GetRendererName(renderer));
     {
         PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file,
-            pc_state_request_save };
+            pc_state_request_save, pc_gte_ctrl };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {

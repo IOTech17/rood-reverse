@@ -6,6 +6,7 @@
 
 #include <string>
 
+#include "imgui.h"
 #include "pc_editor.h"
 
 namespace ed {
@@ -15,7 +16,7 @@ namespace ed {
 void inspector_windows(bool* showGlobals, bool* showInspector);
 extern const char* const kGlobals;
 extern const char* const kInspector;
-// Opens a global (by name) in the Inspector.
+// Opens a global (by name) or a path in the Inspector.
 void inspector_open(const char* name);
 
 // Memory the editor may read: the process's readable mappings
@@ -28,6 +29,7 @@ struct Location {
     uint32_t size = 0;
     int bitOffset = -1, bitSize = 0;
     bool scalar = false; // base type or enum: readable/writable as a number
+    int type = -1;       // type id in the type database
 };
 bool resolve_path(const std::string& path, Location* out);
 bool read_raw(const Location& loc, uint64_t* raw);
@@ -55,5 +57,12 @@ extern const char* const kEdits;
 // The current room's chests and loot (room.cpp).
 void room_window(bool* show, const PcEditorHost& host);
 extern const char* const kRoom;
+void room_focus(); // brings the Room window forward
+// Game text (the game's own character set) to ASCII.
+std::string game_text(const unsigned char* b, size_t n);
+
+// Markers over the Game panel (markers.cpp).
+void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
+void markers_toggles();
 
 } // namespace ed

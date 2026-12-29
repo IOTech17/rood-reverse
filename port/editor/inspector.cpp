@@ -65,6 +65,7 @@ long ps1Frame = -1;
 uint64_t ps1CheckedAt;
 SDL_Time ps1Mtime;
 bool showPs1 = true;
+bool focusRequested; // a path was opened: bring the Inspector forward
 
 void refresh_ps1()
 {
@@ -128,6 +129,7 @@ uint64_t rangesAt;
 char filter[128];
 int selected = -1;     // index in globals
 std::vector<int> roots; // globals open in the Inspector, most recent first
+std::vector<std::string> pathRoots; // paths open in the Inspector (a picked marker)
 
 std::vector<std::string> split_tabs(const char* line)
 {
@@ -684,11 +686,15 @@ void globals_window(bool* show)
 
 void inspector_window(bool* show)
 {
+    if (focusRequested) {
+        ImGui::SetNextWindowFocus();
+        focusRequested = false;
+    }
     if (!ImGui::Begin(kInspector, show)) {
         ImGui::End();
         return;
     }
-    if (roots.empty()) {
+    if (roots.empty() && pathRoots.empty()) {
         ImGui::TextDisabled("Pick a global in the Globals window.");
         ImGui::End();
         return;
@@ -714,6 +720,16 @@ void inspector_window(bool* show)
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 1.2f);
         ImGui::TableSetupColumn("Address", ImGuiTableColumnFlags_WidthFixed, 90.0f);
         ImGui::TableHeadersRow();
+        for (const std::string& p : pathRoots) {
+            Location loc;
+            if (resolve_path(p, &loc)) {
+                node(p.c_str(), p, loc.type, loc.addr, 0, loc.bitOffset, loc.bitSize, 0);
+            } else {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s (gone)", p.c_str());
+            }
+        }
         for (int i : roots) {
             const Global& g = globals[i];
             node(g.name.c_str(), g.name, g.type, g.addr, g.ps1, -1, 0, 0);
@@ -810,6 +826,7 @@ bool resolve_path(const std::string& path, Location* out)
     out->bitOffset = bitOffset;
     out->bitSize = bitSize;
     out->scalar = t->kind == K_BASE || t->kind == K_ENUM;
+    out->type = type;
     return readable(addr, t->size ? t->size : 1);
 }
 
@@ -867,6 +884,14 @@ void inspector_open(const char* name)
             return;
         }
     }
+    // Not a global: a path (vs_battle_actors[0]*.stats), shown first.
+    std::string p(name);
+    pathRoots.erase(std::remove(pathRoots.begin(), pathRoots.end(), p), pathRoots.end());
+    pathRoots.insert(pathRoots.begin(), p);
+    if (pathRoots.size() > 4) {
+        pathRoots.resize(4);
+    }
+    focusRequested = true;
 }
 
 void inspector_windows(bool* showGlobals, bool* showInspector)

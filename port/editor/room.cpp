@@ -22,15 +22,7 @@
 namespace ed {
 
 const char* const kRoom = "Room";
-
-namespace {
-
-const char* const kRoomData = "vs_battle_roomData";
-const int kChestOpenedFlags = 0x3C0; // vs_main_stateFlags byte of chest flag 0 (bot_state.c)
-
-std::vector<std::string> itemNames;
-bool namesLoaded;
-char itemFilter[64];
+bool roomFocus;
 
 // Game text to ASCII (as bot_state.c game_text / roomnames.py).
 std::string game_text(const unsigned char* b, size_t n)
@@ -54,6 +46,18 @@ std::string game_text(const unsigned char* b, size_t n)
     }
     return out;
 }
+
+void room_focus() { roomFocus = true; }
+
+namespace {
+
+const char* const kRoomData = "vs_battle_roomData";
+const int kChestOpenedFlags = 0x3C0; // vs_main_stateFlags byte of chest flag 0 (bot_state.c)
+
+std::vector<std::string> itemNames;
+bool namesLoaded;
+char itemFilter[64];
+
 
 void load_names(const PcEditorHost& host)
 {
@@ -255,6 +259,10 @@ void room_window(bool* show, const PcEditorHost& host)
     }
     if (!namesLoaded) {
         load_names(host);
+    }
+    if (roomFocus) {
+        ImGui::SetNextWindowFocus();
+        roomFocus = false;
     }
     if (!ImGui::Begin(kRoom, show)) {
         ImGui::End();
