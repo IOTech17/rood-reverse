@@ -194,6 +194,20 @@ local function state(frame)
         rd(A.D_800F55F8, 4, true), rd(A.D_800F55F0, 4, true),
         field(A.vs_battle_menuState, "menu.currentMenu"), field(A.D_800F5230, "effect.effectId"))
 
+    if B.qa_one_hit then
+        -- As bot_state.c (--qa-one-hit): enemies at 1 HP, any hit kills
+        -- through the game's own damage and death code.
+        for i = 1, 15 do
+            local a = rd(A.vs_battle_actors + 4 * i, 4, false)
+            if in_ram(a, L["actor.size"]) and bit.band(field(a, "actor.role"), 4 + 8) ~= 0 then
+                local st = field(a, "actor.stats")
+                if in_ram(st, L["stats.size"]) and field(st, "stats.currentHP") > 1 then
+                    local o = st + L["stats.currentHP"][1] - 0x80000000
+                    mem[o], mem[o + 1] = 1, 0
+                end
+            end
+        end
+    end
     local ashley = rd(A.vs_battle_actors, 4, false)
     if in_ram(ashley, L["actor.size"]) then
         local stats = field(ashley, "actor.stats")

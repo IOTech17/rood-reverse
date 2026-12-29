@@ -3945,6 +3945,7 @@ def emu_command(args, state_path, input_path):
            "shots_dir": shots, "shots_every": max(args.shots, 1),
            "shots_from": args.shots_from, "qa_arts_ready": args.qa_arts_ready, "qa_hp": args.qa_hp,
            "qa_learn": qa_learn_ids(args.qa_learn), "qa_mp": args.qa_mp, "qa_learn_all": bool(args.qa_learn and "all" in args.qa_learn),
+           "qa_one_hit": bool(args.qa_one_hit),
            "layout": layout, "addr": addr}
     with open(os.path.join(EMU_DIR, "bridge_config.lua"), "w") as f:
         f.write("BRIDGE = %s\n" % lua(cfg))
