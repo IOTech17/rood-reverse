@@ -340,6 +340,8 @@ extern "C" int pc_editor_event(const SDL_Event* e)
 
 extern "C" int pc_editor_is_open(void) { return ready && open; }
 
+void ed::request_step() { stepPending = true; }
+
 extern "C" void pc_editor_set_open(int o)
 {
     open = ready && o;
@@ -390,7 +392,10 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
             size_t semi = testEdits.find(';', start);
             std::string one = testEdits.substr(start, semi == std::string::npos ? std::string::npos : semi - start);
             size_t eq = one.find('=');
-            if (one == "undo") {
+            if (one == "botcheck") {
+                ed::botcheck_request();
+                SDL_Log("editor: test bot check");
+            } else if (one == "undo") {
                 ed::edits_undo();
                 SDL_Log("editor: test undo");
             } else if (eq != std::string::npos) {

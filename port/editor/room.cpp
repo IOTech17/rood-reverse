@@ -55,7 +55,7 @@ std::string game_text(const unsigned char* b, size_t n)
     return out;
 }
 
-void load_names(const PcEditorHostRef& host)
+void load_names(const PcEditorHost& host)
 {
     namesLoaded = true;
     if (host.read_disc_file == nullptr) {
@@ -248,7 +248,7 @@ void chest(int i)
 
 } // namespace
 
-void room_window(bool* show, const PcEditorHostRef& host)
+void room_window(bool* show, const PcEditorHost& host)
 {
     if (!*show) {
         return;
@@ -273,6 +273,7 @@ void room_window(bool* show, const PcEditorHostRef& host)
             n = len / (long)probe.size;
         }
         ImGui::Text("Zone %ld room %ld: %ld chest%s", zone, room, n, n == 1 ? "" : "s");
+        botcheck_ui(host, zone, room);
         if (itemNames.empty()) {
             ImGui::TextDisabled("(item names: MENU/ITEMNAME.BIN not found on the disc)");
         }

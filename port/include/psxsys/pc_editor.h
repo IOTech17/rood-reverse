@@ -28,6 +28,8 @@ typedef struct PcEditorHost {
     /* Reads a file of the user's disc ("MENU/ITEMNAME.BIN") into a new
      * malloc'd buffer: returns its size, 0 if missing. */
     uint32_t (*read_disc_file)(const char* path, void** data);
+    /* Saves a state at the next frame boundary (pc_state_request_save). */
+    void (*save_state)(const char* path);
 } PcEditorHost;
 
 /* 0 if the editor cannot start (the game runs without it). */

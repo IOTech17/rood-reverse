@@ -167,7 +167,8 @@ int pc_window_open(void)
     }
     pc_log("window: %s renderer", SDL_GetRendererName(renderer));
     {
-        PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file };
+        PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file,
+            pc_state_request_save };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {

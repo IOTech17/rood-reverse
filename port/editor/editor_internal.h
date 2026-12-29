@@ -42,12 +42,18 @@ void edits_window(bool* show);
 void edits_menu();
 // The saved-edits layer: loaded from a file, applied by layer_tick each frame.
 bool layer_load(const char* file);
+// Writes the layer plus this session's edits (later ones win) to a file.
+bool edits_save_layer_file(const char* file);
+// Bot check of the current room (botcheck.cpp), drawn in the Room window.
+void botcheck_ui(const PcEditorHost& host, long zone, long room);
+// Lets one frame run while paused (a state save waits for a frame boundary).
+void request_step();
+void botcheck_request(); // as if the button was clicked (QA)
 void layer_tick();
 extern const char* const kEdits;
 
 // The current room's chests and loot (room.cpp).
-using PcEditorHostRef = PcEditorHost;
-void room_window(bool* show, const PcEditorHostRef& host);
+void room_window(bool* show, const PcEditorHost& host);
 extern const char* const kRoom;
 
 } // namespace ed

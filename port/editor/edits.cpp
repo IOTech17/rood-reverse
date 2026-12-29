@@ -170,6 +170,32 @@ bool edit_set(const std::string& path, uint64_t raw)
     return true;
 }
 
+bool edits_save_layer_file(const char* file)
+{
+    FILE* f = fopen(file, "w");
+    if (f == nullptr) {
+        return false;
+    }
+    std::vector<const Edit*> all;
+    for (const Edit& e : layer) {
+        all.push_back(&e);
+    }
+    for (const Edit& e : done) {
+        all.push_back(&e);
+    }
+    for (const Edit* e : all) {
+        if (e->zone >= 0) {
+            fprintf(f, "{\"path\": \"%s\", \"value\": %llu, \"room\": [%d, %d]}\n", json_escape(e->path).c_str(),
+                (unsigned long long)e->after, e->zone, e->room);
+        } else {
+            fprintf(f, "{\"path\": \"%s\", \"value\": %llu}\n", json_escape(e->path).c_str(),
+                (unsigned long long)e->after);
+        }
+    }
+    fclose(f);
+    return true;
+}
+
 bool layer_load(const char* file)
 {
     FILE* f = fopen(file, "r");
