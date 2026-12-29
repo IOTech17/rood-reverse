@@ -81,7 +81,9 @@ DEGENERATE, DEGENERATE_MP = 0x36, 7
 # clears the lock with a (RISK + 150) * 100 / 256 % chance), then Cross.
 UNLOCK, UNLOCK_MP, UNLOCK_TRIES = 0x5C, 3, 10
 GRIMOIRE_CLEF = 446     # teaches Unlock; read at such a chest (its sphere needs one)
-UNLOCK_NEAR = 1         # tiles from the chest to cast from (its stand: facing it)
+UNLOCK_NEAR = 1
+UNLOCK_LATER = 12000    # frames a sealed chest is tried again while Unlock cannot be cast
+UNLOCK_LATER_STEP = 600  # frames waited by it between those tries         # tiles from the chest to cast from (its stand: facing it)
 UNLOCK_WAIT = 400       # frames for one cast (list, sphere, effect)
 UNLOCK_DRAWN = 30       # frames for the weapon to come out before L2+Square
 # battleUi.c vs_battle_warlockSpellIds order (L2+Circle list); single-target
@@ -522,6 +524,7 @@ class Bot:
         self.forge_count = 0
         self.degenerate_casts = {}  # enemy slot -> Degenerate casts this fight
         self.unlock_job = None      # Unlock on a sealed chest (unlock())
+        self.chest_later = None  # frame a sealed chest was put off (Silence, MP)
         self.unlock_tries = {}      # (room, chest id) -> Unlock casts
         self.unlock_ready = None    # (room, chest id) whose "bound by magic" just showed
         self.hits_on = {}          # enemy slot -> [HP drops, damage] this fight
@@ -3134,8 +3137,27 @@ class Bot:
                     x, z = s["pos"][0] // TILE, s["pos"][2] // TILE
                     lock = next((c[8:10] for c in self.room_chests(s) if len(c) >= 10
                                  and max(abs(c[0] - x), abs(c[1] - z)) <= 1), None)
+                    known = UNLOCK in set(s.get("learned") or [])
+                    if lock and lock[0] in (2, 3) and known:
+                        # Unlock known but not castable now: silenced (52/7:
+                        # a Silence cast in the fight before; it lasts until
+                        # Ashley leaves the room: out and back) or MP short
+                        # (wait by it). Then open it again.
+                        key = (tuple(s.get("room") or ()), "unlock wait")
+                        since = self.unlock_tries.setdefault(key, frame)
+                        if frame - since < UNLOCK_LATER:
+                            silent = bool(s.get("status", 0) & SILENT)
+                            self.log(frame, "chest bound by magic, Unlock not castable now "
+                                     "(status 0x%x, MP %s): %s" % (s.get("status", 0), s.get("mp"),
+                                     "out of the room and back" if silent else "waiting"))
+                            if silent:
+                                self.nav.leave_and_return(s.get("room") or ())
+                            else:
+                                self.chest_later = frame
+                            return buttons("circle")
                     why = ("locked with item %d" % lock[1] if lock and lock[0] == 1 else
-                           "bound by magic (Unlock not known)" if lock and lock[0] == 2 else
+                           "bound by magic (%s)" % ("Unlock not castable" if known else "Unlock not known")
+                           if lock and lock[0] in (2, 3) else
                            "does not open (lock %s)" % (lock and lock[0]))
                     self.nav.give_up_chest(s, frame, why)
             return buttons("circle") if t >= CHEST_MSG_WAIT and t % 30 == 0 else 0
@@ -3177,6 +3199,8 @@ class Bot:
             pad = self.unlock(s, frame)
             if pad is not None:
                 return pad
+            if self.chest_later is not None and frame - self.chest_later < UNLOCK_LATER_STEP:
+                return 0  # a sealed chest Unlock cannot open yet: wait by it
             if s.get("drawn") and not self.nav.wants_weapon() and not self.next_to_chest(s):
                 # (Not next to a chest: there Cross opens it; 40/23, the
                 # container, opened and closed for 130000 frames.)

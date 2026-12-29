@@ -1689,6 +1689,13 @@ class Navigator:
         self.chests_done.discard((tuple(key), chest))
         self.goal, self.path, self.step_start = None, [], None
 
+    def leave_and_return(self, key):
+        """Out of this room by the nearest door and back (Ashley silenced at
+        a chest bound by magic: leaving the room ends Silence)."""
+        if tuple(key) in self.rooms:
+            self.rooms[tuple(key)].reset_wanted = True
+        self.goal, self.path, self.step_start = None, [], None
+
     def give_up_chest(self, s, frame, why):
         """Never choose the chest next to Ashley again (bot.py found it is a
         container)."""
