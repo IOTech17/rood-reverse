@@ -492,6 +492,7 @@ class Bot:
         self.rooms = set()
         self.save_points = set()   # save point ids Ashley has stood on
         self.save_card = None      # --save: card image to save to
+        self.read_card = None      # --emu: the emulator's card, read only
         self.save_start = None     # frame the save attempt started
         self.save_downs = 0        # Data entry search: Down presses this try
         self.save_step = 0         # press counter inside the current phase
@@ -2242,7 +2243,7 @@ class Bot:
         card = self.card_bytes()
         if self.clear_before is None:
             self.clear_before, self.clear_changed = card or b"", None
-        elif self.save_card and card not in (None, self.clear_before):
+        elif (self.save_card or self.read_card) and card not in (None, self.clear_before):
             # Written over many frames: done once the card stays the same
             # (stopping at the first change left a "Corrupted file").
             self.clear_before, self.clear_changed = card, frame
@@ -2252,7 +2253,9 @@ class Bot:
                 self.log(frame, "clear data saved on the card")
                 self.stop_reason = "clear data saved"
             return 0
-        if frame % SAVE_STEP:
+        # The prompt opens later on the PS1: there, each Up came before it and
+        # Circle answered NO for 15000 frames (fin-emu3); slower presses.
+        if frame % (SAVE_STEP * (3 if self.read_card else 1)):
             return 0
         self.clear_presses += 1
         if self.clear_presses > 3 and self.clear_presses % 2 == 0:
@@ -2260,8 +2263,10 @@ class Bot:
         return buttons("circle")
 
     def card_bytes(self):
+        if not (self.save_card or self.read_card):
+            return None
         try:
-            with open(self.save_card, "rb") as f:
+            with open(self.save_card or self.read_card, "rb") as f:
                 return f.read()
         except OSError:
             return None
@@ -4144,6 +4149,8 @@ def main():
         globals()["CHAIN_RISK_MAX"] = args.chain_risk_max
     bot.keep_frames = args.keep_frames
     bot.save_card = args.save
+    # The emulator's card is its slot 1 file (the clear-data save check reads it).
+    bot.read_card = os.path.join(EMU_DIR, "memcard1.mcd") if args.emu else None
     if args.save:
         bot.save_card_before = bot.card_bytes()
     if args.goal_room:
