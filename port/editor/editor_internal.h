@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <string>
+
 namespace ed {
 
 // The inspector (inspector.cpp): Globals list and the value tree, from the
@@ -17,5 +19,25 @@ void inspector_open(const char* name);
 // Memory the editor may read: the process's readable mappings
 // (/proc/self/maps), so a stale or garbage pointer is shown, never followed.
 bool readable(uintptr_t addr, size_t size);
+
+// A value named by a path (see resolve_path in inspector.cpp).
+struct Location {
+    uintptr_t addr = 0;
+    uint32_t size = 0;
+    int bitOffset = -1, bitSize = 0;
+    bool scalar = false; // base type or enum: readable/writable as a number
+};
+bool resolve_path(const std::string& path, Location* out);
+bool read_raw(const Location& loc, uint64_t* raw);
+bool write_raw(const Location& loc, uint64_t raw);
+
+// Edits (edits.cpp): every change is a command, undoable, kept by path in
+// the session's edit list, which can be saved and applied again.
+bool edit_set(const std::string& path, uint64_t raw);
+void edits_undo();
+void edits_redo();
+void edits_window(bool* show);
+void edits_menu();
+extern const char* const kEdits;
 
 } // namespace ed

@@ -17,6 +17,8 @@
 #include "backends/imgui_impl_sdlrenderer3.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <string>
 #include <vector>
 
@@ -38,6 +40,10 @@ bool showVram = true;
 bool showGlobals = true;
 bool showInspector = true;
 bool resetLayout;
+bool showEdits = true;
+// VS_EDITOR_TEST_EDITS="FRAME:path=value;undo;..." (QA): applied at that frame.
+std::string testEdits;
+long testEditsFrame = -1;
 
 // VRAM viewer.
 SDL_Texture* vramTex;
@@ -72,6 +78,7 @@ void default_layout(ImGuiID dock)
     ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.16f, nullptr, &rightBottom);
     ImGui::DockBuilderDockWindow(kGame, centre);
     ImGui::DockBuilderDockWindow(ed::kGlobals, left);
+    ImGui::DockBuilderDockWindow(ed::kEdits, rightTop);
     ImGui::DockBuilderDockWindow(kFrame, rightTop);
     ImGui::DockBuilderDockWindow(ed::kInspector, rightBottom);
     ImGui::DockBuilderDockWindow(kVram, rightBottom);
@@ -96,12 +103,17 @@ void menu_bar()
         }
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Edit")) {
+        ed::edits_menu();
+        ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("View")) {
         ImGui::MenuItem(kGame, nullptr, &showGame);
         ImGui::MenuItem(kFrame, nullptr, &showFrame);
         ImGui::MenuItem(kVram, nullptr, &showVram);
         ImGui::MenuItem(ed::kGlobals, nullptr, &showGlobals);
         ImGui::MenuItem(ed::kInspector, nullptr, &showInspector);
+        ImGui::MenuItem(ed::kEdits, nullptr, &showEdits);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset the layout")) {
             resetLayout = true;
@@ -232,6 +244,13 @@ extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost
         return 0;
     }
     ready = true;
+    if (const char* t = SDL_getenv("VS_EDITOR_TEST_EDITS")) {
+        const char* colon = strchr(t, ':');
+        if (colon != nullptr) {
+            testEditsFrame = atol(t);
+            testEdits = colon + 1;
+        }
+    }
     // VS_EDITOR_INSPECT=name,name: globals open in the Inspector (QA).
     if (const char* names = SDL_getenv("VS_EDITOR_INSPECT")) {
         std::string all(names);
@@ -351,7 +370,7 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
     menu_bar();
     ImGuiID dock = ImGui::GetID("EditorDock");
     if (ImGui::DockBuilderGetNode(dock) == nullptr || resetLayout) {
-        showGame = showFrame = showVram = showGlobals = showInspector = true;
+        showGame = showFrame = showVram = showGlobals = showInspector = showEdits = true;
         default_layout(dock);
         resetLayout = false;
     }
@@ -360,6 +379,27 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
     frame_window();
     vram_window();
     ed::inspector_windows(&showGlobals, &showInspector);
+    ed::edits_window(&showEdits);
+    if (testEditsFrame >= 0 && host.frame && host.frame() >= testEditsFrame) {
+        size_t start = 0;
+        while (start < testEdits.size()) {
+            size_t semi = testEdits.find(';', start);
+            std::string one = testEdits.substr(start, semi == std::string::npos ? std::string::npos : semi - start);
+            size_t eq = one.find('=');
+            if (one == "undo") {
+                ed::edits_undo();
+                SDL_Log("editor: test undo");
+            } else if (eq != std::string::npos) {
+                bool ok = ed::edit_set(one.substr(0, eq), strtoull(one.c_str() + eq + 1, nullptr, 0));
+                SDL_Log("editor: test edit %s: %s", one.c_str(), ok ? "applied" : "FAILED");
+            }
+            if (semi == std::string::npos) {
+                break;
+            }
+            start = semi + 1;
+        }
+        testEditsFrame = -1;
+    }
 
     ImGui::Render();
     SDL_SetRenderScale(renderer, ImGui::GetIO().DisplayFramebufferScale.x,

@@ -296,13 +296,114 @@ std::string char_array_text(uintptr_t addr, uint32_t count)
     return s + "\"";
 }
 
-void node(const char* label, int typeId, uintptr_t addr, int bitOffset, int bitSize, int depth);
+// Editing a value: double-click it, type a number (decimal or 0x hex, a
+// float for float fields, an enumerator name), Enter. The change goes
+// through the editor's commands (undo, saved edits), by path, not address.
+std::string editingPath;
+char editBuf[64];
 
-void children(const Type* t, uintptr_t addr, int depth)
+bool parse_value(const Type* t, const char* text, uint64_t* raw)
+{
+    while (*text == ' ') {
+        ++text;
+    }
+    if (*text == 0) {
+        return false;
+    }
+    if (t->kind == K_ENUM) {
+        for (const auto& e : t->enumerators) {
+            if (e.second == text) {
+                *raw = (uint64_t)e.first;
+                return true;
+            }
+        }
+    }
+    if (t->kind == K_BASE && !t->name.empty() && t->name[0] == 'f') {
+        char* end;
+        double d = strtod(text, &end);
+        if (end == text) {
+            return false;
+        }
+        if (t->size == 4) {
+            float f = (float)d;
+            uint32_t u;
+            memcpy(&u, &f, 4);
+            *raw = u;
+        } else {
+            memcpy(raw, &d, 8);
+        }
+        return true;
+    }
+    if (strcmp(text, "true") == 0 || strcmp(text, "false") == 0) {
+        *raw = text[0] == 't';
+        return true;
+    }
+    char* end;
+    long long v = strtoll(text, &end, 0);
+    if (end == text) {
+        unsigned long long u = strtoull(text, &end, 0);
+        if (end == text) {
+            return false;
+        }
+        v = (long long)u;
+    }
+    *raw = (uint64_t)v;
+    return true;
+}
+
+void value_cell(const std::string& path, const Type* t, uintptr_t addr, int bitOffset, int bitSize)
+{
+    bool editable = t->kind == K_BASE || t->kind == K_ENUM;
+    if (editable && editingPath == path) {
+        ImGui::SetNextItemWidth(-1);
+        ImGui::SetKeyboardFocusHere();
+        if (ImGui::InputText("##edit", editBuf, sizeof editBuf,
+                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
+            uint64_t raw;
+            if (parse_value(t, editBuf, &raw)) {
+                edit_set(path, raw);
+            }
+            editingPath.clear();
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Escape) || (!ImGui::IsItemActive() && ImGui::IsMouseClicked(0)
+                       && !ImGui::IsItemHovered())) {
+            editingPath.clear();
+        }
+        return;
+    }
+    std::string text = scalar_text(t, addr, bitOffset, bitSize);
+    if (editable) {
+        ImGui::Selectable(text.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+            editingPath = path;
+            uint64_t raw = 0;
+            Location loc;
+            if (resolve_path(path, &loc) && read_raw(loc, &raw)) {
+                const char* enc = t->name.c_str();
+                if (t->kind == K_BASE && enc[0] == 'f') {
+                    snprintf(editBuf, sizeof editBuf, "%s", text.c_str());
+                } else if (t->kind == K_BASE && enc[0] == 's') {
+                    snprintf(editBuf, sizeof editBuf, "%lld",
+                        (long long)sign_extend(raw, bitSize ? bitSize : t->size * 8));
+                } else {
+                    snprintf(editBuf, sizeof editBuf, "%llu", (unsigned long long)raw);
+                }
+            }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s\ndouble-click to edit", path.c_str());
+        }
+    } else {
+        ImGui::TextUnformatted(text.c_str());
+    }
+}
+
+void node(const char* label, const std::string& path, int typeId, uintptr_t addr, int bitOffset, int bitSize, int depth);
+
+void children(const Type* t, const std::string& path, uintptr_t addr, int depth)
 {
     if (t->kind == K_STRUCT || t->kind == K_UNION) {
         for (const Member& m : t->members) {
-            node(m.name.c_str(), m.type, addr + m.offset, m.bitOffset, m.bitSize, depth + 1);
+            node(m.name.c_str(), path + "." + m.name, m.type, addr + m.offset, m.bitOffset, m.bitSize, depth + 1);
         }
     } else if (t->kind == K_ARRAY) {
         const Type* e = type_at(t->target);
@@ -317,7 +418,7 @@ void children(const Type* t, uintptr_t addr, int depth)
                     for (uint32_t i = g; i < end; ++i) {
                         char l[24];
                         snprintf(l, sizeof l, "[%u]", i);
-                        node(l, t->target, addr + (uintptr_t)i * step, -1, 0, depth + 1);
+                        node(l, path + l, t->target, addr + (uintptr_t)i * step, -1, 0, depth + 1);
                     }
                     ImGui::TreePop();
                 }
@@ -326,7 +427,7 @@ void children(const Type* t, uintptr_t addr, int depth)
             for (uint32_t i = 0; i < t->count; ++i) {
                 char l[24];
                 snprintf(l, sizeof l, "[%u]", i);
-                node(l, t->target, addr + (uintptr_t)i * step, -1, 0, depth + 1);
+                node(l, path + l, t->target, addr + (uintptr_t)i * step, -1, 0, depth + 1);
             }
         }
     } else if (t->kind == K_PTR) {
@@ -336,12 +437,12 @@ void children(const Type* t, uintptr_t addr, int depth)
         uintptr_t p = (uintptr_t)read_uint(addr, t->size ? t->size : sizeof(void*));
         const Type* target = type_at(t->target);
         if (p != 0 && target->size > 0 && readable(p, target->size)) {
-            node("*", t->target, p, -1, 0, depth + 1);
+            node("*", path + "*", t->target, p, -1, 0, depth + 1);
         }
     }
 }
 
-void node(const char* label, int typeId, uintptr_t addr, int bitOffset, int bitSize, int depth)
+void node(const char* label, const std::string& path, int typeId, uintptr_t addr, int bitOffset, int bitSize, int depth)
 {
     const Type* t = type_at(typeId);
     if (depth > 24) {
@@ -369,7 +470,7 @@ void node(const char* label, int typeId, uintptr_t addr, int bitOffset, int bitS
     if (t->kind == K_ARRAY && is_char(type_at(t->target))) {
         ImGui::TextUnformatted(char_array_text(addr, t->count).c_str());
     } else if (!compound) {
-        ImGui::TextUnformatted(scalar_text(t, addr, bitOffset, bitSize).c_str());
+        value_cell(path, t, addr, bitOffset, bitSize);
     }
     ImGui::TableNextColumn();
     ImGui::TextDisabled("%s", type_name(typeId).c_str());
@@ -380,7 +481,7 @@ void node(const char* label, int typeId, uintptr_t addr, int bitOffset, int bitS
         ImGui::TextDisabled("%08llX", (unsigned long long)addr);
     }
     if (open) {
-        children(t, addr, depth);
+        children(t, path, addr, depth);
         ImGui::TreePop();
     }
     ImGui::PopID();
@@ -454,7 +555,7 @@ void inspector_window(bool* show)
         ImGui::TableHeadersRow();
         for (int i : roots) {
             const Global& g = globals[i];
-            node(g.name.c_str(), g.type, g.addr, -1, 0, 0);
+            node(g.name.c_str(), g.name, g.type, g.addr, -1, 0, 0);
         }
         ImGui::EndTable();
     }
@@ -462,6 +563,111 @@ void inspector_window(bool* show)
 }
 
 } // namespace
+
+// Paths: a global's name, then ".member", "[index]" and "*" (follow the
+// pointer), e.g. vs_battle_actors[0]*.unk8 . Resolved against the live
+// memory each time, so a path stays valid when the game moves things.
+bool resolve_path(const std::string& path, Location* out)
+{
+    if (!loaded) {
+        load();
+    }
+    size_t i = path.find_first_of(".[*");
+    std::string root = path.substr(0, i);
+    const Global* g = nullptr;
+    for (const Global& x : globals) {
+        if (x.name == root) {
+            g = &x;
+            break;
+        }
+    }
+    if (g == nullptr) {
+        return false;
+    }
+    uintptr_t addr = g->addr;
+    int type = g->type;
+    int bitOffset = -1, bitSize = 0;
+    while (i != std::string::npos && i < path.size()) {
+        const Type* t = type_at(type);
+        if (bitSize > 0) {
+            return false; // nothing below a bitfield
+        }
+        if (path[i] == '.') {
+            size_t j = path.find_first_of(".[*", i + 1);
+            std::string name = path.substr(i + 1, j == std::string::npos ? std::string::npos : j - i - 1);
+            const Member* m = nullptr;
+            if (t->kind == K_STRUCT || t->kind == K_UNION) {
+                for (const Member& x : t->members) {
+                    if (x.name == name) {
+                        m = &x;
+                        break;
+                    }
+                }
+            }
+            if (m == nullptr) {
+                return false;
+            }
+            addr += m->offset;
+            type = m->type;
+            bitOffset = m->bitOffset;
+            bitSize = m->bitSize;
+            i = j;
+        } else if (path[i] == '[') {
+            size_t j = path.find(']', i);
+            if (j == std::string::npos || t->kind != K_ARRAY) {
+                return false;
+            }
+            unsigned long idx = strtoul(path.c_str() + i + 1, nullptr, 0);
+            if (idx >= t->count) {
+                return false;
+            }
+            addr += (uintptr_t)idx * type_at(t->target)->size;
+            type = t->target;
+            i = j + 1;
+        } else { // '*'
+            if (t->kind != K_PTR || !readable(addr, t->size)) {
+                return false;
+            }
+            addr = (uintptr_t)read_uint(addr, t->size);
+            type = t->target;
+            i = i + 1;
+        }
+    }
+    const Type* t = type_at(type);
+    out->addr = addr;
+    out->size = t->size;
+    out->bitOffset = bitOffset;
+    out->bitSize = bitSize;
+    out->scalar = t->kind == K_BASE || t->kind == K_ENUM;
+    return readable(addr, t->size ? t->size : 1);
+}
+
+bool read_raw(const Location& loc, uint64_t* raw)
+{
+    if (!loc.scalar || loc.size == 0 || loc.size > 8 || !readable(loc.addr, loc.size)) {
+        return false;
+    }
+    uint64_t v = read_uint(loc.addr, loc.size);
+    if (loc.bitSize > 0) {
+        v = (v >> loc.bitOffset) & ((loc.bitSize >= 64) ? ~0ull : ((1ull << loc.bitSize) - 1));
+    }
+    *raw = v;
+    return true;
+}
+
+bool write_raw(const Location& loc, uint64_t raw)
+{
+    if (!loc.scalar || loc.size == 0 || loc.size > 8 || !readable(loc.addr, loc.size)) {
+        return false;
+    }
+    uint64_t v = raw;
+    if (loc.bitSize > 0) {
+        uint64_t mask = ((loc.bitSize >= 64) ? ~0ull : ((1ull << loc.bitSize) - 1)) << loc.bitOffset;
+        v = (read_uint(loc.addr, loc.size) & ~mask) | ((raw << loc.bitOffset) & mask);
+    }
+    memcpy((void*)loc.addr, &v, loc.size); // little-endian host
+    return true;
+}
 
 bool readable(uintptr_t addr, size_t size)
 {
