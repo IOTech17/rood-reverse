@@ -24,6 +24,7 @@
 #include "pc_gl.h"
 #include "pc_gpu.h"
 #include "pc_platform.h"
+#include "pc_texpack.h"
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -36,7 +37,8 @@ typedef struct {
     float u, v;           /* texels */
     float r, g, b;        /* 0-255 */
     uint16_t page[4];     /* texture page x, y; CLUT x, y */
-    uint16_t info[4];     /* textured, raw, depth, mask bit to set */
+    uint16_t info[4];     /* textured (1, 2 hi-res, 3 replaced), raw, depth, mask bit to set */
+    uint16_t rep[4];      /* replaced: its upload's origin and size in texels */
 } GlVert;
 
 enum { BATCH_MAX = 3 * 8192 };
@@ -53,6 +55,7 @@ static PC_HOST struct {
     int checkMask, setMask; /* E6: mask test, mask bit set by every pixel */
     int texWin[4];
     int clip[4];
+    unsigned repTex; /* the batch's replacement texture (pc_texpack.h), 0 none yet */
 } cur;
 static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
 /* Render-to-texture: per 16x16 VRAM block, 1 when its last writer was a
@@ -60,6 +63,117 @@ static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
 static PC_HOST uint8_t drawnBlocks[PC_VRAM_H / 16][PC_VRAM_W / 16];
 static void flush(void);
 static PC_HOST int rttLog = -1;
+
+/* Texture packs (pc_texpack.h): the uploads still intact in VRAM (their
+ * content hash names their textures), found through the 16x16 blocks they
+ * touch (up to 4 per block). Any other write over one forgets it. */
+typedef struct {
+    int x, y, w, h, used;
+    uint64_t hash;
+} Upload;
+#define UPLOADS 2048
+#define PER_BLOCK 4
+static PC_HOST Upload uploads[UPLOADS];
+static PC_HOST int16_t uploadAt[PC_VRAM_H / 16][PC_VRAM_W / 16][PER_BLOCK]; /* index + 1 */
+static PC_HOST int uploadNext;
+/* The primitive being queued, when replaced (textured 3). */
+static PC_HOST unsigned primTex;
+static PC_HOST uint16_t primRep[4];
+
+static void forget_upload(int i)
+{
+    Upload* u = &uploads[i];
+    for (int by = u->y / 16; by <= (u->y + u->h - 1) / 16; ++by) {
+        for (int bx = u->x / 16; bx <= (u->x + u->w - 1) / 16; ++bx) {
+            for (int k = 0; k < PER_BLOCK; ++k) {
+                if (uploadAt[by][bx][k] == i + 1) {
+                    uploadAt[by][bx][k] = 0;
+                }
+            }
+        }
+    }
+    u->used = 0;
+}
+
+/* Forgets the uploads overlapping [x0..x1] x [y0..y1] (clamped). */
+static void forget_uploads(int x0, int y0, int x1, int y1)
+{
+    for (int by = y0 / 16; by <= y1 / 16; ++by) {
+        for (int bx = x0 / 16; bx <= x1 / 16; ++bx) {
+            for (int k = 0; k < PER_BLOCK; ++k) {
+                int i = uploadAt[by][bx][k] - 1;
+                if (i >= 0 && uploads[i].x <= x1 && x0 < uploads[i].x + uploads[i].w && uploads[i].y <= y1
+                    && y0 < uploads[i].y + uploads[i].h) {
+                    forget_upload(i);
+                }
+            }
+        }
+    }
+}
+
+static void remember_upload(int x, int y, int w, int h)
+{
+    int i = uploadNext;
+    Upload* u;
+    while (uploads[i].used && (i + 1) % UPLOADS != uploadNext) {
+        i = (i + 1) % UPLOADS;
+    }
+    if (uploads[i].used) {
+        forget_upload(i); /* all in use: the oldest slot goes */
+    }
+    uploadNext = (i + 1) % UPLOADS;
+    u = &uploads[i];
+    u->x = x;
+    u->y = y;
+    u->w = w;
+    u->h = h;
+    u->hash = pc_texpack_hash(x, y, w, h);
+    u->used = 1;
+    for (int by = y / 16; by <= (y + h - 1) / 16; ++by) {
+        for (int bx = x / 16; bx <= (x + w - 1) / 16; ++bx) {
+            int k = 0;
+            while (k < PER_BLOCK && uploadAt[by][bx][k] != 0) {
+                ++k;
+            }
+            if (k == PER_BLOCK) {
+                forget_upload(uploadAt[by][bx][0] - 1); /* a crowded block: its first one goes */
+                k = 0;
+                while (uploadAt[by][bx][k] != 0) {
+                    ++k;
+                }
+            }
+            uploadAt[by][bx][k] = (int16_t)(i + 1);
+        }
+    }
+}
+
+/* A textured primitive reading VRAM words r (inclusive) inside one intact
+ * upload whose texture the pack replaces: marked textured 3. */
+static void replace_texture(PcGlPrim* q, const int* r)
+{
+    int bx = r[0] / 16, by = r[1] / 16;
+    if (r[0] < 0 || r[1] < 0 || r[2] >= PC_VRAM_W || r[3] >= PC_VRAM_H) {
+        return;
+    }
+    for (int k = 0; k < PER_BLOCK; ++k) {
+        int i = uploadAt[by][bx][k] - 1, t = q->texDepth == 0 ? 4 : q->texDepth == 1 ? 2 : 1;
+        const Upload* u = &uploads[i < 0 ? 0 : i];
+        unsigned tex;
+        if (i < 0 || r[0] < u->x || r[1] < u->y || r[2] >= u->x + u->w || r[3] >= u->y + u->h) {
+            continue;
+        }
+        tex = pc_texpack_find(u->x, u->y, u->w, u->h, u->hash, q->texDepth, q->clutX, q->clutY);
+        if (tex != 0) {
+            q->textured = 3;
+            primTex = tex;
+            primRep[0] = (uint16_t)(u->x * t);
+            primRep[1] = (uint16_t)u->y;
+            primRep[2] = (uint16_t)(u->w * t);
+            primRep[3] = (uint16_t)u->h;
+        }
+        return;
+    }
+}
 PC_HOST long pc_gpu_gl_rtt_frame = -1;
 
 static void mark_blocks(int x0, int y0, int x1, int y1, uint8_t v)
@@ -68,6 +182,9 @@ static void mark_blocks(int x0, int y0, int x1, int y1, uint8_t v)
     if (y0 < 0) y0 = 0;
     if (x1 >= PC_VRAM_W) x1 = PC_VRAM_W - 1;
     if (y1 >= PC_VRAM_H) y1 = PC_VRAM_H - 1;
+    if (pc_texpack_on && x0 <= x1 && y0 <= y1) {
+        forget_uploads(x0, y0, x1, y1);
+    }
     for (int by = y0 / 16; by <= y1 / 16 && y0 <= y1; ++by) {
         for (int bx = x0 / 16; bx <= x1 / 16 && x0 <= x1; ++bx) {
             drawnBlocks[by][bx] = v;
@@ -144,7 +261,7 @@ static int hires_wanted(const PcGlPrim* p)
     return scale > 1 && p->textured && p->texDepth == 2 && p->texWinMaskX == 0 && p->texWinMaskY == 0;
 }
 static PC_HOST int movieW, movieH;
-static PC_HOST GLint uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
+static PC_HOST GLint uRepTex, uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
 
 static const char* const drawVs =
     "#version 330 core\n"
@@ -153,15 +270,17 @@ static const char* const drawVs =
     "layout(location = 2) in vec3 colour;\n"
     "layout(location = 3) in uvec4 page;\n"
     "layout(location = 4) in uvec4 info;\n"
+    "layout(location = 5) in uvec4 rep;\n"
     "noperspective out vec2 uv;\n"
     "noperspective out vec3 col;\n"
     "flat out uvec4 fPage;\n"
     "flat out uvec4 fInfo;\n"
+    "flat out uvec4 fRep;\n"
     "void main() {\n"
     /* VRAM row y is target row y (row 0 at the bottom of GL's frame): the
      * target reads like the VRAM. Half a pixel: see the file comment. */
     "    gl_Position = vec4((pos + 0.5) / vec2(512.0, 256.0) - 1.0, 0.0, 1.0);\n"
-    "    uv = texel; col = colour; fPage = page; fInfo = info;\n"
+    "    uv = texel; col = colour; fPage = page; fInfo = info; fRep = rep;\n"
     "}\n";
 
 static const char* const drawFs =
@@ -172,10 +291,12 @@ static const char* const drawFs =
     "uniform int exact;\n"
     "uniform sampler2D hires;\n" /* a copy of the target: drawn VRAM read as a texture */
     "uniform int scaleI;\n"
+    "uniform sampler2D repTex;\n" /* a texture pack's image (textured 3) */
     "noperspective in vec2 uv;\n"
     "noperspective in vec3 col;\n"
     "flat in uvec4 fPage;\n"
     "flat in uvec4 fInfo;\n"
+    "flat in uvec4 fRep;\n"
     "out vec4 outColour;\n"
     "uint at(int x, int y) { return texelFetch(vram, ivec2(x & 1023, y & 511), 0).r; }\n"
     "void main() {\n"
@@ -196,10 +317,17 @@ static const char* const drawFs =
     "        } else {\n"
     "            w = at(px + t.x, py);\n"
     "        }\n"
-    "        if (w == 0u) discard;\n"
+    "        if (w == 0u && fInfo.x != 3u) discard;\n"
     "        uint stp = w >> 15;\n"
     "        if ((pass == 1 && stp != 0u) || (pass == 2 && stp == 0u)) discard;\n"
     "        vec3 t8 = vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u)) * 8.0;\n"
+    "        if (fInfo.x == 3u) {\n" /* the pack's colours at the texel's place in its upload */
+    "            int k = fInfo.z == 0u ? 4 : fInfo.z == 1u ? 2 : 1;\n"
+    "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv - floor(uv + 0.001), 0.002, 0.998);\n"
+    "            vec4 r = texture(repTex, (a - vec2(fRep.xy)) / vec2(fRep.zw));\n"
+    "            if (r.a < 0.5) discard;\n"
+    "            t8 = floor(r.rgb * 248.0 + 0.5);\n" /* the native scale: 5 bits x 8 */
+    "        }\n"
     "        if (fInfo.x == 2u) t8 = floor(texelFetch(hires, ivec2((vec2(fPage.xy) + uv + 0.5) * float(scaleI)), 0).rgb * 255.0 + 0.5);\n"
     "        c = fInfo.y != 0u ? t8 : min(floor(t8 * c / 128.0), vec3(255.0));\n"
     "        mask |= stp;\n"
@@ -276,11 +404,11 @@ static void upload_rows(int x, int y, int w, int h)
 
 int pc_gpu_gl_init(int s, int exact)
 {
-    static const char* const attribs[] = { "pos", "texel", "colour", "page", "info" };
+    static const char* const attribs[] = { "pos", "texel", "colour", "page", "info", "rep" };
     GLenum status;
     scale = s < 1 ? 1 : s > 8 ? 8 : s;
     exactColours = exact;
-    drawProgram = pc_gl_program(drawVs, drawFs, attribs, 5);
+    drawProgram = pc_gl_program(drawVs, drawFs, attribs, 6);
     copyProgram = pc_gl_program(copyVs, copyFs, NULL, 0);
     maskProgram = pc_gl_program(fullVs, maskFs, NULL, 0);
     movieProgram = pc_gl_program(fullVs, movieFs, NULL, 0);
@@ -293,6 +421,7 @@ int pc_gpu_gl_init(int s, int exact)
     uPass = gl_GetUniformLocation(drawProgram, "pass");
     uExact = gl_GetUniformLocation(drawProgram, "exact");
     uHires = gl_GetUniformLocation(drawProgram, "hires");
+    uRepTex = gl_GetUniformLocation(drawProgram, "repTex");
     uScaleI = gl_GetUniformLocation(drawProgram, "scaleI");
     uCopyVram = gl_GetUniformLocation(copyProgram, "vram");
     uCopyRect = gl_GetUniformLocation(copyProgram, "rect");
@@ -365,6 +494,8 @@ int pc_gpu_gl_init(int s, int exact)
     gl_VertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, sizeof(GlVert), (void*)offsetof(GlVert, page));
     gl_EnableVertexAttribArray(4);
     gl_VertexAttribIPointer(4, 4, GL_UNSIGNED_SHORT, sizeof(GlVert), (void*)offsetof(GlVert, info));
+    gl_EnableVertexAttribArray(5);
+    gl_VertexAttribIPointer(5, 4, GL_UNSIGNED_SHORT, sizeof(GlVert), (void*)offsetof(GlVert, rep));
     gl_BindVertexArray(0);
     cur.blend = -2; /* nothing yet */
     pc_gpu_gl_on = 1;
@@ -473,6 +604,9 @@ static void flush(void)
     gl_ActiveTexture(GL_TEXTURE1);
     gl_BindTexture(GL_TEXTURE_2D, hiresTex);
     gl_Uniform1i(uHires, 1);
+    gl_ActiveTexture(GL_TEXTURE2);
+    gl_BindTexture(GL_TEXTURE_2D, cur.repTex);
+    gl_Uniform1i(uRepTex, 2);
     gl_ActiveTexture(GL_TEXTURE0);
     gl_Uniform4i(uTexWin, cur.texWin[0], cur.texWin[1], cur.texWin[2], cur.texWin[3]);
     gl_BindVertexArray(vao);
@@ -495,6 +629,7 @@ static void flush(void)
     gl_Disable(GL_BLEND);
     gl_Disable(GL_STENCIL_TEST);
     batchCount = 0;
+    cur.repTex = 0;
 }
 
 static uint32_t tile_bits(int x0, int y0, int x1, int y1)
@@ -554,10 +689,12 @@ static void begin(const PcGlPrim* p, int verts)
     int twoPass = p->semi && p->textured;
     int texWin[4] = { p->texWinMaskX, p->texWinMaskY, p->texWinOffX, p->texWinOffY };
     int clip[4] = { p->clipX0, p->clipY0, p->clipX1, p->clipY1 };
+    unsigned rep = p->textured == 3 ? primTex : 0;
     if (p->textured) {
         refresh_textures(p);
     }
     if (batchCount + verts > BATCH_MAX || blend != cur.blend || twoPass != cur.twoPass
+        || (rep != 0 && cur.repTex != 0 && rep != cur.repTex)
         || p->checkMask != cur.checkMask || (p->checkMask && p->setMask != cur.setMask)
         || memcmp(texWin, cur.texWin, sizeof texWin) != 0 || memcmp(clip, cur.clip, sizeof clip) != 0) {
         flush();
@@ -567,6 +704,9 @@ static void begin(const PcGlPrim* p, int verts)
         cur.setMask = p->setMask;
         memcpy(cur.texWin, texWin, sizeof texWin);
         memcpy(cur.clip, clip, sizeof clip);
+    }
+    if (rep != 0) {
+        cur.repTex = rep;
     }
 }
 
@@ -588,6 +728,11 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     o->info[1] = (uint16_t)p->raw;
     o->info[2] = (uint16_t)p->texDepth;
     o->info[3] = (uint16_t)p->setMask;
+    if (p->textured == 3) {
+        memcpy(o->rep, primRep, sizeof primRep);
+    } else {
+        memset(o->rep, 0, sizeof o->rep);
+    }
 }
 
 static int min3(int a, int b, int c) { return a < b ? (a < c ? a : c) : (b < c ? b : c); }
@@ -597,11 +742,14 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
 {
     PcGlPrim q = *p;
     int src[4];
-    if (p->textured
-        && rtt_check(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u),
-            max3(a->v, b->v, c->v), src)
-        && hires_wanted(p)) {
-        hires_source(&q, src);
+    if (p->textured) {
+        int drawn = rtt_check(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u),
+            max3(a->v, b->v, c->v), src);
+        if (drawn && hires_wanted(p)) {
+            hires_source(&q, src);
+        } else if (!drawn && pc_texpack_on) {
+            replace_texture(&q, src);
+        }
     }
     p = &q;
     mark_blocks(min3(a->x, b->x, c->x) < p->clipX0 ? p->clipX0 : min3(a->x, b->x, c->x),
@@ -641,8 +789,13 @@ void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h)
     if (w > 0 && h > 0) {
         PcGlPrim q = *p;
         int src[4];
-        if (p->textured && rtt_check(p, a->u, a->v, a->u + w - 1, a->v + h - 1, src) && hires_wanted(p)) {
-            hires_source(&q, src);
+        if (p->textured) {
+            int drawn = rtt_check(p, a->u, a->v, a->u + w - 1, a->v + h - 1, src);
+            if (drawn && hires_wanted(p)) {
+                hires_source(&q, src);
+            } else if (!drawn && pc_texpack_on) {
+                replace_texture(&q, src);
+            }
         }
         p = &q;
         mark_blocks(a->x < p->clipX0 ? p->clipX0 : a->x, a->y < p->clipY0 ? p->clipY0 : a->y,
@@ -700,6 +853,9 @@ void pc_gpu_gl_load(int x, int y, int w, int h)
     }
     flush();
     mark_blocks(x, y, x1 - 1, y1 - 1, 0);
+    if (pc_texpack_on) {
+        remember_upload(x, y, x1 - x, y1 - y);
+    }
     upload_rows(x, y, x1 - x, y1 - y);
     bind_target();
     gl_UseProgram(copyProgram);

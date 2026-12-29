@@ -9,6 +9,7 @@
 #include "pc_gpu.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_texpack.h"
 #include "pc_state.h"
 #include "pc_timing.h"
 #include "pc_window.h"
@@ -246,6 +247,8 @@ static void usage(const char* argv0)
         "  --scale N          its resolution: N x the PS1's (default 1)\n"
         "  --gl-exact         its colours rounded to 15 bits as the PS1's (tests)\n"
         "  --gl-sw            an OpenGL window showing the software GPU's picture\n"
+        "  --texture-dump DIR save each texture the game draws with as DIR/<name>.png (with --gl)\n"
+        "  --texture-pack DIR draw with DIR/<name>.png where present, at any size (with --gl)\n"
         "  --edits FILE       apply saved editor edits (room edits each time their room loads)\n"
         "  --window-shot F FILE  save the whole window (editor included) at frame F (PPM)\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
@@ -670,6 +673,10 @@ int main(int argc, char** argv)
             if (glChosen) {
                 pc_window_use_gl(1, glScale, glExact);
             }
+        } else if (strcmp(argv[i], "--texture-dump") == 0 && i + 1 < argc) {
+            pc_texpack_dirs(argv[++i], NULL);
+        } else if (strcmp(argv[i], "--texture-pack") == 0 && i + 1 < argc) {
+            pc_texpack_dirs(NULL, argv[++i]);
         } else if (strcmp(argv[i], "--editor") == 0) {
             pc_window_open_editor_at_start();
         } else if (strcmp(argv[i], "--window-shot") == 0 && i + 2 < argc) {
