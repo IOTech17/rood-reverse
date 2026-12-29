@@ -1704,8 +1704,11 @@ class Bot:
         # Next to a boss not beaten yet: full MP and HP first (40/24: in
         # at MP 36 of 54, no item, Degenerate and Heal ran dry; the doors
         # stay shut until the bosses fall).
+        # HP to the boss fight's heal mark only: HP does not come back by
+        # itself, the Heals stop short of the top (im11: 23/1 next to 24/9's
+        # Lich Lord, HP 945-950 of 999, rested for 100000 frames).
         weak = weak or ("risk" in s and self.nav.next_to_boss(tuple(s.get("room") or ()))
-                        and (mp[0] < mp[1] or hp[0] < hp[1]))
+                        and (mp[0] < mp[1] or hp[0] < hp[1] * HEAL_BOSS_BELOW))
         # Not in the middle of breaking a crate for a plan, below
         # BREAK_REST_RISK (55/5 The Pear: each strike raised RISK 2, the
         # rest came before the crate broke, 48000 frames of strike-rest).

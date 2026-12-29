@@ -1916,6 +1916,13 @@ class Navigator:
                 if p[1] == 1 and t is not None and self.known(tuple(p[2:])):
                     target = t  # to the nearest room with a save point
                     break
+            if target is None:
+                # No save point on foot from here (im11: 24/15, its way out
+                # is 23/4's cloudstone run, a recipe; with the teleport kept
+                # Ashley wandered there for 1200000 frames): the other goals.
+                self.log(self.frame, "no save point on foot from here: teleport to %d dropped"
+                         % self.teleport_want)
+                self.teleport_want = None
         if target is None and self.final_ok and tuple(key) not in FINAL_ROOMS:
             # The ending decided: straight to the final room, on foot or by
             # teleport (g56: off to zone 53's leftovers first, for hours).
