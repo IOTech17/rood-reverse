@@ -435,7 +435,14 @@ CS_RUNS = {((23, 4), "west"): dict(dir=-1, z=1600, y=256, bank=2112, first=(1, 1
 # 53/21 from the west door (back from 53/22, the crates back to 6): two
 # crates broken with a spear's reach across the pit (4 left, -640), then
 # the navigator's gap jumps onto them and on to the upper floor (6, 7).
-RECIPES_FROM = {((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))],
+RECIPES_FROM = {
+                # 15/3 Alchemists' Laboratory: the chest (Grimoire Halte) on
+                # the -608 shelf (7, 0), opened from (6, 0), -512; the shelf
+                # is 512 over the floor, the bookcases 3 tiles south (guide:
+                # "jumping from bookcase to bookcase"): a Faerie Wing leap
+                # from (5, 4), -384, north onto (5, 0) (as 48/21's ~430).
+                ((15, 3), (4, 15)): [("runjump", (5, 4), (5, 0), 345)],
+                ((15, 3), (0, 9)): [("runjump", (5, 4), (5, 0), 345)],((53, 21), (0, 11)): [("break", (8, 9), (6, 9)), ("break", (8, 9), (6, 9))],
                 # 48/21 The Crumbling Market from 48/23 (south-west ledge):
                 # the Gold Key (461, five doors in NG+) chest on the east
                 # ledge, ringed by gust traps; the guide: "jump across via
