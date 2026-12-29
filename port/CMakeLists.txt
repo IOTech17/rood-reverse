@@ -163,6 +163,16 @@ target_link_libraries(vs_editor PRIVATE SDL3::SDL3)
 if(VS_GLIBC32_DIR)
     target_link_options(vs_editor PRIVATE -B${VS_GLIBC32_DIR} -L${VS_GLIBC32_DIR})
 endif()
+
+# The inspector's types (EXE.types) from the debug info, after each link.
+# Needs pyelftools; VS_TYPEDB_PYTHON can name a Python that has it (a venv).
+find_package(Python3 COMPONENTS Interpreter)
+set(VS_TYPEDB_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH "Python with pyelftools, for the editor's types")
+if(VS_TYPEDB_PYTHON)
+    add_custom_command(TARGET vagrantstory POST_BUILD
+        COMMAND ${VS_TYPEDB_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/tools/typedb.py $<TARGET_FILE:vagrantstory>
+        VERBATIM)
+endif()
 target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
     -Wl,-z,relro,-z,now,-z,noexecstack
     -Wl,--defsym=vs_scratch=0x1F800000

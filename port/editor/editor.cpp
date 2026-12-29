@@ -9,6 +9,7 @@
 // address, so it moves to the 64-bit build unchanged.
 
 #include "pc_editor.h"
+#include "editor_internal.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // DockBuilder (default layout)
@@ -34,6 +35,9 @@ std::string iniPath;
 bool showGame = true;
 bool showFrame = true;
 bool showVram = true;
+bool showGlobals = true;
+bool showInspector = true;
+bool resetLayout;
 
 // VRAM viewer.
 SDL_Texture* vramTex;
@@ -61,12 +65,15 @@ void default_layout(ImGuiID dock)
     ImGui::DockBuilderRemoveNode(dock);
     ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dock, ImGui::GetMainViewport()->WorkSize);
-    ImGuiID right, centre = dock;
-    right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.38f, nullptr, &centre);
+    ImGuiID right, left, centre = dock;
+    left = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Left, 0.18f, nullptr, &centre);
+    right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.45f, nullptr, &centre);
     ImGuiID rightBottom;
-    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.22f, nullptr, &rightBottom);
+    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.16f, nullptr, &rightBottom);
     ImGui::DockBuilderDockWindow(kGame, centre);
+    ImGui::DockBuilderDockWindow(ed::kGlobals, left);
     ImGui::DockBuilderDockWindow(kFrame, rightTop);
+    ImGui::DockBuilderDockWindow(ed::kInspector, rightBottom);
     ImGui::DockBuilderDockWindow(kVram, rightBottom);
     ImGui::DockBuilderFinish(dock);
 }
@@ -93,6 +100,12 @@ void menu_bar()
         ImGui::MenuItem(kGame, nullptr, &showGame);
         ImGui::MenuItem(kFrame, nullptr, &showFrame);
         ImGui::MenuItem(kVram, nullptr, &showVram);
+        ImGui::MenuItem(ed::kGlobals, nullptr, &showGlobals);
+        ImGui::MenuItem(ed::kInspector, nullptr, &showInspector);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Reset the layout")) {
+            resetLayout = true;
+        }
         ImGui::EndMenu();
     }
     ImGui::TextDisabled("  frame %ld%s", host.frame ? host.frame() : 0L, paused ? "  (paused)" : "");
@@ -204,7 +217,8 @@ extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     // Keyboard navigation stays off: the game keeps the keyboard while the
     // editor is open, except while a text field is being typed in.
-    char* pref = SDL_GetPrefPath("rood-reverse", "vagrantstory");
+    // VS_EDITOR_NO_INI (QA): the default layout, nothing read or saved.
+    char* pref = SDL_getenv("VS_EDITOR_NO_INI") ? nullptr : SDL_GetPrefPath("rood-reverse", "vagrantstory");
     if (pref != nullptr) {
         iniPath = std::string(pref) + "editor.ini";
         SDL_free(pref);
@@ -218,6 +232,22 @@ extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost
         return 0;
     }
     ready = true;
+    // VS_EDITOR_INSPECT=name,name: globals open in the Inspector (QA).
+    if (const char* names = SDL_getenv("VS_EDITOR_INSPECT")) {
+        std::string all(names);
+        size_t start = 0;
+        while (start <= all.size()) {
+            size_t comma = all.find(',', start);
+            std::string one = all.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (!one.empty()) {
+                ed::inspector_open(one.c_str());
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+    }
     return 1;
 }
 
@@ -320,13 +350,16 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
 
     menu_bar();
     ImGuiID dock = ImGui::GetID("EditorDock");
-    if (ImGui::DockBuilderGetNode(dock) == nullptr) {
+    if (ImGui::DockBuilderGetNode(dock) == nullptr || resetLayout) {
+        showGame = showFrame = showVram = showGlobals = showInspector = true;
         default_layout(dock);
+        resetLayout = false;
     }
     ImGui::DockSpaceOverViewport(dock, ImGui::GetMainViewport());
     game_panel(game, w, h);
     frame_window();
     vram_window();
+    ed::inspector_windows(&showGlobals, &showInspector);
 
     ImGui::Render();
     SDL_SetRenderScale(renderer, ImGui::GetIO().DisplayFramebufferScale.x,
