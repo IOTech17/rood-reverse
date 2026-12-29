@@ -162,8 +162,9 @@ static int room_state(char* buf, int len, int cap)
         for (i = 0; i < n; ++i) {
             MpdRoomSection13* c = &r->section13[i];
             int opened = ((u_char*)&vs_main_stateFlags)[c->unk10 + 0x3C0] != 0;
-            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "", c->unk0,
-                c->unk2, c->unk4, c->unk6, c->unk8, c->unk10, c->unk12, opened);
+            snprintf(item, sizeof item, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "",
+                c->unk0, c->unk2, c->unk4, c->unk6, c->unk8, c->unk10, c->unk12, opened,
+                c->unkC, c->unkE);
             len = put(buf, len, cap, item);
         }
     }
@@ -338,10 +339,13 @@ static int room_state(char* buf, int len, int cap)
  *             as checked by 146C.c when Ashley steps on it)
  *             (vs_battle_roomData.doorSection; a door is taken by walking
  *             onto its tile)
- *   chests    [[tile x, tile z, surface, unk6, unk8, flag, side, opened],
+ *   chests    [[tile x, tile z, surface, unk6, unk8, flag, side, opened, lock,
+ *             key],
  *             ...] (section13; 146C.c func_80074950: Cross opens one when
  *             Ashley faces it from side `side` (a facing quadrant) and its
- *             flag (+0x3C0) is still 0; opened = that flag is set)
+ *             flag (+0x3C0) is still 0; opened = that flag is set; lock:
+ *             1 key `key`, 2 a magic seal, 3 locked (146C.c func_800743E0's
+ *             message; the Unlock spell clears 2 and 3: func_8006CE70))
  *   lockdoors [[tile x, tile z, lock state, key or sigil item, unkE, unk12],
  *             ...]: door objects (lock state 1 or 3: locked; Cross handles a
  *             door only while unkE and unk12 are 0: 146C.c func_80073AFC)

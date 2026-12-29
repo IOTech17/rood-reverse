@@ -629,6 +629,7 @@ def locked(door):
 
 
 CHEST_KEY = 465  # item id (MENU/ITEMNAME.BIN)
+UNLOCK = 0x5C    # the Unlock spell (vs_main_actions): opens a chest's magic seal
 POISON = 1 << 14  # status bit (bot.py POISON)
 
 
@@ -734,6 +735,8 @@ class Navigator:
         self.no_plan = None       # situation in which plan_crate found nothing
         self.last_hp = None
         self.chests_done = set()  # (room, chest flag) given up on
+        self.chests_sealed = set()  # of those, sealed by magic: again once Unlock is learned
+        self.can_unlock = False   # Unlock learned (state "learned")
         self.save_tiles = {}      # room -> tile of its save point, once stood on
         self.save_points = []     # state save_points: the teleport list [[id, state, zone, room], ...]
         self.teleport_want = None  # save point id to teleport to (bot.py teleport job)
@@ -781,6 +784,7 @@ class Navigator:
                           for k, r in self.rooms.items()],
                 "links": [[list(k[0]), k[1], list(v)] for k, v in self.links.items()],
                 "chests_done": [[list(k), f] for k, f in self.chests_done],
+                "chests_sealed": [[list(k), f] for k, f in self.chests_sealed],
                 "save_tiles": [[list(k), list(v)] for k, v in self.save_tiles.items()],
                 "big_hits": [[sorted(k), v] for k, v in self.big_hits.items()],
                 "fights_open": [list(k) for k in sorted(self.fights_open)],
@@ -803,6 +807,8 @@ class Navigator:
             self.links[(tuple(room_key), i)] = tuple(dest)
         for k, f in data.get("chests_done", []):
             self.chests_done.add((tuple(k), f))
+        for k, f in data.get("chests_sealed", []):
+            self.chests_sealed.add((tuple(k), f))
         self.fights_open |= {tuple(k) for k in data.get("fights_open", [])}
         self.bosses_done |= {tuple(k) for k in data.get("bosses_done", [])}
         self.unlocked |= {tuple(k) for k in data.get("unlocked", [])}
@@ -878,6 +884,14 @@ class Navigator:
         if "actors" in s:
             room.levers = [((a[6] // TILE, a[8] // TILE), a[7]) for a in s["actors"]
                            if a[3] == ROLE_LEVER and a[6] is not None]
+        if "learned" in s:
+            can = UNLOCK in s["learned"]
+            if can and not self.can_unlock and self.chests_sealed & self.chests_done:
+                # Sealed chests given up on: Unlock opens them now (bot.py).
+                self.log(s["frame"], "Unlock learned: retrying %d sealed chests"
+                         % len(self.chests_sealed & self.chests_done))
+                self.chests_done -= self.chests_sealed
+            self.can_unlock = can
         if "items" in s:
             items = {it[0] for it in s["items"]}
             if CHEST_KEY in items and CHEST_KEY not in self.items and self.chests_done:
@@ -1669,6 +1683,12 @@ class Navigator:
             if len(c) > 5 and abs(c[0] - x) <= 1 and abs(c[1] - z) <= 1:
                 self.chests_looted.add((key, c[5]))
 
+    def chest_unsealed(self, key, chest):
+        """Unlock opened a chest's magic seal: a goal again (it may have been
+        given up as "does not open (magic lock?)")."""
+        self.chests_done.discard((tuple(key), chest))
+        self.goal, self.path, self.step_start = None, [], None
+
     def give_up_chest(self, s, frame, why):
         """Never choose the chest next to Ashley again (bot.py found it is a
         container)."""
@@ -1678,6 +1698,8 @@ class Navigator:
             if abs(c[0] - x) <= 1 and abs(c[1] - z) <= 1 and (key, c[5]) not in self.chests_done:
                 self.log(frame, "chest %d of zone %d room %d: %s" % ((c[5],) + key + (why,)))
                 self.chests_done.add((key, c[5]))
+                if len(c) >= 10 and c[8] in (2, 3):
+                    self.chests_sealed.add((key, c[5]))  # (bot_state chests: lock)
         if self.goal is not None and self.goal[0] == "chest":
             self.goal, self.path, self.step_start = None, [], None
 

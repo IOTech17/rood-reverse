@@ -75,6 +75,14 @@ ART_HP_KEEP = 0.6
 SORCERER_SPELLS = (0x3C, 0x36, 0x3D, 0x37, 0x3E, 0x38, 0x3F, 0x39, 0x4B, 0x4C, 0x52, 0x53,
                    0x55, 0x4F, 0x50, 0x5C, 0x5D, 0x3A)  # battleUi.c, list order
 DEGENERATE, DEGENERATE_MP = 0x36, 7
+# A chest sealed by magic (bot_state chests lock 2 or 3: 50/1 Miner's
+# Resting Hall, 37/0 The House Khazabas): Unlock (Sorcerer list) aimed at
+# the chest's sphere entry (actor 0x20 | its index; 146C.c func_8006CE70
+# clears the lock with a (RISK + 150) * 100 / 256 % chance), then Cross.
+UNLOCK, UNLOCK_MP, UNLOCK_TRIES = 0x5C, 3, 10
+UNLOCK_NEAR = 1         # tiles from the chest to cast from (its stand: facing it)
+UNLOCK_WAIT = 400       # frames for one cast (list, sphere, effect)
+UNLOCK_DRAWN = 30       # frames for the weapon to come out before L2+Square
 # battleUi.c vs_battle_warlockSpellIds order (L2+Circle list); single-target
 # attack spells the bot casts, with their MP (vs_main_actions.h .cost).
 WARLOCK_SPELLS = (0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6E,
@@ -511,6 +519,9 @@ class Bot:
         self.forged_in = set()     # workshop rooms forged in this run
         self.forge_count = 0
         self.degenerate_casts = {}  # enemy slot -> Degenerate casts this fight
+        self.unlock_job = None      # Unlock on a sealed chest (unlock())
+        self.unlock_tries = {}      # (room, chest id) -> Unlock casts
+        self.unlock_ready = None    # (room, chest id) whose "bound by magic" just showed
         self.hits_on = {}          # enemy slot -> [HP drops, damage] this fight
         self.untouchable = set()   # enemy slots the weapon almost never hits (LOW_HIT)
         self.untouch_risk = None   # RISK when the last slot was found untouchable
@@ -3089,7 +3100,15 @@ class Bot:
                 self.chest_wait = frame
             t = frame - self.chest_wait
             if t == CHEST_MSG_WAIT:
-                self.nav.give_up_chest(s, frame, "does not open (magic lock?)")
+                found = self.sealed_chest(s)
+                if found is not None:
+                    # "The chest is bound by magic.": Ashley faces it, in
+                    # reach of the Unlock sphere (from 2 tiles off it was
+                    # empty): cast once the message is closed.
+                    self.unlock_ready = (tuple(s.get("room") or ()), found[1][5])
+                    self.log(frame, "chest %d is bound by magic: Unlock next" % found[1][5])
+                else:
+                    self.nav.give_up_chest(s, frame, "does not open (magic lock?)")
             return buttons("circle") if t >= CHEST_MSG_WAIT and t % 30 == 0 else 0
         if ui != UI_CHEST or s.get("menu") != MENU_NONE:
             self.chest_wait = None
@@ -3110,6 +3129,12 @@ class Bot:
             return buttons("cross")
         if ui == UI_MESSAGE:
             self.nav.msg_frame = frame  # (a door refusal: navigator.DOOR_REFUSALS)
+        if self.unlock_job is not None and not enemies:
+            # Its menus (shortcut, spell list, sphere) are its own: not the
+            # "advance it" below (L2 let go, the shortcut screen closed).
+            pad = self.unlock(s, frame)
+            if pad is not None:
+                return pad
         if s.get("event") == 4 or "pos" not in s or (ui not in (None, UI_FREE) and not attacking
                                                       and not breaking):
             # Cutscene, dialogue or a menu: advance it.
@@ -3120,6 +3145,9 @@ class Bot:
             # swing the weapon, not advance anything.) Put the weapon away
             # first: in battle mode Ashley cannot climb.
             self.attack_step = 0
+            pad = self.unlock(s, frame)
+            if pad is not None:
+                return pad
             if s.get("drawn") and not self.nav.wants_weapon() and not self.next_to_chest(s):
                 # (Not next to a chest: there Cross opens it; 40/23, the
                 # container, opened and closed for 130000 frames.)
@@ -3474,6 +3502,107 @@ class Bot:
             return None
         best = max(can, key=lambda x: spells[x])
         return sum(1 for x in WARLOCK_SPELLS[:WARLOCK_SPELLS.index(best)] if x in learned)
+
+    def room_chests(self, s):
+        """The chests of Ashley's room (state "chests" comes with the room's
+        data only: the navigator keeps them)."""
+        r = self.nav.rooms.get(tuple((s.get("room") or [0, 0])[:2]))
+        return s.get("chests") or (r.chests if r is not None else [])
+
+    def sealed_chest(self, s):
+        """(index, chest) of a chest near Ashley sealed by magic that Unlock
+        may open, or None."""
+        learned = set(s.get("learned") or [])
+        if (UNLOCK not in learned or (s.get("mp") or [0])[0] < UNLOCK_MP or "pos" not in s
+                or s.get("status", 0) & SILENT):
+            return None
+        x, z = s["pos"][0] // TILE, s["pos"][2] // TILE
+        room = tuple(s.get("room") or ())
+        for j, c in enumerate(self.room_chests(s)):
+            if (len(c) >= 10 and c[8] in (2, 3) and not c[7]
+                    and self.unlock_tries.get((room, c[5]), 0) < UNLOCK_TRIES
+                    and max(abs(c[0] - x), abs(c[1] - z)) <= UNLOCK_NEAR):
+                return j, c
+        return None
+
+    def unlock(self, s, frame):
+        """Unlock on a sealed chest next to Ashley: L2+Square, the spell's
+        row, Circle, then the chest's entry in the sphere, Circle. Again
+        until the lock is gone (UNLOCK_TRIES casts). Buttons, or None."""
+        job = self.unlock_job
+        if job is None:
+            if s.get("ui") != UI_FREE or s.get("delay", 1) != 0:
+                return None
+            found = self.sealed_chest(s)
+            if found is None or self.unlock_ready != (tuple(s.get("room") or ()), found[1][5]):
+                return None
+            j, c = found
+            key = (tuple(s.get("room") or ()), c[5])
+            self.unlock_ready = None
+            if self.unlock_tries.get(key, 0) >= UNLOCK_TRIES - 1:
+                self.nav.give_up_chest(s, frame, "still bound by magic after %d Unlocks" % UNLOCK_TRIES)
+            self.unlock_tries[key] = self.unlock_tries.get(key, 0) + 1
+            learned = set(s.get("learned") or [])
+            row = sum(1 for x in SORCERER_SPELLS[:SORCERER_SPELLS.index(UNLOCK)] if x in learned)
+            self.unlock_job = job = {"t0": frame, "j": j, "row": row, "picked": None,
+                                     "chest": c[5], "aim": 0}
+            self.log(frame, "chest %d sealed (lock %d): casting Unlock (try %d, MP %s)"
+                     % (c[5], c[8], self.unlock_tries[key], s.get("mp")))
+        if job["picked"] is None and not s.get("drawn"):
+            # The spell lists open in battle mode only (L2 alone gave the
+            # shortcut menu): draw the weapon, then start the clock once it
+            # is out (UNLOCK_DRAWN frames).
+            job["t0"] = frame + UNLOCK_DRAWN
+            return buttons("circle") if frame % 30 < 4 and s.get("ui") == UI_FREE else 0
+        t = frame - job["t0"]
+        if t < 0:
+            return 0
+        c = next((c for c in self.room_chests(s) if c[5] == job["chest"]), None)
+        if t > UNLOCK_WAIT or (c is not None and len(c) >= 10 and c[8] == 0
+                               and s.get("ui") == UI_FREE and job["picked"] is not None):
+            if c is not None and len(c) >= 10 and c[8] == 0:
+                self.log(frame, "chest %d unlocked" % job["chest"])
+                self.nav.chest_unsealed(tuple(s.get("room") or ()), job["chest"])
+            self.unlock_job = None
+            return buttons("cross") if s.get("ui") not in (UI_FREE, None) else 0
+        if job["picked"] is None:
+            if t < 24:
+                # (Square once the shortcut screen is up: 146C.c, state 6.)
+                return buttons("l2", "square") if 12 <= t < 16 else buttons("l2")
+            lst = sorted(r for r in s.get("rows") or [] if r[0] >= 20)
+            if t < 50 or len(lst) <= job["row"]:
+                return 0
+            cur = next((k for k, r in enumerate(lst) if r[2]), None)
+            if cur is None:
+                return 0
+            if cur != job["row"]:
+                job["on_row"] = None
+                return buttons("down" if cur < job["row"] else "up") if t % 20 < 3 else 0
+            if job.get("on_row") is None:
+                job["on_row"] = frame
+            if frame - job["on_row"] < 10:
+                return 0
+            job["picked"] = frame
+            return buttons("circle")
+        sphere = s.get("sphere")
+        if s.get("ui") != UI_TARGET or not sphere or not sphere[1]:
+            return 0
+        if frame - job["aim"] < 8:
+            return 0
+        job["aim"] = frame
+        want = 0x20 | job["j"]
+        entries = sphere[1]
+        sel = sphere[2] if len(sphere) > 2 else sphere[0]
+        if sel == 255:
+            return 0
+        if not any(e[0] == want for e in entries):
+            self.log(frame, "chest %d not in the Unlock sphere %s: given up" % (job["chest"], entries))
+            self.unlock_tries[(tuple(s.get("room") or ()), job["chest"])] = UNLOCK_TRIES
+            self.unlock_job = None
+            return buttons("cross")
+        if entries[sel][0] != want if sel < len(entries) else True:
+            return buttons("down")
+        return buttons("circle")
 
     def spell_wanted(self, s, target):
         """Degenerate (StrDown) on a caster or a strong enemy (STR >=
