@@ -472,6 +472,7 @@ ENTRY_LOOK = 120        # frames after entering to find the door came in by (REC
 PUSH_DEPTH = 12         # plan_push: most pushes searched for one crate
 MAX_PUSHES = 30         # pushes per room before giving up on push plans
 CARRY_CLIMB = 64        # highest step Ashley takes carrying a crate (9/12: 128 is too much)
+LIFT_CLEAR = 160        # wait at least this far from the centre of a platform above Ashley
 PLATFORM_TIMEOUT = 900  # frames to wait for a cloudstone step before giving up on it
 SQUARE = 1 << 7        # jump (out of battle mode)
 CROSS = 1 << 6         # open a door / lift a crate (out of battle mode)
@@ -2665,7 +2666,22 @@ class Navigator:
             return 0
         if nxt[0] == "cs" and here[0] != "cs":       # board at stop k
             if not docked_here:
-                return 0                             # wait for it
+                # Wait for it, not under it: a lift coming down onto
+                # Ashley stops there (im13: 25/1's lift up to 25/3 hung at
+                # -296 over his head, 72 from its centre, for 3600 frames).
+                p = s["pos"]
+                dx, dz = p[0] - c[0], p[2] - c[2]
+                dist = math.hypot(dx, dz)
+                # Only one on its way to this stop, between stops: one resting
+                # at its other stop comes when Ashley waits by it (22/7).
+                moving = c[4] == k and not any(
+                    [v // 4096 for v in w[:3]] == list(c[:3]) for w in c[8][:2])
+                if moving and -c[1] < p[1] and dist < LIFT_CLEAR:
+                    if dist < 1:
+                        dx, dz, dist = 0, 1, 1
+                    return self.move_toward(s, frame, c[0] + dx * LIFT_CLEAR / dist * 1.5,
+                                            c[2] + dz * LIFT_CLEAR / dist * 1.5)
+                return 0
             # On it: near its centre, or on its stop's tile (50/8: Ashley
             # stops 60 from the centre, over the pit around it).
             if (math.hypot(s["pos"][0] - c[0], s["pos"][2] - c[2]) < 40
