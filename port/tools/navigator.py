@@ -728,6 +728,7 @@ class Navigator:
         self.fights_open = set()  # rooms whose fight bot.py gave up (kept in the memory)
         self.last_fall = None  # frame of the last fall into a new pit (bot.py: chases)
         self.plan_failed = set()  # rooms where no crate plan reached the way on (this run)
+        self.plan_failed_entry = {}  # room: the door tile Ashley came in by then
         self.bosses_done = set()  # BOSS_ROOMS whose boss is beaten (bot.py)
         self.unlocked = set()     # UNLOCKS rooms not entered since their boss fell
         self.retry_frame = -10 ** 9  # last time failed doors and blocked steps were cleared
@@ -2044,6 +2045,7 @@ class Navigator:
                 return ("plan",), []
             room.unreachable.add(target)
             self.plan_failed.add(tuple(key))
+            self.plan_failed_entry[tuple(key)] = room.entry_door
         return None, None
 
     def save_room_of(self, sp):
@@ -2133,7 +2135,7 @@ class Navigator:
             steps = RECIPES_FROM.get((tuple(cur), entry), RECIPES.get(tuple(cur), ()))
             gate = self.gate_of(cur)
             if (steps and not (gate is not None and entry not in gate[1])
-                    and tuple(cur) not in self.plan_failed and not waits
+                    and not self.recipe_blocked(cur, entry) and not waits
                     and (tuple(cur) not in FINAL_ROOMS or self.final_ok)):
                 # (unless given up in this run, as route_to_unfinished: g43,
                 # the key-door route to 24/5 went through 53/12's door 0
@@ -2184,6 +2186,16 @@ class Navigator:
                         queue.append(nxt)
         return None
 
+    def recipe_blocked(self, cur, entry):
+        """A plan of room cur failed in this run, and coming in by entry
+        holds no other recipe than that one (im12: 23/4's doors to 25/x out
+        of reach from the west bank after the run west; its run east, from
+        24/15's door, was left out too: stuck in 24/15 for good)."""
+        cur = tuple(cur)
+        if cur not in self.plan_failed:
+            return False
+        return not ((cur, entry) in RECIPES_FROM and self.plan_failed_entry.get(cur) != entry)
+
     def chest_recipe_left(self, key, r, entry):
         """Coming in by entry, the room's own recipe (RECIPES_FROM) leads to
         a chest not opened yet (48/21: the Gold Key ledge; every door known,
@@ -2212,7 +2224,7 @@ class Navigator:
             if cur in self.unlocked:
                 return True  # a boss opened a way here (UNLOCKS)
             if (((tuple(cur), entry) in RECIPES_FROM or tuple(cur) in RECIPES)
-                    and tuple(cur) not in self.plan_failed
+                    and not self.recipe_blocked(cur, entry)
                     and (tuple(cur) not in FINAL_ROOMS or self.final_ok)):
                 # Jumps from there (as route_reached: from 53/7 the way back
                 # to 24/5's Laurel door goes over 23/1's and 23/3's leaps;
