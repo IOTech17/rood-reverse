@@ -28,6 +28,8 @@ typedef struct {
 
 /* Set while the renderer runs (gpu.c then calls the functions below). */
 extern int pc_gpu_gl_on;
+/* --texture-filter: bilinear filtering of the game's textures. */
+extern int pc_gpu_gl_filter;
 
 /* Starts the renderer in the current GL context at scale (1-8); exact: PS1
  * colours (15-bit, for comparisons with the software GPU). 0 on failure. */

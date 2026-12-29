@@ -10,7 +10,9 @@
  *    gpu.c's integer interpolation truncates;
  *  - textures (4-bit, 8-bit with their CLUT, 15-bit) are decoded in the
  *    fragment shader from a copy of the native VRAM (R16UI); texel 0 is
- *    transparent, modulation is texel * colour / 128;
+ *    transparent, modulation is texel * colour / 128 (--texture-filter:
+ *    the 4 nearest texels blended, transparent ones left out, a pixel
+ *    less than half covered dropped);
  *  - semi-transparency maps to GL blending (mode 0 B/2 + F/2, 1 B + F,
  *    2 B - F, 3 B + F/4); a textured primitive blends only its texels with
  *    bit 15 set: it draws its opaque and its translucent texels in two
@@ -31,6 +33,7 @@
 #include <string.h>
 
 PC_HOST int pc_gpu_gl_on;
+PC_HOST int pc_gpu_gl_filter;
 
 typedef struct {
     float x, y;           /* VRAM pixels */
@@ -287,7 +290,7 @@ static int hires_wanted(const PcGlPrim* p)
     return scale > 1 && p->textured && p->texDepth == 2 && p->texWinMaskX == 0 && p->texWinMaskY == 0;
 }
 static PC_HOST int movieW, movieH;
-static PC_HOST GLint uRefPal, uRepTex, uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
+static PC_HOST GLint uFilter, uRefPal, uRepTex, uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
 
 static const char* const drawVs =
     "#version 330 core\n"
@@ -315,6 +318,7 @@ static const char* const drawFs =
     "uniform ivec4 texWin;\n" /* mask x, mask y, offset x, offset y (8-pixel units) */
     "uniform int pass;\n"     /* 0 every texel, 1 opaque texels, 2 translucent texels */
     "uniform int exact;\n"
+    "uniform int smoothTex;\n" /* bilinear filtering of the game's textures (--texture-filter) */
     "uniform sampler2D hires;\n" /* a copy of the target: drawn VRAM read as a texture */
     "uniform int scaleI;\n"
     "uniform sampler2D repTex;\n" /* a texture pack's image (textured 3, 4) */
@@ -326,6 +330,24 @@ static const char* const drawFs =
     "flat in uvec4 fRep;\n"
     "out vec4 outColour;\n"
     "uint at(int x, int y) { return texelFetch(vram, ivec2(x & 1023, y & 511), 0).r; }\n"
+    /* The 16-bit colour of texel t (texture window applied), i its CLUT index. */
+    "uint word(ivec2 t, out uint i) {\n"
+    "    t &= 255;\n"
+    "    t.x = (t.x & ~(texWin.x * 8)) | ((texWin.z & texWin.x) * 8);\n"
+    "    t.y = (t.y & ~(texWin.y * 8)) | ((texWin.w & texWin.y) * 8);\n"
+    "    int px = int(fPage.x), py = int(fPage.y) + t.y;\n"
+    "    i = 0u;\n"
+    "    if (fInfo.z == 0u) {\n"
+    "        i = (at(px + t.x / 4, py) >> uint((t.x & 3) * 4)) & 15u;\n"
+    "        return at(int(fPage.z) + int(i), int(fPage.w));\n"
+    "    }\n"
+    "    if (fInfo.z == 1u) {\n"
+    "        i = (at(px + t.x / 2, py) >> uint((t.x & 1) * 8)) & 255u;\n"
+    "        return at(int(fPage.z) + int(i), int(fPage.w));\n"
+    "    }\n"
+    "    return at(px + t.x, py);\n"
+    "}\n"
+    "vec3 rgb8(uint w) { return vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u)) * 8.0; }\n"
     "void main() {\n"
     "    vec3 c = floor(col + 0.001);\n"
     "    uint mask = fInfo.w;\n"
@@ -334,20 +356,29 @@ static const char* const drawFs =
     "        t.x = (t.x & ~(texWin.x * 8)) | ((texWin.z & texWin.x) * 8);\n"
     "        t.y = (t.y & ~(texWin.y * 8)) | ((texWin.w & texWin.y) * 8);\n"
     "        int px = int(fPage.x), py = int(fPage.y) + t.y;\n"
-    "        uint w, i = 0u;\n"
-    "        if (fInfo.z == 0u) {\n"
-    "            i = (at(px + t.x / 4, py) >> uint((t.x & 3) * 4)) & 15u;\n"
-    "            w = at(int(fPage.z) + int(i), int(fPage.w));\n"
-    "        } else if (fInfo.z == 1u) {\n"
-    "            i = (at(px + t.x / 2, py) >> uint((t.x & 1) * 8)) & 255u;\n"
-    "            w = at(int(fPage.z) + int(i), int(fPage.w));\n"
-    "        } else {\n"
-    "            w = at(px + t.x, py);\n"
+    "        uint i;\n"
+    "        uint w = word(ivec2(floor(uv + 0.001)), i);\n"
+    "        vec3 t8 = rgb8(w);\n"
+    "        if (smoothTex != 0 && fInfo.x == 1u) {\n" /* bilinear: the 4 nearest texels, transparent ones left out */
+    "            ivec2 b = ivec2(floor(uv + 0.001));\n"
+    "            vec2 f = clamp(uv - vec2(b), 0.0, 1.0);\n"
+    "            vec3 sum = vec3(0.0);\n"
+    "            float cover = 0.0, best = -1.0;\n"
+    "            for (int k = 0; k < 4; ++k) {\n"
+    "                ivec2 o = ivec2(k & 1, k >> 1);\n"
+    "                float wt = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);\n"
+    "                uint ik, wk = word(b + o, ik);\n"
+    "                if (wk == 0u) continue;\n"
+    "                sum += wt * rgb8(wk);\n"
+    "                cover += wt;\n"
+    "                if (wt > best) { best = wt; w = wk; }\n" /* its bit 15: the heaviest texel's */
+    "            }\n"
+    "            if (cover < 0.5) discard;\n"
+    "            t8 = floor(sum / cover + 0.5);\n"
     "        }\n"
     "        if (w == 0u && fInfo.x < 3u) discard;\n"
     "        uint stp = w >> 15;\n"
     "        if ((pass == 1 && stp != 0u) || (pass == 2 && stp == 0u)) discard;\n"
-    "        vec3 t8 = vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u)) * 8.0;\n"
     "        if (fInfo.x >= 3u) {\n" /* the pack's colours at the texel's place in its upload */
     "            int k = fInfo.z == 0u ? 4 : fInfo.z == 1u ? 2 : 1;\n"
     "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv - floor(uv + 0.001), 0.002, 0.998);\n"
@@ -456,6 +487,7 @@ int pc_gpu_gl_init(int s, int exact)
     uTexWin = gl_GetUniformLocation(drawProgram, "texWin");
     uPass = gl_GetUniformLocation(drawProgram, "pass");
     uExact = gl_GetUniformLocation(drawProgram, "exact");
+    uFilter = gl_GetUniformLocation(drawProgram, "smoothTex");
     uHires = gl_GetUniformLocation(drawProgram, "hires");
     uRepTex = gl_GetUniformLocation(drawProgram, "repTex");
     uRefPal = gl_GetUniformLocation(drawProgram, "refPal");
@@ -637,6 +669,7 @@ static void flush(void)
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
     gl_Uniform1i(uVram, 0);
     gl_Uniform1i(uExact, exactColours);
+    gl_Uniform1i(uFilter, pc_gpu_gl_filter);
     gl_Uniform1i(uScaleI, scale);
     gl_ActiveTexture(GL_TEXTURE1);
     gl_BindTexture(GL_TEXTURE_2D, hiresTex);
