@@ -200,7 +200,7 @@ void func_8007B10C(int, int, int, short, short);
 int warpToMap(vs_Warp*, int, int);
 int warpToZone(vs_Warp*, int, int);
 int func_8007C694(int, int, int, int, int);
-int func_8007F434(void);
+int rollUnlockSuccess(void);
 int getActionCost(u_int, vs_ActorStats*, int);
 void func_80085B10(int, ActionOutcome*, ActionOutcome*, int);
 void func_80086754(int, vs_ActorStats*);
@@ -1896,7 +1896,7 @@ void func_8006CE70(SVECTOR* arg0)
 
         if ((temp_v0[arg0->pad & 0xF].unk0.unk8.lock.state < new_var2)
             && (temp_v0[arg0->pad & 0xF].unk0.unk8.lock.state >= new_var3)
-            && (func_8007F434() != 0)) {
+            && (rollUnlockSuccess() != 0)) {
 
             temp_v0[arg0->pad & 0xF].unk0.unk8.lock.state = 0;
 
@@ -1916,7 +1916,7 @@ void func_8006CE70(SVECTOR* arg0)
         if ((temp_v0_2[arg0->pad & 0xF].unkC < new_var2)
             && (temp_v0_2[arg0->pad & 0xF].unkC >= 2)
             && !getStateFlag(temp_v0_2[arg0->pad & 0xF].unk10 + 0x3C0)
-            && (func_8007F434() != 0)) {
+            && (rollUnlockSuccess() != 0)) {
 
             temp_v0_2[arg0->pad & 0xF].unkC = 0;
 
@@ -10240,7 +10240,7 @@ int doesAttackHit(vs_Action* action, ActionEffects* source, ActionEffects* targe
     return 0;
 }
 
-int func_8007F434(void)
+int rollUnlockSuccess(void)
 {
     int var_s0 = ((vs_battle_characterState->stats->risk + 150) * 100 / 256);
     if (var_s0 > 100) {
