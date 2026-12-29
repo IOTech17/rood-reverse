@@ -151,6 +151,14 @@ BREAKABLE = (2,)        # the wooden push crate (55/5: ~23 strikes on a type 1 c
 # crates working together), from the walkthroughs and the game's rules:
 # ("push", crate, to, stand) / ("carry", crate, to, lift from, put down from).
 RECIPES = {
+    # 15/2 Priests' Confinement: the way to 15/3 (Alchemists' Laboratory,
+    # Grimoire Halte) is a passage (4, 0)-(4, 2) at -640, over the floor
+    # by the cabinet (2, 3)-(3, 3), -256 (384 up). Guide: "From the top of
+    # this tall cabinet, you need to jump slightly left and then up so that
+    # you turn in mid-air to face the wall"; VSW: a run-up from the far end
+    # of the shelf. A leap from (2, 3) east (aimed at (6, 3)), Square at the
+    # cabinet's edge, steered north at the passage once over its column.
+    (15, 2): [("leap", (2, 3), (4, 2), 180, (6, 3), True)],
     # 13/3 Persecution Hall: the way to 13/5 (0, 3) is a ledge at -704
     # over the -256 raised floor (x 2-4). Guide: smash a crate of the stack
     # in the corner (three on (15, 2)) to pick off the top one, put it on
