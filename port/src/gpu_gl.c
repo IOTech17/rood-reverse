@@ -37,7 +37,7 @@ typedef struct {
     float u, v;           /* texels */
     float r, g, b;        /* 0-255 */
     uint16_t page[4];     /* texture page x, y; CLUT x, y */
-    uint16_t info[4];     /* textured (1, 2 hi-res, 3 replaced), raw, depth, mask bit to set */
+    uint16_t info[4];     /* textured (1, 2 hi-res, 3 replaced, 4 tinted), raw, depth, mask bit */
     uint16_t rep[4];      /* replaced: its upload's origin and size in texels */
 } GlVert;
 
@@ -55,7 +55,7 @@ static PC_HOST struct {
     int checkMask, setMask; /* E6: mask test, mask bit set by every pixel */
     int texWin[4];
     int clip[4];
-    unsigned repTex; /* the batch's replacement texture (pc_texpack.h), 0 none yet */
+    unsigned repTex, refPal; /* the batch's pack image and its palette (pc_texpack.h), 0 none yet */
 } cur;
 static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
 /* Render-to-texture: per 16x16 VRAM block, 1 when its last writer was a
@@ -76,8 +76,9 @@ typedef struct {
 static PC_HOST Upload uploads[UPLOADS];
 static PC_HOST int16_t uploadAt[PC_VRAM_H / 16][PC_VRAM_W / 16][PER_BLOCK]; /* index + 1 */
 static PC_HOST int uploadNext;
-/* The primitive being queued, when replaced (textured 3). */
-static PC_HOST unsigned primTex;
+/* The primitive being queued, when replaced (textured 3; 4 tinted from
+ * the palette primPal). */
+static PC_HOST unsigned primTex, primPal;
 static PC_HOST uint16_t primRep[4];
 
 static void forget_upload(int i)
@@ -148,7 +149,8 @@ static void remember_upload(int x, int y, int w, int h)
 }
 
 /* A textured primitive reading VRAM words r (inclusive) inside one intact
- * upload whose texture the pack replaces: marked textured 3. */
+ * upload whose texture the pack replaces: marked textured 3 (4 when the
+ * image was painted for another palette). */
 static void replace_texture(PcGlPrim* q, const int* r)
 {
     int bx = r[0] / 16, by = r[1] / 16;
@@ -158,14 +160,15 @@ static void replace_texture(PcGlPrim* q, const int* r)
     for (int k = 0; k < PER_BLOCK; ++k) {
         int i = uploadAt[by][bx][k] - 1, t = q->texDepth == 0 ? 4 : q->texDepth == 1 ? 2 : 1;
         const Upload* u = &uploads[i < 0 ? 0 : i];
-        unsigned tex;
+        unsigned tex, pal = 0;
         if (i < 0 || r[0] < u->x || r[1] < u->y || r[2] >= u->x + u->w || r[3] >= u->y + u->h) {
             continue;
         }
-        tex = pc_texpack_find(u->x, u->y, u->w, u->h, u->hash, q->texDepth, q->clutX, q->clutY);
+        tex = pc_texpack_find(u->x, u->y, u->w, u->h, u->hash, q->texDepth, q->clutX, q->clutY, &pal);
         if (tex != 0) {
-            q->textured = 3;
+            q->textured = pal != 0 ? 4 : 3;
             primTex = tex;
+            primPal = pal;
             primRep[0] = (uint16_t)(u->x * t);
             primRep[1] = (uint16_t)u->y;
             primRep[2] = (uint16_t)(u->w * t);
@@ -261,7 +264,7 @@ static int hires_wanted(const PcGlPrim* p)
     return scale > 1 && p->textured && p->texDepth == 2 && p->texWinMaskX == 0 && p->texWinMaskY == 0;
 }
 static PC_HOST int movieW, movieH;
-static PC_HOST GLint uRepTex, uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
+static PC_HOST GLint uRefPal, uRepTex, uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uMaskSource;
 
 static const char* const drawVs =
     "#version 330 core\n"
@@ -291,7 +294,8 @@ static const char* const drawFs =
     "uniform int exact;\n"
     "uniform sampler2D hires;\n" /* a copy of the target: drawn VRAM read as a texture */
     "uniform int scaleI;\n"
-    "uniform sampler2D repTex;\n" /* a texture pack's image (textured 3) */
+    "uniform sampler2D repTex;\n" /* a texture pack's image (textured 3, 4) */
+    "uniform sampler2D refPal;\n" /* textured 4: the palette it was painted for */
     "noperspective in vec2 uv;\n"
     "noperspective in vec3 col;\n"
     "flat in uvec4 fPage;\n"
@@ -307,26 +311,35 @@ static const char* const drawFs =
     "        t.x = (t.x & ~(texWin.x * 8)) | ((texWin.z & texWin.x) * 8);\n"
     "        t.y = (t.y & ~(texWin.y * 8)) | ((texWin.w & texWin.y) * 8);\n"
     "        int px = int(fPage.x), py = int(fPage.y) + t.y;\n"
-    "        uint w;\n"
+    "        uint w, i = 0u;\n"
     "        if (fInfo.z == 0u) {\n"
-    "            uint i = (at(px + t.x / 4, py) >> uint((t.x & 3) * 4)) & 15u;\n"
+    "            i = (at(px + t.x / 4, py) >> uint((t.x & 3) * 4)) & 15u;\n"
     "            w = at(int(fPage.z) + int(i), int(fPage.w));\n"
     "        } else if (fInfo.z == 1u) {\n"
-    "            uint i = (at(px + t.x / 2, py) >> uint((t.x & 1) * 8)) & 255u;\n"
+    "            i = (at(px + t.x / 2, py) >> uint((t.x & 1) * 8)) & 255u;\n"
     "            w = at(int(fPage.z) + int(i), int(fPage.w));\n"
     "        } else {\n"
     "            w = at(px + t.x, py);\n"
     "        }\n"
-    "        if (w == 0u && fInfo.x != 3u) discard;\n"
+    "        if (w == 0u && fInfo.x < 3u) discard;\n"
     "        uint stp = w >> 15;\n"
     "        if ((pass == 1 && stp != 0u) || (pass == 2 && stp == 0u)) discard;\n"
     "        vec3 t8 = vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u)) * 8.0;\n"
-    "        if (fInfo.x == 3u) {\n" /* the pack's colours at the texel's place in its upload */
+    "        if (fInfo.x >= 3u) {\n" /* the pack's colours at the texel's place in its upload */
     "            int k = fInfo.z == 0u ? 4 : fInfo.z == 1u ? 2 : 1;\n"
     "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv - floor(uv + 0.001), 0.002, 0.998);\n"
     "            vec4 r = texture(repTex, (a - vec2(fRep.xy)) / vec2(fRep.zw));\n"
     "            if (r.a < 0.5) discard;\n"
-    "            t8 = floor(r.rgb * 248.0 + 0.5);\n" /* the native scale: 5 bits x 8 */
+    "            vec3 c8 = r.rgb * 255.0;\n"
+    "            if (fInfo.x == 4u) {\n" /* painted for another palette: tinted by this one */
+    "                vec3 now = vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u));\n"
+    "                now = now * 8.0 + floor(now / 4.0);\n"
+    "                vec4 refA = texelFetch(refPal, ivec2(int(i), 0), 0);\n"
+    "                if (w == 0u && refA.a >= 0.5) discard;\n" /* transparent in this palette only */
+    "                vec3 ref = refA.rgb * 255.0;\n"
+    "                c8 = mix(now, min(c8 * now / max(ref, vec3(1.0)), vec3(255.0)), step(vec3(0.5), ref));\n"
+    "            }\n"
+    "            t8 = floor(c8 * (248.0 / 255.0) + 0.5);\n" /* the native scale: 5 bits x 8 */
     "        }\n"
     "        if (fInfo.x == 2u) t8 = floor(texelFetch(hires, ivec2((vec2(fPage.xy) + uv + 0.5) * float(scaleI)), 0).rgb * 255.0 + 0.5);\n"
     "        c = fInfo.y != 0u ? t8 : min(floor(t8 * c / 128.0), vec3(255.0));\n"
@@ -422,6 +435,7 @@ int pc_gpu_gl_init(int s, int exact)
     uExact = gl_GetUniformLocation(drawProgram, "exact");
     uHires = gl_GetUniformLocation(drawProgram, "hires");
     uRepTex = gl_GetUniformLocation(drawProgram, "repTex");
+    uRefPal = gl_GetUniformLocation(drawProgram, "refPal");
     uScaleI = gl_GetUniformLocation(drawProgram, "scaleI");
     uCopyVram = gl_GetUniformLocation(copyProgram, "vram");
     uCopyRect = gl_GetUniformLocation(copyProgram, "rect");
@@ -607,6 +621,9 @@ static void flush(void)
     gl_ActiveTexture(GL_TEXTURE2);
     gl_BindTexture(GL_TEXTURE_2D, cur.repTex);
     gl_Uniform1i(uRepTex, 2);
+    gl_ActiveTexture(GL_TEXTURE3);
+    gl_BindTexture(GL_TEXTURE_2D, cur.refPal);
+    gl_Uniform1i(uRefPal, 3);
     gl_ActiveTexture(GL_TEXTURE0);
     gl_Uniform4i(uTexWin, cur.texWin[0], cur.texWin[1], cur.texWin[2], cur.texWin[3]);
     gl_BindVertexArray(vao);
@@ -630,6 +647,7 @@ static void flush(void)
     gl_Disable(GL_STENCIL_TEST);
     batchCount = 0;
     cur.repTex = 0;
+    cur.refPal = 0;
 }
 
 static uint32_t tile_bits(int x0, int y0, int x1, int y1)
@@ -689,12 +707,12 @@ static void begin(const PcGlPrim* p, int verts)
     int twoPass = p->semi && p->textured;
     int texWin[4] = { p->texWinMaskX, p->texWinMaskY, p->texWinOffX, p->texWinOffY };
     int clip[4] = { p->clipX0, p->clipY0, p->clipX1, p->clipY1 };
-    unsigned rep = p->textured == 3 ? primTex : 0;
+    unsigned rep = p->textured >= 3 ? primTex : 0, pal = p->textured == 4 ? primPal : 0;
     if (p->textured) {
         refresh_textures(p);
     }
     if (batchCount + verts > BATCH_MAX || blend != cur.blend || twoPass != cur.twoPass
-        || (rep != 0 && cur.repTex != 0 && rep != cur.repTex)
+        || (rep != 0 && cur.repTex != 0 && rep != cur.repTex) || (pal != 0 && cur.refPal != 0 && pal != cur.refPal)
         || p->checkMask != cur.checkMask || (p->checkMask && p->setMask != cur.setMask)
         || memcmp(texWin, cur.texWin, sizeof texWin) != 0 || memcmp(clip, cur.clip, sizeof clip) != 0) {
         flush();
@@ -707,6 +725,9 @@ static void begin(const PcGlPrim* p, int verts)
     }
     if (rep != 0) {
         cur.repTex = rep;
+    }
+    if (pal != 0) {
+        cur.refPal = pal;
     }
 }
 
@@ -728,7 +749,7 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     o->info[1] = (uint16_t)p->raw;
     o->info[2] = (uint16_t)p->texDepth;
     o->info[3] = (uint16_t)p->setMask;
-    if (p->textured == 3) {
+    if (p->textured >= 3) {
         memcpy(o->rep, primRep, sizeof primRep);
     } else {
         memset(o->rep, 0, sizeof o->rep);

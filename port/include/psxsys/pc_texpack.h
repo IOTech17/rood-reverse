@@ -14,7 +14,17 @@
  * transparent: alpha 0). Dumping writes each new texture once; a pack
  * holds images of the same names at any size (2x, 4x...), whose colours
  * replace the texels' (alpha < 0.5 is transparent; the texel's own
- * semi-transparency bit still decides its blending). */
+ * semi-transparency bit still decides its blending).
+ *
+ * The game shades a room by drawing its pages with many palettes (one
+ * Rue Vermillion page: 120). An image for all of them is named
+ *
+ *     <hash>-<clut hash>-<4|8>-all.png
+ *
+ * after the palette it was painted for, which must be in the pack as
+ * palettes/<clut hash>.png (the dump writes every palette there); with any
+ * other palette each texel is tinted by (its colour in that palette) /
+ * (its colour in the painted one). An exact name wins over "-all". */
 
 #include <stdint.h>
 
@@ -26,9 +36,11 @@ void pc_texpack_dirs(const char* dump, const char* pack);
 
 /* The GL texture replacing the texture of the upload (x, y, w, h in VRAM
  * words, content hash) read at depth (0 4-bit, 1 8-bit, 2 16-bit) with the
- * CLUT at (clutX, clutY); 0 when the pack has none. Dumps it on first
- * sight. Needs the current GL context. */
-unsigned pc_texpack_find(int x, int y, int w, int h, uint64_t hash, int depth, int clutX, int clutY);
+ * CLUT at (clutX, clutY); 0 when the pack has none. *palette: for a
+ * "-all" image, the GL texture of the palette it was painted for, else 0.
+ * Dumps it on first sight. Needs the current GL context. */
+unsigned pc_texpack_find(int x, int y, int w, int h, uint64_t hash, int depth, int clutX, int clutY,
+    unsigned* palette);
 
 /* Content hash of VRAM words (rows of w words from x, y). */
 uint64_t pc_texpack_hash(int x, int y, int w, int h);

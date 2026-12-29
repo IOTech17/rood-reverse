@@ -11,15 +11,42 @@
 PC_HOST int pc_texpack_on;
 static PC_HOST char dumpDir[512], packDir[512];
 
-/* The textures seen: key -> GL texture (0: none in the pack). */
+/* The textures seen: key -> GL texture (0: none in the pack) and, for an
+ * image painted for another palette, that palette's texture. */
 #define SLOTS 16384
 typedef struct {
     uint64_t key;
-    unsigned tex;
+    unsigned tex, pal;
     int used;
 } Slot;
 static PC_HOST Slot* slots;
 static PC_HOST int slotCount, fullWarned;
+
+/* The pack's "-all" images: one image for every palette of a texture. */
+#define ALLS 4096
+typedef struct {
+    uint64_t hash, clut;
+    int depth, loaded;
+    unsigned tex, pal;
+} AllImage;
+static PC_HOST AllImage* alls;
+static PC_HOST int allCount;
+
+static SDL_EnumerationResult SDLCALL index_pack(void* user, const char* dir, const char* name)
+{
+    unsigned long long hash, clut;
+    int bits, end = 0;
+    (void)user;
+    (void)dir;
+    if (SDL_sscanf(name, "%16llx-%16llx-%d-all.png%n", &hash, &clut, &bits, &end) == 3 && end > 0
+        && name[end] == 0 && (bits == 4 || bits == 8) && allCount < ALLS) {
+        AllImage* a = &alls[allCount++];
+        a->hash = hash;
+        a->clut = clut;
+        a->depth = bits == 4 ? 0 : 1;
+    }
+    return SDL_ENUM_CONTINUE;
+}
 
 void pc_texpack_dirs(const char* dump, const char* pack)
 {
@@ -29,6 +56,13 @@ void pc_texpack_dirs(const char* dump, const char* pack)
     }
     if (pack != NULL) {
         SDL_strlcpy(packDir, pack, sizeof packDir);
+        if (alls == NULL) {
+            alls = calloc(ALLS, sizeof *alls);
+        }
+        if (alls != NULL) {
+            SDL_EnumerateDirectory(packDir, index_pack, NULL);
+            pc_log("texpack: %s: %d images for every palette", packDir, allCount);
+        }
     }
     pc_texpack_on = dumpDir[0] != 0 || packDir[0] != 0;
 }
@@ -95,32 +129,49 @@ static uint8_t* decode(int x, int y, int w, int h, int depth, int clutX, int clu
     return rgba;
 }
 
-static void dump(const char* name, int x, int y, int w, int h, int depth, int clutX, int clutY)
+static void save_png(const char* path, uint8_t* rgba, int w, int h)
 {
-    char path[700];
-    int tw;
-    uint8_t* rgba;
-    SDL_Surface* s;
-    SDL_snprintf(path, sizeof path, "%s/%s.png", dumpDir, name);
-    if (SDL_GetPathInfo(path, NULL)) {
-        return; /* already dumped (an earlier run) */
-    }
-    rgba = decode(x, y, w, h, depth, clutX, clutY, &tw);
-    if (rgba == NULL) {
-        return;
-    }
-    s = SDL_CreateSurfaceFrom(tw, h, SDL_PIXELFORMAT_RGBA32, rgba, tw * 4);
+    SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, rgba, w * 4);
     if (s != NULL) {
         if (!SDL_SavePNG(s, path)) {
             pc_log("texpack: cannot write %s: %s", path, SDL_GetError());
         }
         SDL_DestroySurface(s);
     }
-    free(rgba);
+}
+
+/* The texture, and for 4 and 8-bit ones their palette as
+ * palettes/<clut hash>.png (16 or 256 x 1), for "-all" images. */
+static void dump(const char* name, uint64_t clut, int x, int y, int w, int h, int depth, int clutX, int clutY)
+{
+    char path[700];
+    int tw;
+    uint8_t* rgba;
+    SDL_snprintf(path, sizeof path, "%s/%s.png", dumpDir, name);
+    if (!SDL_GetPathInfo(path, NULL)) { /* else dumped by an earlier run */
+        rgba = decode(x, y, w, h, depth, clutX, clutY, &tw);
+        if (rgba != NULL) {
+            save_png(path, rgba, tw, h);
+            free(rgba);
+        }
+    }
+    if (depth == 2) {
+        return;
+    }
+    SDL_snprintf(path, sizeof path, "%s/palettes", dumpDir);
+    SDL_CreateDirectory(path);
+    SDL_snprintf(path, sizeof path, "%s/palettes/%016llx.png", dumpDir, (unsigned long long)clut);
+    if (!SDL_GetPathInfo(path, NULL)) {
+        rgba = decode(clutX, clutY, depth == 0 ? 16 : 256, 1, 2, 0, 0, &tw);
+        if (rgba != NULL) {
+            save_png(path, rgba, tw, 1);
+            free(rgba);
+        }
+    }
 }
 
 /* An image at the upload's own size (tw x h texels) is drawn sharp, as the
- * game; a larger one is filtered. */
+ * game; a larger one is filtered. tw 0: a palette (read texel by texel). */
 static unsigned load(const char* name, int tw, int h)
 {
     char path[700];
@@ -128,6 +179,10 @@ static unsigned load(const char* name, int tw, int h)
     GLuint tex = 0;
     SDL_snprintf(path, sizeof path, "%s/%s.png", packDir, name);
     if (!SDL_GetPathInfo(path, NULL)) {
+        if (tw != 0) {
+            return 0;
+        }
+        pc_log("texpack: %s is missing", path);
         return 0;
     }
     s = SDL_LoadPNG(path);
@@ -153,12 +208,38 @@ static unsigned load(const char* name, int tw, int h)
     gl_PixelStorei(GL_UNPACK_ROW_LENGTH, rgba->pitch / 4);
     gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rgba->w, rgba->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba->pixels);
     gl_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    pc_log("texpack: %s.png (%dx%d) replaces a texture", name, rgba->w, rgba->h);
+    pc_log("texpack: loaded %s.png (%dx%d)", name, rgba->w, rgba->h);
     SDL_DestroySurface(rgba);
     return tex;
 }
 
-unsigned pc_texpack_find(int x, int y, int w, int h, uint64_t hash, int depth, int clutX, int clutY)
+/* The pack's image for every palette of this texture, loaded on first use. */
+static AllImage* find_all(uint64_t hash, int depth, int tw, int h)
+{
+    for (int i = 0; i < allCount; ++i) {
+        AllImage* a = &alls[i];
+        char name[80];
+        if (a->hash != hash || a->depth != depth) {
+            continue;
+        }
+        if (!a->loaded) {
+            a->loaded = 1;
+            make_name(name, sizeof name, a->hash, a->clut, a->depth);
+            SDL_strlcat(name, "-all", sizeof name);
+            a->tex = load(name, tw, h);
+            SDL_snprintf(name, sizeof name, "palettes/%016llx", (unsigned long long)a->clut);
+            a->pal = a->tex != 0 ? load(name, 0, 0) : 0; /* 0, 0: always sharp */
+            if (a->pal == 0) {
+                a->tex = 0;
+            }
+        }
+        return a->tex != 0 ? a : NULL;
+    }
+    return NULL;
+}
+
+unsigned pc_texpack_find(int x, int y, int w, int h, uint64_t hash, int depth, int clutX, int clutY,
+    unsigned* palette)
 {
     uint64_t clut = clut_hash(depth, clutX, clutY);
     uint64_t key = hash ^ (clut * 0x9E3779B97F4A7C15ull) ^ (uint64_t)(depth + 1);
@@ -177,6 +258,7 @@ unsigned pc_texpack_find(int x, int y, int w, int h, uint64_t hash, int depth, i
         }
     }
     if (e->used) {
+        *palette = e->pal;
         return e->tex;
     }
     if (slotCount >= SLOTS * 3 / 4) {
@@ -191,8 +273,21 @@ unsigned pc_texpack_find(int x, int y, int w, int h, uint64_t hash, int depth, i
     ++slotCount;
     make_name(name, sizeof name, hash, clut, depth);
     if (dumpDir[0] != 0) {
-        dump(name, x, y, w, h, depth, clutX, clutY);
+        dump(name, clut, x, y, w, h, depth, clutX, clutY);
     }
-    e->tex = packDir[0] != 0 ? load(name, w * (depth == 0 ? 4 : depth == 1 ? 2 : 1), h) : 0;
+    e->tex = 0;
+    e->pal = 0;
+    if (packDir[0] != 0) {
+        int tw = w * (depth == 0 ? 4 : depth == 1 ? 2 : 1);
+        e->tex = load(name, tw, h);
+        if (e->tex == 0 && depth != 2) {
+            AllImage* a = find_all(hash, depth, tw, h);
+            if (a != NULL) {
+                e->tex = a->tex;
+                e->pal = a->pal;
+            }
+        }
+    }
+    *palette = e->pal;
     return e->tex;
 }
