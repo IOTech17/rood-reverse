@@ -5047,7 +5047,7 @@ MpdRoomSectionA* func_800748B8(int arg0)
     return temp_s1;
 }
 
-MpdRoomSection13* func_80074950(int arg0)
+MpdRoomSection13* getFacedChest(int arg0)
 {
     vs_ActorPosition sp10;
     u_char sp20[4];
@@ -7574,7 +7574,7 @@ void vs_battle_exec(void)
                                             break;
                                         }
                                     } else {
-                                        section = func_80074950(0);
+                                        section = getFacedChest(0);
 
                                         if (section) {
                                             func_80074050(section, 0);
