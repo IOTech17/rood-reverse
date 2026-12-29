@@ -108,7 +108,7 @@ static void blit(GLuint tex, GLint filter, int x, int y, int w, int h, int toTar
     gl_ActiveTexture(GL_TEXTURE0);
     gl_BindTexture(GL_TEXTURE_2D, tex);
     gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter == GL_LINEAR_MIPMAP_LINEAR ? GL_LINEAR : filter);
     gl_Uniform1i(uSource, 0);
     gl_Uniform1i(uToTarget, toTarget);
     gl_BindVertexArray(vao);
@@ -146,6 +146,15 @@ void pc_present_gl_draw(int winW, int winH)
     }
     gl_Disable(GL_BLEND);
     gl_Disable(GL_SCISSOR_TEST);
+    if (gameW > outW || gameH > outH) {
+        /* A picture larger than its area (a --scale above the window's
+         * size): averaged down through its mipmaps, which anti-aliases it. */
+        gl_BindTexture(GL_TEXTURE_2D, gameTex);
+        gl_GenerateMipmap(GL_TEXTURE_2D);
+        blit(gameTex, GL_LINEAR_MIPMAP_LINEAR, x, y, outW, outH, 0);
+        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); /* the editor: level 0 only */
+        return;
+    }
     if (k <= 1) {
         blit(gameTex, GL_LINEAR, x, y, outW, outH, 0);
         return;

@@ -26,6 +26,7 @@
     X(void, TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
     X(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*)) \
     X(void, PixelStorei, (GLenum, GLint))                                                          \
+    X(void, GenerateMipmap, (GLenum))                                                              \
     X(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))                   \
     X(GLuint, CreateShader, (GLenum))                                                              \
     X(void, DeleteShader, (GLuint))                                                                \
