@@ -582,6 +582,9 @@ static PC_NO_CANARY void present_frame(void)
         bot_exchange(framesShown); /* the bot's buttons win over --press */
     }
     check_render(framesShown);
+    if (pc_gpu_wire_on) {
+        pc_gpu_wire_frame(); /* the editor's wireframe of this frame */
+    }
     pc_window_present();
     pc_frame_dump_frame();
     ++framesShown; /* counted always: --press relies on it */

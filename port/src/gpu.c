@@ -61,6 +61,101 @@ PC_HOST int pc_gpu_dither_enabled = 0; /* see pc_gpu.h */
 PC_HOST int pc_gpu_skip_pixels = 0;    /* see pc_gpu.h */
 PC_HOST uintptr_t* pc_gpu_pick = NULL;  /* see pc_gpu.h */
 
+/* Editor wireframe (pc_gpu.h): the edges drawn since the last shown frame,
+ * and those of the shown frame (display coordinates). 5 shorts an edge:
+ * x0, y0, x1, y1, kind. Heap, outside save states. */
+PC_HOST int pc_gpu_wire_on = 0;
+static PC_HOST int16_t* wireAll;
+static PC_HOST int wireAllN, wireAllCap;
+/* The game draws a frame into one buffer while the other is shown: a
+ * frame's edges can come before the frame shown before it. */
+static PC_HOST int16_t* wirePrev;
+static PC_HOST int wirePrevN, wirePrevCap;
+static PC_HOST int16_t* wireShown;
+static PC_HOST int wireShownN, wireShownCap;
+#define WIRE_MAX 200000
+
+static void wire_edge(int x0, int y0, int x1, int y1, int kind)
+{
+    int16_t* e;
+    if (wireAllN == wireAllCap) {
+        int cap = wireAllCap ? wireAllCap * 2 : 4096;
+        int16_t* n;
+        if (cap > WIRE_MAX) {
+            return;
+        }
+        n = realloc(wireAll, (size_t)cap * 5 * sizeof *n);
+        if (n == NULL) {
+            return;
+        }
+        wireAll = n;
+        wireAllCap = cap;
+    }
+    e = wireAll + wireAllN++ * 5;
+    e[0] = (int16_t)x0;
+    e[1] = (int16_t)y0;
+    e[2] = (int16_t)x1;
+    e[3] = (int16_t)y1;
+    e[4] = (int16_t)kind;
+}
+
+static void wire_triangle(const Vertex* a, const Vertex* b, const Vertex* c, int kind)
+{
+    if (pc_gpu_wire_on) {
+        wire_edge(a->x, a->y, b->x, b->y, kind);
+        wire_edge(b->x, b->y, c->x, c->y, kind);
+        wire_edge(c->x, c->y, a->x, a->y, kind);
+    }
+}
+
+void pc_gpu_wire_frame(void)
+{
+    int i, x0 = pc_display.x, y0 = pc_display.y, x1 = x0 + pc_display.w, y1 = y0 + pc_display.h;
+    int total = wirePrevN + wireAllN;
+    if (wireShownCap < total) {
+        int16_t* n = realloc(wireShown, (size_t)total * 5 * sizeof *n);
+        if (n == NULL) {
+            wireAllN = wirePrevN = 0;
+            return;
+        }
+        wireShown = n;
+        wireShownCap = total;
+    }
+    wireShownN = 0;
+    for (i = 0; i < total; ++i) {
+        const int16_t* e = i < wirePrevN ? wirePrev + i * 5 : wireAll + (i - wirePrevN) * 5;
+        int16_t* o;
+        int minX = e[0] < e[2] ? e[0] : e[2], maxX = e[0] < e[2] ? e[2] : e[0];
+        int minY = e[1] < e[3] ? e[1] : e[3], maxY = e[1] < e[3] ? e[3] : e[1];
+        if (maxX < x0 || minX >= x1 || maxY < y0 || minY >= y1) {
+            continue; /* drawn elsewhere (an off-screen effect, the other buffer) */
+        }
+        o = wireShown + wireShownN++ * 5;
+        o[0] = (int16_t)(e[0] - x0);
+        o[1] = (int16_t)(e[1] - y0);
+        o[2] = (int16_t)(e[2] - x0);
+        o[3] = (int16_t)(e[3] - y0);
+        o[4] = e[4];
+    }
+    /* this interval's edges become the previous ones (swap the buffers) */
+    {
+        int16_t* t = wirePrev;
+        int tc = wirePrevCap;
+        wirePrev = wireAll;
+        wirePrevN = wireAllN;
+        wirePrevCap = wireAllCap;
+        wireAll = t;
+        wireAllCap = tc;
+        wireAllN = 0;
+    }
+}
+
+const int16_t* pc_gpu_wire_edges(int* count)
+{
+    *count = pc_gpu_wire_on ? wireShownN : 0;
+    return wireShown;
+}
+
 static void pick_mark(int x, int y, int w, int h, uintptr_t what)
 {
     int i, j;
@@ -591,6 +686,10 @@ static int exec_polygon(const uint32_t* w, int avail)
     if (verts == 4) {
         draw_triangle(&p, v[1], v[2], v[3]);
     }
+    wire_triangle(&v[0], &v[1], &v[2], p.textured ? 1 : 0);
+    if (verts == 4) {
+        wire_triangle(&v[1], &v[2], &v[3], p.textured ? 1 : 0);
+    }
     if (pc_gpu_gl_on) {
         PcGlPrim g;
         gl_prim(&p, &g);
@@ -684,6 +783,12 @@ static int exec_rect(const uint32_t* w, int avail)
     default: width = height = 16; break;
     }
     draw_rect(&p, a, width, height);
+    if (pc_gpu_wire_on) {
+        wire_edge(a.x, a.y, a.x + width, a.y, 2);
+        wire_edge(a.x + width, a.y, a.x + width, a.y + height, 2);
+        wire_edge(a.x + width, a.y + height, a.x, a.y + height, 2);
+        wire_edge(a.x, a.y + height, a.x, a.y, 2);
+    }
     if (pc_gpu_gl_on) {
         PcGlPrim g;
         gl_prim(&p, &g);

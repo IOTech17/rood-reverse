@@ -49,6 +49,11 @@ typedef struct PcEditorHost {
     /* The picture's shape (pc_gte.h pc_aspect_*): wider than 4:3, the game's
      * projection squeezes screen X by (4/3) / (aspectW/aspectH). */
     int aspectW, aspectH;
+    /* Wireframe (pc_gpu.h pc_gpu_wire_*): turns the record on or off, and
+     * returns the shown frame's edges (5 shorts each: x0, y0, x1, y1 in
+     * picture pixels, kind 0 flat, 1 textured, 2 sprite). */
+    void (*wire_enable)(int on);
+    const int16_t* (*wire_edges)(int* count);
 } PcEditorHost;
 
 /* Free camera: called by the game when it builds its view (146C.c

@@ -90,6 +90,8 @@ static uintptr_t pick_at(int x, int y)
     return pc_gpu_pick[((pc_display.y + y) & (PC_VRAM_H - 1)) * PC_VRAM_W + ((pc_display.x + x) & (PC_VRAM_W - 1))];
 }
 
+static void wire_enable(int on) { pc_gpu_wire_on = on; }
+
 static void write_ppm(const char* path, const uint8_t* rgb, int w, int h);
 
 static void save_window_shot(void)
@@ -259,7 +261,7 @@ int pc_window_open(void)
         PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file,
             pc_state_request_save, pc_gte_ctrl, pick_enable, pick_at,
             glContext ? pc_present_gl_texture_rgba : NULL, pc_gpu_gl_on ? pc_gpu_gl_texture_name : NULL,
-            pc_aspect_w, pc_aspect_h };
+            pc_aspect_w, pc_aspect_h, wire_enable, pc_gpu_wire_edges };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {

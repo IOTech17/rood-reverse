@@ -63,6 +63,15 @@ extern uintptr_t* pc_gpu_pick;
 #define PC_GPU_PICK_FILL ((uintptr_t)1)
 #define PC_GPU_PICK_LOAD ((uintptr_t)2)
 
+/* Editor wireframe: when pc_gpu_wire_on, the edges of each polygon (kind
+ * 0 flat, 1 textured) and sprite (kind 2) drawn are recorded; at each shown
+ * frame pc_gpu_wire_frame keeps those inside the displayed area, which
+ * pc_gpu_wire_edges returns (5 shorts an edge: x0, y0, x1, y1 in display
+ * pixels, kind). */
+extern int pc_gpu_wire_on;
+void pc_gpu_wire_frame(void);
+const int16_t* pc_gpu_wire_edges(int* count);
+
 /* Executes `words` 32-bit words of GP0 commands (one OT packet body). */
 void pc_gpu_exec(const uint32_t* words, int count);
 

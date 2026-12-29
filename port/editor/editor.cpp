@@ -56,6 +56,7 @@ int vramGlSize;
 std::vector<uint32_t> vramRgba;
 float vramZoom = 1.0f;
 bool vramOpaque = true; // ignore the mask bit (STP) when drawing
+bool wireframe = SDL_getenv("VS_EDITOR_WIRE") != nullptr; // QA: on from the start
 
 const char* const kGame = "Game";
 const char* const kFrame = "Frame";
@@ -158,6 +159,21 @@ void game_panel(uintptr_t game, int w, int h)
             ImVec2 origin = ImGui::GetCursorScreenPos();
             ImGui::Image(ImTextureRef((ImTextureID)game), ImVec2(dw, dh));
             bool hovered = ImGui::IsItemHovered();
+            if (wireframe && host.wire_edges != nullptr) {
+                // The edges of what the game drew, over its picture.
+                static const ImU32 colours[3] = { IM_COL32(120, 255, 120, 150), IM_COL32(90, 220, 255, 150),
+                    IM_COL32(255, 220, 90, 150) };
+                int n = 0;
+                const int16_t* e = host.wire_edges(&n);
+                float kx = dw / w, ky = dh / h;
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->PushClipRect(origin, ImVec2(origin.x + dw, origin.y + dh), true);
+                for (int i = 0; i < n; ++i, e += 5) {
+                    dl->AddLine(ImVec2(origin.x + e[0] * kx, origin.y + e[1] * ky),
+                        ImVec2(origin.x + e[2] * kx, origin.y + e[3] * ky), colours[e[4] < 3 ? e[4] : 0]);
+                }
+                dl->PopClipRect();
+            }
             if (!ed::pick_draw(host, origin, ImVec2(dw, dh), w, h)) {
                 ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
             }
@@ -185,6 +201,13 @@ void frame_window()
         }
         ImGui::EndDisabled();
         ImGui::TextDisabled("Editor %.0f fps", ImGui::GetIO().Framerate);
+        if (ImGui::Checkbox("Wireframe", &wireframe) && host.wire_enable) {
+            host.wire_enable(wireframe);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+            ImGui::SetTooltip("The edges of what the game draws: green flat polygons,\n"
+                              "blue textured polygons, yellow sprites. Paused: steps show it.");
+        }
         ed::camera_ui();
         ed::markers_toggles();
         ed::pick_toggle(host);
@@ -255,6 +278,9 @@ extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost
     window = w;
     renderer = r;
     host = *h;
+    if (wireframe && host.wire_enable != nullptr) {
+        host.wire_enable(1);
+    }
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
