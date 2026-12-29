@@ -28,7 +28,7 @@ namespace ed {
 
 namespace {
 
-enum MarkerKind { MK_ACTOR, MK_OBJECT, MK_CHEST, MK_DOOR, MK_COUNT };
+enum MarkerKind { MK_ACTOR, MK_OBJECT, MK_CHEST, MK_DOOR, MK_LIGHT, MK_COUNT };
 
 struct Marker {
     MarkerKind kind;
@@ -47,10 +47,10 @@ struct Drag {
 const char* const kMoveFields[8] = { ".position.vx", ".position.vy", ".position.vz", ".lastPosition.vx",
     ".lastPosition.vy", ".lastPosition.vz", ".currentTile.x", ".currentTile.z" };
 
-bool show[MK_COUNT] = { true, true, true, true };
-const char* const kindNames[MK_COUNT] = { "Actors", "Objects", "Chests", "Doors" };
+bool show[MK_COUNT] = { true, true, true, true, SDL_getenv("VS_EDITOR_LIGHT") != nullptr };
+const char* const kindNames[MK_COUNT] = { "Actors", "Objects", "Chests", "Doors", "Light" };
 const ImU32 kindColours[MK_COUNT] = { IM_COL32(90, 200, 255, 255), IM_COL32(255, 200, 80, 255),
-    IM_COL32(120, 255, 120, 255), IM_COL32(230, 120, 255, 255) };
+    IM_COL32(120, 255, 120, 255), IM_COL32(230, 120, 255, 255), IM_COL32(255, 255, 160, 255) };
 std::string selectedPath;
 
 const uintptr_t kViewMatrix = 0x1F800014; // vs_Scratch.viewMatrix (src/include/scratch.h)
@@ -302,6 +302,64 @@ void drag_end()
     drag.active = false;
 }
 
+float edge(ImVec2 a, ImVec2 b, ImVec2 p) { return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x); }
+
+// The light's floor triangles, in their colours, half transparent, on the
+// floor under them; the one under the pointer is outlined and named.
+void draw_light(const PcEditorHost& host, ImDrawList* dl, ImVec2 origin, ImVec2 size, float kx, float ky,
+    const ImVec2* mouse)
+{
+    int n = lights_count(), hovered = -1;
+    long ay = 0;
+    num("D_800F4538[0]*.unk0.position.vy", &ay);
+    dl->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    ImVec2 hv[3];
+    for (int i = 0; i < n; ++i) {
+        int xz[6];
+        unsigned char c[9];
+        bool upper;
+        if (!lights_triangle(i, xz, c, &upper)) {
+            break;
+        }
+        ImVec2 v[3];
+        bool ok = true;
+        for (int k = 0; k < 3 && ok; ++k) {
+            // A corner sits on tile edges: take the height just inside.
+            int x = xz[k * 2], z = xz[k * 2 + 1];
+            int y = tile_height((x - 1) >> 7, (z - 1) >> 7, (int)ay);
+            float sx, sy;
+            ok = project(host, x, y, z, &sx, &sy);
+            v[k] = ImVec2(origin.x + sx * kx, origin.y + sy * ky);
+        }
+        if (!ok) {
+            continue;
+        }
+        ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+        dl->PrimReserve(3, 3);
+        ImDrawIdx first = (ImDrawIdx)dl->_VtxCurrentIdx;
+        for (int k = 0; k < 3; ++k) {
+            dl->PrimWriteIdx((ImDrawIdx)(first + k));
+        }
+        for (int k = 0; k < 3; ++k) {
+            dl->PrimWriteVtx(v[k], uv, IM_COL32(c[k * 3], c[k * 3 + 1], c[k * 3 + 2], 170));
+        }
+        dl->AddTriangle(v[0], v[1], v[2], IM_COL32(255, 255, 255, 50), 1.0f);
+        if (mouse != nullptr) {
+            float e0 = edge(v[0], v[1], *mouse), e1 = edge(v[1], v[2], *mouse), e2 = edge(v[2], v[0], *mouse);
+            if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)) {
+                hovered = i;
+                memcpy(hv, v, sizeof hv);
+            }
+        }
+    }
+    if (hovered >= 0) {
+        dl->AddTriangle(hv[0], hv[1], hv[2], IM_COL32(255, 255, 160, 255), 2.0f);
+        ImGui::SetTooltip("Light triangle %d\n(its colours: Room window, Light)", hovered);
+    }
+    lights_hover(hovered);
+    dl->PopClipRect();
+}
+
 } // namespace
 
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy)
@@ -339,6 +397,9 @@ void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
     float kx = size.x / gameW, ky = size.y / gameH;
     ImVec2 mouse = ImGui::GetMousePos();
     bool hoveredPanel = ImGui::IsWindowHovered();
+    if (show[MK_LIGHT] && !drag.active) {
+        draw_light(host, dl, origin, size, kx, ky, hoveredPanel ? &mouse : nullptr);
+    }
     int best = -1;
     float bestD = 12.0f * 12.0f;
     std::vector<ImVec2> at(ms.size());

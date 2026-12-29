@@ -289,6 +289,8 @@ void room_window(bool* show, const PcEditorHost& host)
         for (long i = 0; i < n && i < 64; ++i) {
             chest((int)i);
         }
+        ImGui::Separator();
+        lights_ui();
     }
     ImGui::End();
 }

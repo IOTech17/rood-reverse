@@ -182,6 +182,16 @@ bool edit_set(const std::string& path, uint64_t raw)
     if (bits > 0 && bits < 64) {
         raw &= (1ull << bits) - 1; // the field's own bits: -64 in a short is 65472
     }
+    // In a group (a colour drag), a path already changed keeps one entry.
+    if (groupDepth > 0) {
+        for (Edit& d : done) {
+            if (d.group == groupNow && d.path == path) {
+                d.after = raw;
+                undone.clear();
+                return true;
+            }
+        }
+    }
     Edit e { path, before, raw };
     if (room_local(path)) {
         e.zone = (int)current("vs_battle_spawnPoint.zndId");

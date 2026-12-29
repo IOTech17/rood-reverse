@@ -64,6 +64,13 @@ void room_focus(); // brings the Room window forward
 // Game text (the game's own character set) to ASCII.
 std::string game_text(const unsigned char* b, size_t n);
 
+// The room's light (lights.cpp): its section in the Room window, and its
+// floor triangles for the markers.
+void lights_ui();
+int lights_count();
+bool lights_triangle(int i, int xz[6], unsigned char rgb[9], bool* upper);
+void lights_hover(int i);
+
 // Markers over the Game panel (markers.cpp).
 void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
 void markers_toggles();
