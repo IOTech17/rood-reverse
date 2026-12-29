@@ -25,6 +25,9 @@ typedef struct PcEditorHost {
     const uint16_t* vram;  /* PC_VRAM_W x PC_VRAM_H, 16-bit PS1 pixels */
     int vramW, vramH;
     long (*frame)(void);   /* frames shown since boot */
+    /* Reads a file of the user's disc ("MENU/ITEMNAME.BIN") into a new
+     * malloc'd buffer: returns its size, 0 if missing. */
+    uint32_t (*read_disc_file)(const char* path, void** data);
 } PcEditorHost;
 
 /* 0 if the editor cannot start (the game runs without it). */
@@ -46,6 +49,12 @@ PC_EDITOR_API int pc_editor_hold(void);
 /* While open: draws the whole window (dock space, the game picture as a
  * panel, the tools). game is the frame's texture (w x h). Does not present. */
 PC_EDITOR_API void pc_editor_render(SDL_Texture* game, int w, int h);
+
+/* Saved edits as a layer (--edits FILE), also without a window: room edits
+ * are written each time their room's data loads, others once. Returns 0 if
+ * the file cannot be read. pc_editor_tick runs once per frame. */
+PC_EDITOR_API int pc_editor_load_edits(const char* file);
+PC_EDITOR_API void pc_editor_tick(void);
 
 #ifdef __cplusplus
 }

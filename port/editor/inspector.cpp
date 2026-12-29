@@ -156,6 +156,22 @@ void load()
     std::sort(globals.begin(), globals.end(), [](const Global& a, const Global& b) { return a.name < b.name; });
 }
 
+// An unsigned byte type (the "+N" path step), added once if none exists.
+int byte_type()
+{
+    for (size_t i = 0; i < types.size(); ++i) {
+        if (types[i].kind == K_BASE && types[i].size == 1 && types[i].name.rfind("u:", 0) == 0) {
+            return (int)i;
+        }
+    }
+    Type t;
+    t.kind = K_BASE;
+    t.size = 1;
+    t.name = "u:unsigned char";
+    types.push_back(t);
+    return (int)types.size() - 1;
+}
+
 const Type* type_at(int id)
 {
     static const Type none;
@@ -572,7 +588,7 @@ bool resolve_path(const std::string& path, Location* out)
     if (!loaded) {
         load();
     }
-    size_t i = path.find_first_of(".[*");
+    size_t i = path.find_first_of(".[*+");
     std::string root = path.substr(0, i);
     const Global* g = nullptr;
     for (const Global& x : globals) {
@@ -593,7 +609,7 @@ bool resolve_path(const std::string& path, Location* out)
             return false; // nothing below a bitfield
         }
         if (path[i] == '.') {
-            size_t j = path.find_first_of(".[*", i + 1);
+            size_t j = path.find_first_of(".[*+", i + 1);
             std::string name = path.substr(i + 1, j == std::string::npos ? std::string::npos : j - i - 1);
             const Member* m = nullptr;
             if (t->kind == K_STRUCT || t->kind == K_UNION) {
@@ -614,16 +630,26 @@ bool resolve_path(const std::string& path, Location* out)
             i = j;
         } else if (path[i] == '[') {
             size_t j = path.find(']', i);
-            if (j == std::string::npos || t->kind != K_ARRAY) {
+            if (j == std::string::npos || (t->kind != K_ARRAY && t->kind != K_PTR)) {
                 return false;
             }
             unsigned long idx = strtoul(path.c_str() + i + 1, nullptr, 0);
-            if (idx >= t->count) {
+            if (t->kind == K_PTR) { // p[i]: element i of the array p points to
+                if (!readable(addr, t->size)) {
+                    return false;
+                }
+                addr = (uintptr_t)read_uint(addr, t->size);
+            } else if (idx >= t->count) {
                 return false;
             }
             addr += (uintptr_t)idx * type_at(t->target)->size;
             type = t->target;
             i = j + 1;
+        } else if (path[i] == '+') { // +N: the byte N bytes further (flag tables)
+            size_t j = path.find_first_of(".[*+", i + 1);
+            addr += strtoul(path.c_str() + i + 1, nullptr, 0);
+            type = byte_type();
+            i = j;
         } else { // '*'
             if (t->kind != K_PTR || !readable(addr, t->size)) {
                 return false;

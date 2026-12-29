@@ -41,6 +41,7 @@ bool showGlobals = true;
 bool showInspector = true;
 bool resetLayout;
 bool showEdits = true;
+bool showRoom = true;
 // VS_EDITOR_TEST_EDITS="FRAME:path=value;undo;..." (QA): applied at that frame.
 std::string testEdits;
 long testEditsFrame = -1;
@@ -82,6 +83,7 @@ void default_layout(ImGuiID dock)
     ImGui::DockBuilderDockWindow(kFrame, rightTop);
     ImGui::DockBuilderDockWindow(ed::kInspector, rightBottom);
     ImGui::DockBuilderDockWindow(kVram, rightBottom);
+    ImGui::DockBuilderDockWindow(ed::kRoom, rightBottom);
     ImGui::DockBuilderFinish(dock);
 }
 
@@ -114,6 +116,7 @@ void menu_bar()
         ImGui::MenuItem(ed::kGlobals, nullptr, &showGlobals);
         ImGui::MenuItem(ed::kInspector, nullptr, &showInspector);
         ImGui::MenuItem(ed::kEdits, nullptr, &showEdits);
+        ImGui::MenuItem(ed::kRoom, nullptr, &showRoom);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset the layout")) {
             resetLayout = true;
@@ -370,7 +373,7 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
     menu_bar();
     ImGuiID dock = ImGui::GetID("EditorDock");
     if (ImGui::DockBuilderGetNode(dock) == nullptr || resetLayout) {
-        showGame = showFrame = showVram = showGlobals = showInspector = showEdits = true;
+        showGame = showFrame = showVram = showGlobals = showInspector = showEdits = showRoom = true;
         default_layout(dock);
         resetLayout = false;
     }
@@ -380,6 +383,7 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
     vram_window();
     ed::inspector_windows(&showGlobals, &showInspector);
     ed::edits_window(&showEdits);
+    ed::room_window(&showRoom, host);
     if (testEditsFrame >= 0 && host.frame && host.frame() >= testEditsFrame) {
         size_t start = 0;
         while (start < testEdits.size()) {
@@ -406,3 +410,7 @@ extern "C" void pc_editor_render(SDL_Texture* game, int w, int h)
         ImGui::GetIO().DisplayFramebufferScale.y);
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
 }
+
+extern "C" int pc_editor_load_edits(const char* file) { return ed::layer_load(file) ? 1 : 0; }
+
+extern "C" void pc_editor_tick(void) { ed::layer_tick(); }

@@ -6,6 +6,8 @@
 
 #include <string>
 
+#include "pc_editor.h"
+
 namespace ed {
 
 // The inspector (inspector.cpp): Globals list and the value tree, from the
@@ -38,6 +40,14 @@ void edits_undo();
 void edits_redo();
 void edits_window(bool* show);
 void edits_menu();
+// The saved-edits layer: loaded from a file, applied by layer_tick each frame.
+bool layer_load(const char* file);
+void layer_tick();
 extern const char* const kEdits;
+
+// The current room's chests and loot (room.cpp).
+using PcEditorHostRef = PcEditorHost;
+void room_window(bool* show, const PcEditorHostRef& host);
+extern const char* const kRoom;
 
 } // namespace ed

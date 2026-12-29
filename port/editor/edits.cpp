@@ -6,7 +6,11 @@
 //
 // Saved file (one edit per line, JSON):
 //   {"path": "vs_battle_actors[0]*.unk8", "value": 12}
-// value is the raw number written (for float fields, its bits).
+//   {"path": "vs_battle_roomData.section13[0].unk14.misc[2].id", "value": 446, "room": [50, 1]}
+// value is the raw number written (for float fields, its bits). An edit of
+// the room data carries its room: loaded as a layer (--edits FILE, or Apply
+// saved), it is written again each time that room's data is loaded, so it
+// works in every run, the bot's headless ones included.
 
 #include "editor_internal.h"
 
@@ -29,7 +33,16 @@ namespace {
 struct Edit {
     std::string path;
     uint64_t before, after;
+    int zone = -1, room = -1; // room edits: the room whose data they change
 };
+
+const char* const kRoomPrefix = "vs_battle_roomData";
+
+// The loaded layer, and the room data it was last applied to.
+std::vector<Edit> layer;
+long appliedZone = -2, appliedRoom = -2;
+uint64_t appliedData;
+bool globalsApplied;
 
 std::vector<Edit> done;   // applied, oldest first
 std::vector<Edit> undone; // undone, most recent last
@@ -64,9 +77,14 @@ std::string json_escape(const std::string& s)
     return o;
 }
 
-// Reads the one shape this file has: {"path": "...", "value": N}.
-bool parse_line(const char* line, std::string* path, uint64_t* value)
+// Reads the one shape this file has: {"path": "...", "value": N[, "room": [Z, R]]}.
+bool parse_line(const char* line, std::string* path, uint64_t* value, int* zone, int* room)
 {
+    const char* r = strstr(line, "\"room\"");
+    *zone = *room = -1;
+    if (r != nullptr && sscanf(strchr(r, '['), "[%d , %d]", zone, room) != 2) {
+        *zone = *room = -1;
+    }
     const char* p = strstr(line, "\"path\"");
     const char* v = strstr(line, "\"value\"");
     if (p == nullptr || v == nullptr) {
@@ -101,35 +119,36 @@ void save_list()
         return;
     }
     for (const Edit& e : done) {
-        fprintf(f, "{\"path\": \"%s\", \"value\": %llu}\n", json_escape(e.path).c_str(),
-            (unsigned long long)e.after);
+        if (e.zone >= 0) {
+            fprintf(f, "{\"path\": \"%s\", \"value\": %llu, \"room\": [%d, %d]}\n", json_escape(e.path).c_str(),
+                (unsigned long long)e.after, e.zone, e.room);
+        } else {
+            fprintf(f, "{\"path\": \"%s\", \"value\": %llu}\n", json_escape(e.path).c_str(),
+                (unsigned long long)e.after);
+        }
     }
     fclose(f);
     message = "saved " + std::to_string(done.size()) + " edits to " + file;
 }
 
+long current(const char* path)
+{
+    Location loc;
+    uint64_t raw;
+    return resolve_path(path, &loc) && read_raw(loc, &raw) ? (long)raw : -1;
+}
+
 void apply_saved()
 {
     std::string file = edits_path();
-    FILE* f = fopen(file.c_str(), "r");
-    if (f == nullptr) {
+    if (!layer_load(file.c_str())) {
         message = "no saved edits (" + file + ")";
         return;
     }
-    char line[1024];
-    int ok = 0, failed = 0;
-    while (fgets(line, sizeof line, f) != nullptr) {
-        std::string path;
-        uint64_t value;
-        if (parse_line(line, &path, &value)) {
-            (edit_set(path, value) ? ok : failed)++;
-        }
-    }
-    fclose(f);
-    message = "applied " + std::to_string(ok) + " edits";
-    if (failed) {
-        message += ", " + std::to_string(failed) + " paths not found now";
-    }
+    appliedZone = appliedRoom = -2; // apply now
+    globalsApplied = false;
+    layer_tick();
+    message = "loaded " + std::to_string(layer.size()) + " edits as a layer: room edits apply whenever their room loads";
 }
 
 } // namespace
@@ -141,9 +160,77 @@ bool edit_set(const std::string& path, uint64_t raw)
     if (!resolve_path(path, &loc) || !read_raw(loc, &before) || !write_raw(loc, raw)) {
         return false;
     }
-    done.push_back({ path, before, raw });
+    Edit e { path, before, raw };
+    if (path.rfind(kRoomPrefix, 0) == 0) {
+        e.zone = (int)current("vs_battle_spawnPoint.zndId");
+        e.room = (int)current("vs_battle_spawnPoint.mpdId");
+    }
+    done.push_back(e);
     undone.clear();
     return true;
+}
+
+bool layer_load(const char* file)
+{
+    FILE* f = fopen(file, "r");
+    if (f == nullptr) {
+        return false;
+    }
+    layer.clear();
+    char line[1024];
+    while (fgets(line, sizeof line, f) != nullptr) {
+        Edit e;
+        if (parse_line(line, &e.path, &e.after, &e.zone, &e.room)) {
+            layer.push_back(e);
+        }
+    }
+    fclose(f);
+    return true;
+}
+
+// Called once per frame (also headless): writes the layer's room edits when
+// their room's data is (re)loaded, and its other edits once they resolve.
+void layer_tick()
+{
+    if (layer.empty()) {
+        return;
+    }
+    if (!globalsApplied) {
+        int pending = 0;
+        for (const Edit& e : layer) {
+            if (e.zone < 0) {
+                Location loc;
+                if (resolve_path(e.path, &loc) && write_raw(loc, e.after)) {
+                    SDL_Log("edits: %s = %llu", e.path.c_str(), (unsigned long long)e.after);
+                } else {
+                    ++pending;
+                }
+            }
+        }
+        globalsApplied = pending == 0;
+    }
+    long zone = current("vs_battle_spawnPoint.zndId"), room = current("vs_battle_spawnPoint.mpdId");
+    Location data;
+    uint64_t dataAddr = 0;
+    std::string chests = std::string(kRoomPrefix) + ".section13";
+    if (zone < 0 || !resolve_path(chests + "[0]", &data)) {
+        return; // no room data yet
+    }
+    dataAddr = data.addr;
+    if (zone == appliedZone && room == appliedRoom && dataAddr == appliedData) {
+        return;
+    }
+    appliedZone = zone;
+    appliedRoom = room;
+    appliedData = dataAddr;
+    for (const Edit& e : layer) {
+        if (e.zone == zone && e.room == room) {
+            Location loc;
+            bool ok = resolve_path(e.path, &loc) && write_raw(loc, e.after);
+            SDL_Log("edits: room %ld/%ld: %s = %llu%s", zone, room, e.path.c_str(), (unsigned long long)e.after,
+                ok ? "" : " (not found)");
+        }
+    }
 }
 
 void edits_undo()

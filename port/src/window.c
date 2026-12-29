@@ -15,6 +15,7 @@
 #include "pc_clock.h"
 #include "pc_editor.h"
 #include "pc_gpu.h"
+#include "pc_iso9660.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
 #include "pc_state.h"
@@ -122,6 +123,24 @@ static const PadBinding padBindings[] = {
     { SDL_GAMEPAD_BUTTON_BACK, PC_BTN_SELECT },
 };
 
+/* For the editor: a whole file of the disc, in a malloc'd buffer. */
+static uint32_t read_disc_file(const char* path, void** data)
+{
+    uint32_t lba, size;
+    void* buf;
+    *data = NULL;
+    if (!pc_iso_find(path, &lba, &size) || size == 0 || size > (64u << 20)) {
+        return 0;
+    }
+    buf = malloc(size);
+    if (buf == NULL || !pc_iso_read(lba, size, 0, buf, size)) {
+        free(buf);
+        return 0;
+    }
+    *data = buf;
+    return size;
+}
+
 int pc_window_open(void)
 {
     /* Keep the default Ctrl-C/SIGTERM behaviour: SDL's handlers would only
@@ -148,7 +167,7 @@ int pc_window_open(void)
     }
     pc_log("window: %s renderer", SDL_GetRendererName(renderer));
     {
-        PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown };
+        PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown, read_disc_file };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {

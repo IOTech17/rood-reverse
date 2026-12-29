@@ -12,6 +12,7 @@
 #include "pc_state.h"
 #include "pc_timing.h"
 #include "pc_window.h"
+#include "pc_editor.h"
 #include <execinfo.h>
 #include <limits.h>
 #include <signal.h>
@@ -241,6 +242,7 @@ static void usage(const char* argv0)
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
         "  --editor           open the editor (F1) at start\n"
+        "  --edits FILE       apply saved editor edits (room edits each time their room loads)\n"
         "  --window-shot F FILE  save the whole window (editor included) at frame F (PPM)\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
         "                     on its input (reproducible tests), at full CPU speed\n"
@@ -434,6 +436,7 @@ static void apply_presses(long frame)
 }
 static PC_HOST const char* vramDumpPath; /* --dump-vram: written when exiting */
 static long framesShown; /* machine state: a loaded state continues its count */
+static PC_HOST int editsLoaded; /* --edits */
 
 long pc_frames_shown(void) { return framesShown; }
 
@@ -559,6 +562,9 @@ static PC_NO_CANARY void present_frame(void)
     if (pressCount > 0) {
         apply_presses(framesShown);
     }
+    if (editsLoaded) {
+        pc_editor_tick(); /* before the bot reads the frame's state */
+    }
     if (botState != NULL) {
         bot_exchange(framesShown); /* the bot's buttons win over --press */
     }
@@ -638,6 +644,12 @@ int main(int argc, char** argv)
             return 0;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = 1;
+        } else if (strcmp(argv[i], "--edits") == 0 && i + 1 < argc) {
+            if (!pc_editor_load_edits(argv[++i])) {
+                fprintf(stderr, "--edits: cannot read %s\n", argv[i]);
+                return 2;
+            }
+            editsLoaded = 1;
         } else if (strcmp(argv[i], "--editor") == 0) {
             pc_window_open_editor_at_start();
         } else if (strcmp(argv[i], "--window-shot") == 0 && i + 2 < argc) {
