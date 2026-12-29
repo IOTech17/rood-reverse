@@ -380,6 +380,7 @@ def grimoire_known(item, learned):
                 a += 1
     return a in learned
 MISC_TIMEOUT = 2400
+MISC_TRIES = 3
 
 
 def x_name(weapon):
@@ -502,6 +503,7 @@ class Bot:
         self.room_job = None       # make_room: disassembling a weapon
         self.misc_job = None       # misc_room: discarding a known grimoire
         self.misc_failed = set()   # items misc_room could not discard
+        self.misc_tries = {}       # item: failed misc_room attempts
         self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
         self.fight_target = None   # slot of the enemy the fight aims at
@@ -1873,7 +1875,12 @@ class Bot:
                 return buttons("cross") if frame % 30 == 0 else 0  # back to the field
             ok = item not in ids
             if not ok:
-                self.misc_failed.add(item)
+                # Given up after MISC_TRIES (grimoire 393 timed out once a run,
+                # its read cut short by a fight's menus; one try left it in
+                # the bag for good).
+                self.misc_tries[item] = self.misc_tries.get(item, 0) + 1
+                if self.misc_tries[item] >= MISC_TRIES:
+                    self.misc_failed.add(item)
             self.log(frame, "item %d: %s" % (item, ("read" if job.get("use") else "discarded")
                                              if ok else "failed"))
             self.misc_job = None
@@ -1905,6 +1912,13 @@ class Bot:
                 job["phase"], job["press"] = "row", frame + 30
                 return 0
             return press("left") if 31 in rows and 21 in rows else 0
+        if ph == "close":
+            # Out to the field, then the ITEMS menu afresh (the list left by
+            # the sphere took no Circle: no actions came up).
+            if s.get("ui") == UI_FREE:
+                job["phase"] = "open"
+                return 0
+            return press("cross")
         if ph == "row":
             if ml is None:
                 return 0
@@ -1934,6 +1948,13 @@ class Bot:
                 # (the game keeps a grimoire whose spell is known): discard.
                 job["use"], job["phase"] = False, "action"
                 return 0
+            if s.get("ui") == UI_TARGET and job.get("use"):
+                # The target sphere, not a lesson (393 Grimoire Exsorcer,
+                # Exorcism: Circle at no one for 2500 frames, three times a
+                # run): out of it, then discard it.
+                self.log(frame, "item %d opens the target sphere: discarding it" % item)
+                job["use"], job["phase"], job["t0"] = False, "close", frame
+                return press("cross")
             # A message or a Yes/No may follow: Circle through it.
             return press("circle") if s.get("ui") != UI_FREE else 0
         if ph == "confirm":
