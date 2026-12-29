@@ -1253,6 +1253,11 @@ class Navigator:
         gates = {(o[0], o[1]) for o in room.lockdoors if o[2] not in (1, 3)
                  or o[3] in self.items
                  or (o[3] + 0x1B6 < len(self.flags or []) and self.flags[o[3] + 0x1B6])}
+        if room.key == self.last_room:
+            # Refused DOOR_REFUSALS times this visit: not a way through
+            # (real2 32/4: the gate (3,9) on the path to an exit, given up
+            # 2342 times in 180000 frames; failed_doors only drops exits).
+            gates -= {t for t, n in self.door_refused.items() if n >= DOOR_REFUSALS}
         for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
             nxt = (x + dx, z + dz)
             if nxt in levers:
