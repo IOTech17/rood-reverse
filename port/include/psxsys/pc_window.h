@@ -12,3 +12,9 @@ void pc_window_present(void);
 void pc_window_poll_input(void);
 
 void pc_window_close(void);
+
+/* --editor: the editor (F1) is open from the first frame. */
+void pc_window_open_editor_at_start(void);
+
+/* --window-shot FRAME FILE: saves the whole window (PPM) at that frame. */
+void pc_window_shot_at(long frame, const char* path);

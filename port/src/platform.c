@@ -240,6 +240,8 @@ static void usage(const char* argv0)
         "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
         "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
+        "  --editor           open the editor (F1) at start\n"
+        "  --window-shot F FILE  save the whole window (editor included) at frame F (PPM)\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
         "                     on its input (reproducible tests), at full CPU speed\n"
         "  --fast             with --deterministic: test mode that skips drawing\n"
@@ -636,6 +638,11 @@ int main(int argc, char** argv)
             return 0;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = 1;
+        } else if (strcmp(argv[i], "--editor") == 0) {
+            pc_window_open_editor_at_start();
+        } else if (strcmp(argv[i], "--window-shot") == 0 && i + 2 < argc) {
+            pc_window_shot_at(atol(argv[i + 1]), argv[i + 2]);
+            i += 2;
         } else if (strcmp(argv[i], "--deterministic") == 0) {
             deterministic = 1;
         } else if (strcmp(argv[i], "--fast") == 0) {

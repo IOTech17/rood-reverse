@@ -1,0 +1,52 @@
+/* In-game editor (F1), a Dear ImGui overlay over the SDL3 window.
+ *
+ * Built as its own shared library (port/editor): its state (Dear ImGui's
+ * context, C++ statics) then lives outside the executable's .data/.bss, so
+ * save states never write or overwrite it. The executable only calls this C
+ * interface, and gives the editor what it may look at through PcEditorHost
+ * (no symbol of the executable is used by the library).
+ *
+ * The editor is a front end: it must not change the game unless the user
+ * edits something. Closed, it draws nothing and takes no input.
+ */
+#pragma once
+
+#include <SDL3/SDL.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The library is built with hidden symbols: only this interface is exported. */
+#define PC_EDITOR_API __attribute__((visibility("default")))
+
+typedef struct PcEditorHost {
+    const uint16_t* vram;  /* PC_VRAM_W x PC_VRAM_H, 16-bit PS1 pixels */
+    int vramW, vramH;
+    long (*frame)(void);   /* frames shown since boot */
+} PcEditorHost;
+
+/* 0 if the editor cannot start (the game runs without it). */
+PC_EDITOR_API int pc_editor_init(SDL_Window* window, SDL_Renderer* renderer, const PcEditorHost* host);
+PC_EDITOR_API void pc_editor_shutdown(void);
+
+/* Every window event goes here first. Returns 1 when the editor took it and
+ * the game must not see it (F1, mouse over the editor, text typing). Key
+ * releases are never taken, so no game button stays held. */
+PC_EDITOR_API int pc_editor_event(const SDL_Event* e);
+
+PC_EDITOR_API int pc_editor_is_open(void);
+PC_EDITOR_API void pc_editor_set_open(int open);
+
+/* 1 while the editor holds the game at this frame (Pause). A Step request
+ * returns 0 once, so exactly one frame runs. */
+PC_EDITOR_API int pc_editor_hold(void);
+
+/* While open: draws the whole window (dock space, the game picture as a
+ * panel, the tools). game is the frame's texture (w x h). Does not present. */
+PC_EDITOR_API void pc_editor_render(SDL_Texture* game, int w, int h);
+
+#ifdef __cplusplus
+}
+#endif

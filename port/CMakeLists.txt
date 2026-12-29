@@ -6,9 +6,10 @@ cmake_minimum_required(VERSION 3.25)
 option(VS_PORT_M32 "Build as 32-bit x86" ON)
 if(VS_PORT_M32)
     set(CMAKE_C_FLAGS_INIT "-m32")
+    set(CMAKE_CXX_FLAGS_INIT "-m32")
     set(CMAKE_EXE_LINKER_FLAGS_INIT "-m32")
 endif()
-project(VagrantStoryPC C)
+project(VagrantStoryPC C CXX)
 if(VS_PORT_M32)
     # Also as explicit options: CMAKE_C_FLAGS_INIT is ignored when the user
     # sets CMAKE_C_FLAGS or the cache already holds it.
@@ -144,7 +145,24 @@ target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall -Wextra
 # SDL3 (32-bit): window and input. Point CMAKE_PREFIX_PATH at a 32-bit SDL3
 # install, e.g. -DCMAKE_PREFIX_PATH=$HOME/.local/opt/sdl3-32.
 find_package(SDL3 REQUIRED CONFIG COMPONENTS SDL3-shared)
-target_link_libraries(vagrantstory PRIVATE m SDL3::SDL3)
+target_link_libraries(vagrantstory PRIVATE m SDL3::SDL3 vs_editor)
+
+# The editor (F1): Dear ImGui and its tools, in their own shared library so
+# that their state is outside the executable's .data/.bss (save states).
+file(GLOB EDITOR_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/editor/*.cpp)
+add_library(vs_editor SHARED ${EDITOR_SRC}
+    editor/imgui/imgui.cpp editor/imgui/imgui_draw.cpp editor/imgui/imgui_tables.cpp
+    editor/imgui/imgui_widgets.cpp editor/imgui/backends/imgui_impl_sdl3.cpp
+    editor/imgui/backends/imgui_impl_sdlrenderer3.cpp)
+target_include_directories(vs_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/editor/imgui
+    ${CMAKE_CURRENT_SOURCE_DIR}/editor ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys)
+target_compile_features(vs_editor PRIVATE cxx_std_17)
+target_compile_options(vs_editor PRIVATE -O2 -fPIC -fvisibility=hidden -fstack-protector-strong)
+target_compile_definitions(vs_editor PRIVATE "IMGUI_IMPL_API=" "PC_EDITOR_BUILD")
+target_link_libraries(vs_editor PRIVATE SDL3::SDL3)
+if(VS_GLIBC32_DIR)
+    target_link_options(vs_editor PRIVATE -B${VS_GLIBC32_DIR} -L${VS_GLIBC32_DIR})
+endif()
 target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
     -Wl,-z,relro,-z,now,-z,noexecstack
     -Wl,--defsym=vs_scratch=0x1F800000

@@ -12,12 +12,15 @@
  *   (Escape is deliberately not bound to quit: players press it to cancel).
  */
 #include "pc_window.h"
+#include "pc_clock.h"
+#include "pc_editor.h"
 #include "pc_gpu.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
 #include "pc_state.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #define WINDOW_SCALE   3   /* initial size: 320x240 * 3 */
@@ -40,6 +43,39 @@ static void draw_sharp(int w, int h);
 static PC_HOST uint8_t* rgb; /* display snapshot, heap (see the 24-bit window check) */
 static PC_HOST uint16_t keyboardButtons;
 static PC_HOST SDL_Gamepad* gamepads[4];
+static PC_HOST int editorAtStart;
+
+void pc_window_open_editor_at_start(void) { editorAtStart = 1; }
+
+/* --window-shot: the whole window (editor included) saved at one frame. */
+static PC_HOST long shotFrame = -1;
+static PC_HOST const char* shotPath;
+
+void pc_window_shot_at(long frame, const char* path)
+{
+    shotFrame = frame;
+    shotPath = path;
+}
+
+static void save_window_shot(void)
+{
+    SDL_Surface* s = SDL_RenderReadPixels(renderer, NULL);
+    SDL_Surface* rgb24 = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24) : NULL;
+    FILE* f = rgb24 ? fopen(shotPath, "wb") : NULL;
+    if (f != NULL) {
+        int y;
+        fprintf(f, "P6\n%d %d\n255\n", rgb24->w, rgb24->h);
+        for (y = 0; y < rgb24->h; ++y) {
+            fwrite((const uint8_t*)rgb24->pixels + (size_t)y * rgb24->pitch, 3, (size_t)rgb24->w, f);
+        }
+        fclose(f);
+        pc_log("window: frame %ld saved to %s", shotFrame, shotPath);
+    } else {
+        pc_log("window: cannot save %s: %s", shotPath, SDL_GetError());
+    }
+    SDL_DestroySurface(rgb24);
+    SDL_DestroySurface(s);
+}
 
 typedef struct {
     SDL_Scancode key;
@@ -111,6 +147,14 @@ int pc_window_open(void)
         pc_fatal("window: out of memory");
     }
     pc_log("window: %s renderer", SDL_GetRendererName(renderer));
+    {
+        PcEditorHost host = { &pc_vram[0][0], PC_VRAM_W, PC_VRAM_H, pc_frames_shown };
+        if (!pc_editor_init(window, renderer, &host)) {
+            pc_log("window: the editor (F1) is not available");
+        } else if (editorAtStart) {
+            pc_editor_set_open(1);
+        }
+    }
     /* Every exit path (window closed, --max-frames) shuts SDL down cleanly. */
     atexit(pc_window_close);
     return 1;
@@ -203,6 +247,9 @@ void pc_window_poll_input(void)
         return;
     }
     while (SDL_PollEvent(&e)) {
+        if (pc_editor_event(&e)) {
+            continue;
+        }
         switch (e.type) {
         case SDL_EVENT_QUIT:
             pc_log("window: closed");
@@ -227,15 +274,35 @@ void pc_window_poll_input(void)
     pc_pad_set_buttons((uint16_t)(keyboardButtons | gamepad_buttons()));
 }
 
+/* Shows the frame: the game picture alone, or the editor (F1) with the
+ * picture in its Game panel. */
+static void show_frame(int w, int h)
+{
+    int editor = pc_editor_is_open();
+    /* The editor draws in window pixels; the game alone in the 4:3 area. */
+    SDL_SetRenderLogicalPresentation(renderer, editor ? 0 : LOGICAL_W, editor ? 0 : LOGICAL_H,
+        editor ? SDL_LOGICAL_PRESENTATION_DISABLED : SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    if (editor) {
+        pc_editor_render(texture, w, h);
+    } else if (texture != NULL) {
+        draw_sharp(w, h);
+    }
+    if (shotPath != NULL && pc_frames_shown() == shotFrame) {
+        save_window_shot();
+        shotPath = NULL;
+    }
+    SDL_RenderPresent(renderer);
+}
+
 void pc_window_present(void)
 {
-    int w, h;
+    int w = texW, h = texH;
     if (window == NULL) {
         return;
     }
     pc_window_poll_input();
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    SDL_RenderClear(renderer);
     if (pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0) {
         if (texture == NULL || w != texW || h != texH) {
             SDL_DestroyTexture(texture);
@@ -250,9 +317,19 @@ void pc_window_present(void)
             texH = h;
         }
         SDL_UpdateTexture(texture, NULL, rgb, w * 3);
-        draw_sharp(w, h);
     }
-    SDL_RenderPresent(renderer);
+    show_frame(w, h);
+    /* Pause in the editor: the game waits here, at a frame boundary, with
+     * the host clock stopped so it resumes without catching up. */
+    if (pc_editor_hold()) {
+        int64_t heldAt = pc_clock_ns();
+        while (pc_editor_hold()) {
+            pc_window_poll_input();
+            show_frame(texW, texH);
+            SDL_Delay(15);
+        }
+        pc_clock_resume(heldAt);
+    }
 }
 
 /* Draws the game texture (w x h) into the 4:3 area with sharp-bilinear
@@ -307,6 +384,7 @@ void pc_window_close(void)
     if (window == NULL) {
         return;
     }
+    pc_editor_shutdown();
     for (i = 0; i < SDL_arraysize(gamepads); ++i) {
         if (gamepads[i] != NULL) {
             SDL_CloseGamepad(gamepads[i]);
