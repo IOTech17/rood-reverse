@@ -80,6 +80,7 @@ DEGENERATE, DEGENERATE_MP = 0x36, 7
 # the chest's sphere entry (actor 0x20 | its index; 146C.c func_8006CE70
 # clears the lock with a (RISK + 150) * 100 / 256 % chance), then Cross.
 UNLOCK, UNLOCK_MP, UNLOCK_TRIES = 0x5C, 3, 10
+GRIMOIRE_CLEF = 446     # teaches Unlock; read at such a chest (its sphere needs one)
 UNLOCK_NEAR = 1         # tiles from the chest to cast from (its stand: facing it)
 UNLOCK_WAIT = 400       # frames for one cast (list, sphere, effect)
 UNLOCK_DRAWN = 30       # frames for the weapon to come out before L2+Square
@@ -511,7 +512,8 @@ class Bot:
         self.room_job = None       # make_room: disassembling a weapon
         self.misc_job = None       # misc_room: discarding a known grimoire
         self.misc_failed = set()   # items misc_room could not discard
-        self.misc_tries = {}       # item: failed misc_room attempts
+        self.misc_tries = {}
+        self.misc_targeted = set()  # grimoires whose spell needs a target (kept, used at one)       # item: failed misc_room attempts
         self.room_done = False     # nothing (more) to disassemble
         self.equip_given_up = set()
         self.fight_target = None   # slot of the enemy the fight aims at
@@ -1858,7 +1860,7 @@ class Bot:
                 return None  # (48/21: between the two Faerie Wing jumps)
             learned = set(s.get("learned") or [])
             spare = [i for i in ids if (grimoire_known(i, learned) or i in self.boost_given_up)
-                     and i not in self.misc_failed]
+                     and i not in self.misc_failed and i not in self.misc_targeted]
             use = False
             if not spare:
                 # Nothing known to spare: read a grimoire (im4, god track:
@@ -1866,7 +1868,8 @@ class Bot:
                 # the bag filled, 56/10's chest held the Marigold Sigil,
                 # which the game will not leave behind: "You cannot discard
                 # Marigold Sigil", END and back for 100000+ frames).
-                spare = [i for i in ids if i in GRIMOIRES and i not in self.misc_failed]
+                spare = [i for i in ids if i in GRIMOIRES and i not in self.misc_failed
+                         and i not in self.misc_targeted]
                 use = True
             if not spare:
                 return None
@@ -1924,12 +1927,17 @@ class Bot:
                 return 0
             return press("left") if 31 in rows and 21 in rows else 0
         if ph == "close":
-            # Out to the field, then the ITEMS menu afresh (the list left by
-            # the sphere took no Circle: no actions came up).
+            # Out to the field (kept: done), else the ITEMS menu afresh.
             if s.get("ui") == UI_FREE:
+                if job.get("keep"):
+                    self.misc_job = None
+                    return 0
                 job["phase"] = "open"
                 return 0
             return press("cross")
+        if ph == "aimed":
+            # Cast at the target: the grimoire goes when the spell plays.
+            return press("circle") if s.get("ui") not in (UI_FREE, UI_TARGET, None) else 0
         if ph == "row":
             if ml is None:
                 return 0
@@ -1960,12 +1968,26 @@ class Bot:
                 job["use"], job["phase"] = False, "action"
                 return 0
             if s.get("ui") == UI_TARGET and job.get("use"):
-                # The target sphere, not a lesson (393 Grimoire Exsorcer,
-                # Exorcism: Circle at no one for 2500 frames, three times a
-                # run): out of it, then discard it.
-                self.log(frame, "item %d opens the target sphere: discarding it" % item)
-                job["use"], job["phase"], job["t0"] = False, "close", frame
-                return press("cross")
+                # Reading a grimoire casts its spell once: a targeted one
+                # opens the sphere (446 Grimoire Clef, Unlock: a chest bound
+                # by magic; 393 Grimoire Exsorcer, Exorcism: the undead).
+                # Aimed at its target, else out of it and kept (discarded,
+                # Clef took Unlock away for good: no other in the game).
+                sphere = s.get("sphere") or [0, [], 255]
+                sel = sphere[2] if len(sphere) > 2 else sphere[0]
+                want = job.get("target")
+                if want is None or (sel != 255 and not any(e[0] == want for e in sphere[1])):
+                    self.log(frame, "item %d opens the target sphere%s: kept for a target" % (
+                        item, "" if want is None else " without its target %d (%s)" % (want, sphere[1])))
+                    self.misc_targeted.add(item)
+                    job["phase"], job["keep"] = "close", True
+                    return press("cross")
+                if sel == 255 or sel >= len(sphere[1]):
+                    return 0  # the list still opening
+                if sphere[1][sel][0] != want:
+                    return press("down")
+                job["aimed"] = frame
+                return press("circle", "aimed")
             # A message or a Yes/No may follow: Circle through it.
             return press("circle") if s.get("ui") != UI_FREE else 0
         if ph == "confirm":
@@ -3108,7 +3130,14 @@ class Bot:
                     self.unlock_ready = (tuple(s.get("room") or ()), found[1][5])
                     self.log(frame, "chest %d is bound by magic: Unlock next" % found[1][5])
                 else:
-                    self.nav.give_up_chest(s, frame, "does not open (magic lock?)")
+                    # Why, from its lock (bot_state chests: 1 key, 2 magic, 3 locked).
+                    x, z = s["pos"][0] // TILE, s["pos"][2] // TILE
+                    lock = next((c[8:10] for c in self.room_chests(s) if len(c) >= 10
+                                 and max(abs(c[0] - x), abs(c[1] - z)) <= 1), None)
+                    why = ("locked with item %d" % lock[1] if lock and lock[0] == 1 else
+                           "bound by magic (Unlock not known)" if lock and lock[0] == 2 else
+                           "does not open (lock %s)" % (lock and lock[0]))
+                    self.nav.give_up_chest(s, frame, why)
             return buttons("circle") if t >= CHEST_MSG_WAIT and t % 30 == 0 else 0
         if ui != UI_CHEST or s.get("menu") != MENU_NONE:
             self.chest_wait = None
@@ -3513,8 +3542,9 @@ class Bot:
         """(index, chest) of a chest near Ashley sealed by magic that Unlock
         may open, or None."""
         learned = set(s.get("learned") or [])
-        if (UNLOCK not in learned or (s.get("mp") or [0])[0] < UNLOCK_MP or "pos" not in s
-                or s.get("status", 0) & SILENT):
+        clef = GRIMOIRE_CLEF in [i for i, _ in s.get("items") or []]
+        if "pos" not in s or not (clef or (UNLOCK in learned and (s.get("mp") or [0])[0] >= UNLOCK_MP
+                                           and not s.get("status", 0) & SILENT)):
             return None
         x, z = s["pos"][0] // TILE, s["pos"][2] // TILE
         room = tuple(s.get("room") or ())
@@ -3541,6 +3571,14 @@ class Bot:
             self.unlock_ready = None
             if self.unlock_tries.get(key, 0) >= UNLOCK_TRIES - 1:
                 self.nav.give_up_chest(s, frame, "still bound by magic after %d Unlocks" % UNLOCK_TRIES)
+            if UNLOCK not in set(s.get("learned") or []) and self.misc_job is None:
+                # Not learned yet: read Grimoire Clef at the chest (its
+                # spell cast once there teaches it).
+                self.unlock_tries[key] = self.unlock_tries.get(key, 0) + 1
+                self.misc_job = {"item": GRIMOIRE_CLEF, "t0": frame, "press": frame, "phase": "open",
+                                 "use": True, "target": 0x20 | j}
+                self.log(frame, "chest %d bound by magic: reading Grimoire Clef at it" % c[5])
+                return None
             self.unlock_tries[key] = self.unlock_tries.get(key, 0) + 1
             learned = set(s.get("learned") or [])
             row = sum(1 for x in SORCERER_SPELLS[:SORCERER_SPELLS.index(UNLOCK)] if x in learned)
