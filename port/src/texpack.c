@@ -202,17 +202,32 @@ static unsigned load(const char* name, int tw, int h)
     }
     gl_GenTextures(1, &tex);
     gl_BindTexture(GL_TEXTURE_2D, tex);
-    {
-        GLint filter = rgba->w == tw && rgba->h == h ? GL_NEAREST : GL_LINEAR;
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-    }
+    int sharp = tw == 0 || (rgba->w == tw && rgba->h == h);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sharp ? GL_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sharp ? GL_NEAREST : GL_LINEAR);
     gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     gl_PixelStorei(GL_UNPACK_ALIGNMENT, 4);
     gl_PixelStorei(GL_UNPACK_ROW_LENGTH, rgba->pitch / 4);
     gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rgba->w, rgba->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba->pixels);
     gl_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (!sharp) {
+        /* Filtered: mipmaps and the GPU's highest anisotropy (GL 4.6 or
+         * EXT_texture_filter_anisotropic, same enums; 0 when neither). */
+        GLfloat aniso = 0;
+        gl_GenerateMipmap(GL_TEXTURE_2D);
+        gl_GetFloatv(0x84FF /* MAX_TEXTURE_MAX_ANISOTROPY */, &aniso);
+        while (gl_GetError() != GL_NO_ERROR) {
+        }
+        if (aniso > 1) {
+            static PC_HOST int told;
+            gl_TexParameterf(GL_TEXTURE_2D, 0x84FE /* TEXTURE_MAX_ANISOTROPY */, aniso);
+            if (!told) {
+                told = 1;
+                pc_log("texpack: larger images: mipmaps, anisotropic filtering x%g", (double)aniso);
+            }
+        }
+    }
     pc_log("texpack: loaded %s.png (%dx%d)", name, rgba->w, rgba->h);
     SDL_DestroySurface(rgba);
     return tex;

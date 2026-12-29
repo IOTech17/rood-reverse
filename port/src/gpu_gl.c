@@ -349,6 +349,7 @@ static const char* const drawFs =
     "}\n"
     "vec3 rgb8(uint w) { return vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u)) * 8.0; }\n"
     "void main() {\n"
+    "    vec2 duvX = dFdx(uv), duvY = dFdy(uv);\n" /* before any discard: for the pack's mipmaps */
     "    vec3 c = floor(col + 0.001);\n"
     "    uint mask = fInfo.w;\n"
     "    if (fInfo.x != 0u) {\n"
@@ -382,7 +383,7 @@ static const char* const drawFs =
     "        if (fInfo.x >= 3u) {\n" /* the pack's colours at the texel's place in its upload */
     "            int k = fInfo.z == 0u ? 4 : fInfo.z == 1u ? 2 : 1;\n"
     "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv - floor(uv + 0.001), 0.002, 0.998);\n"
-    "            vec4 r = texture(repTex, (a - vec2(fRep.xy)) / vec2(fRep.zw));\n"
+    "            vec4 r = textureGrad(repTex, (a - vec2(fRep.xy)) / vec2(fRep.zw), duvX / vec2(fRep.zw), duvY / vec2(fRep.zw));\n"
     "            if (r.a < 0.5) discard;\n"
     "            vec3 c8 = r.rgb * 255.0;\n"
     "            if (fInfo.x == 4u) {\n" /* painted for another palette: tinted by this one */
