@@ -286,6 +286,7 @@ class Disc:
         self.f = open(path, "rb")
         pvd = self.sector(16)
         root = self.listdir(struct.unpack_from("<I", pvd, 158)[0], struct.unpack_from("<I", pvd, 166)[0])
+        self.root = root
         self.map = self.listdir(*root["MAP"])
 
     def sector(self, n):
@@ -303,6 +304,12 @@ class Disc:
                 out[name] = (struct.unpack_from("<I", d, p + 2)[0], struct.unpack_from("<I", d, p + 10)[0])
                 p += d[p]
         return out
+
+    def has_media(self, kind, number):
+        """Whether the disc has that music, effect or sound file."""
+        folder, name = {"music": ("MUSIC", "MUSIC%03d.DAT"), "effect": ("EFFECT", "E%03d.P"),
+                        "file": ("SE", "SEP%05d.DAT")}[kind]
+        return name % number in self.listdir(*self.root[folder])
 
     def read(self, lba, size):
         return b"".join(self.sector(lba + k) for k in range((size + 2047) // 2048))[:size]

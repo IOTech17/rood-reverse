@@ -165,21 +165,39 @@ bool builder_picking();
 // (room.cpp).
 std::string item_label(const PcEditorHost& host, long id);
 extern const char* const kBuilder;
+// Each frame, before the windows: opens the recipe, ends "Apply now".
+void builder_tick(const PcEditorHost& host);
+// Its "Apply now" button and status line, for the Scripts window.
+void builder_apply_ui(const PcEditorHost& host);
+void builder_status(const PcEditorHost& host);
+// The open mod's changes to room scripts: script -1 is the entry script; at
+// is a command's offset, or a text's number. nullptr: not changed. Setting
+// the game's own value takes the change out.
+struct ScriptPlace {
+    long zone, room;
+    int script, at;
+};
+const int* script_setting(const ScriptPlace& p, const std::string& key);
+void script_setting_change(const ScriptPlace& p, const std::string& command, const std::string& key, int v, int own);
+const std::string* script_text(const ScriptPlace& p);
+void script_text_change(const ScriptPlace& p, const std::string& text, const std::string& own);
 // Shared with the other windows (builder.cpp): a shell-quoted string, the
-// path of a port/tools script next to modbuild.py ("" if not found), the
-// room Ashley is in, and the open mod's built files ("" if none).
+// path of a port/tools script next to modbuild.py ("" if not found), and the
+// room Ashley is in.
 std::string shell_quoted(const std::string& s);
 std::string port_tool(const char* name);
 bool room_now(long* zone, long* room);
-std::string builder_game_dir();
 // A tile's floor height (markers.cpp), fallback when off the map.
 int floor_height(int tx, int tz, int fallback);
 
 // Scripts (scripts.cpp): the room's event triggers and scripts, decoded by
-// port/tools/scripttool.py; trigger tiles drawn over the Game panel.
+// port/tools/scripttool.py, their settings and texts changed in the open
+// mod; trigger tiles drawn over the Game panel.
 void scripts_window(bool* show, const PcEditorHost& host);
 void scripts_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
 extern const char* const kScripts;
+// QA (builder.cpp tokens scriptset:, scripttext:): false while the room is read.
+bool scripts_test_edit(const char* token);
 // QA: moves actor i to a game-picture point as a drag would.
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy);
 

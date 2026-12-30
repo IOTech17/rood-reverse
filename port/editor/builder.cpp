@@ -53,6 +53,11 @@ struct Step {
     std::map<std::pair<int, int>, int> cells; // paint: sub-cell (x/32, z/32) -> world y, or kWall
     // chest equipment: slot name -> { zone, room, chest, catalogue slot index } (zone -1: empty)
     std::map<std::string, std::vector<int>> equip;
+    int script = 0, scriptAt = 0;         // script-set, script-text: -1 the entry script; the command's
+                                          // offset, or the text's number
+    std::string command;                  // script-set: the command's name in recipes
+    std::map<std::string, int> settings;  // script-set
+    std::string text;                     // script-text
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
     int turn = 0;                      // copy, model: degrees, 0/90/180/270
@@ -186,6 +191,12 @@ std::string json_string(const std::string& s)
 {
     std::string out = "\"";
     for (char c : s) {
+        if ((unsigned char)c < 0x20) { // a script text's new lines and pages
+            char u[8];
+            snprintf(u, sizeof u, "\\u%04x", c);
+            out += c == '\n' ? "\\n" : u;
+            continue;
+        }
         if (c == '"' || c == '\\') {
             out += '\\';
         }
@@ -219,7 +230,7 @@ bool save_recipe()
         char head[64];
         snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
         j += head;
-        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors, chests, paint;
+        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors, chests, paint, scripts;
         for (const Step& s : steps) {
             if (s.kind == "music" || s.zone != rooms[ri].first || s.room != rooms[ri].second) {
                 continue;
@@ -228,6 +239,23 @@ bool save_recipe()
             if (s.kind == "spawn-remove") {
                 snprintf(b, sizeof b, "%s%d", spawnRemoves.empty() ? "" : ", ", s.spawn);
                 spawnRemoves += b;
+                continue;
+            }
+            if (s.kind == "script-set" || s.kind == "script-text") {
+                scripts += (scripts.empty() ? "\n    {\"script\": " : ",\n    {\"script\": ")
+                    + (s.script < 0 ? std::string("\"entry\"") : std::to_string(s.script));
+                if (s.kind == "script-text") {
+                    scripts += ", \"text\": " + std::to_string(s.scriptAt) + ", \"to\": " + json_string(s.text) + "}";
+                    continue;
+                }
+                scripts += ", \"at\": " + std::to_string(s.scriptAt) + ", \"command\": " + json_string(s.command)
+                    + ", \"set\": {";
+                bool first = true;
+                for (const auto& v : s.settings) {
+                    scripts += (first ? "" : ", ") + json_string(v.first) + ": " + std::to_string(v.second);
+                    first = false;
+                }
+                scripts += "}}";
                 continue;
             }
             if (s.kind == "paint") {
@@ -335,6 +363,9 @@ bool save_recipe()
         if (!paint.empty()) {
             j += ",\n   \"paint\": " + paint;
         }
+        if (!scripts.empty()) {
+            j += ",\n   \"scripts\": [" + scripts + "]";
+        }
         if (!spawnRemoves.empty() || !spawnCopies.empty()) {
             j += ",\n   \"spawns\": {\"remove\": [" + spawnRemoves + "], \"copy\": [" + spawnCopies + "]}";
         }
@@ -420,6 +451,17 @@ bool parse(const char*& p, Json& out)
         for (++p; *p && *p != '"'; ++p) {
             if (*p == '\\' && p[1]) {
                 ++p;
+                unsigned u;
+                if (*p == 'u' && sscanf(p + 1, "%4x", &u) == 1 && strnlen(p, 5) == 5) {
+                    char utf8[5] = {};
+                    SDL_UCS4ToUTF8(u, utf8);
+                    out.str += utf8;
+                    p += 4;
+                    continue;
+                }
+                const char* esc = strchr("n\nt\tr\rf\fb\b", *p);
+                out.str += esc != nullptr && *p >= 'a' ? esc[1] : *p;
+                continue;
             }
             out.str += *p;
         }
@@ -545,6 +587,32 @@ void load_recipe()
                         s.items[k][0] = pair.items.size() > 0 ? (int)pair.items[0].num : 0;
                         s.items[k][1] = pair.items.size() > 1 ? (int)pair.items[1].num : 1;
                     }
+                }
+                steps.push_back(s);
+            }
+        }
+        if (const Json* sc = room.get("scripts")) {
+            for (const Json& c : sc->items) {
+                const Json *which = c.get("script"), *at = c.get("at"), *command = c.get("command"), *set = c.get("set"),
+                           *text = c.get("text"), *to = c.get("to");
+                Step s = base;
+                if (which == nullptr) {
+                    continue;
+                }
+                s.script = which->type == Json::STR ? -1 : (int)which->num;
+                if (text != nullptr && to != nullptr) {
+                    s.kind = "script-text";
+                    s.scriptAt = (int)text->num;
+                    s.text = to->str;
+                } else if (at != nullptr && command != nullptr && set != nullptr) {
+                    s.kind = "script-set";
+                    s.scriptAt = (int)at->num;
+                    s.command = command->str;
+                    for (size_t k = 0; k < set->keys.size(); ++k) {
+                        s.settings[set->keys[k]] = (int)set->items[k].num;
+                    }
+                } else {
+                    continue;
                 }
                 steps.push_back(s);
             }
@@ -1038,6 +1106,21 @@ std::string step_text(const Step& s)
     } else if (s.kind == "paint") {
         snprintf(b, sizeof b, "Room %d/%d: walk map painted, %d sub-cells", s.zone, s.room, (int)s.cells.size());
         return b;
+    } else if (s.kind == "script-set" || s.kind == "script-text") {
+        std::string out = s.script < 0 ? "entry script" : "script " + std::to_string(s.script);
+        if (s.kind == "script-text") {
+            out += ", text " + std::to_string(s.scriptAt) + ": " + s.text;
+            for (char& c : out) {
+                c = (unsigned char)c < 0x20 ? ' ' : c;
+            }
+        } else {
+            out += ", " + s.command + ":";
+            for (const auto& v : s.settings) {
+                out += " " + v.first + " " + std::to_string(v.second);
+            }
+        }
+        snprintf(b, sizeof b, "Room %d/%d: ", s.zone, s.room);
+        return b + out;
     } else if (s.kind == "chest") {
         int n = 0;
         for (const auto& it : s.items) {
@@ -1119,7 +1202,7 @@ void status_line(const PcEditorHost& host)
     if (st == 1) {
         text = "Building...";
     } else if (st == 3) {
-        text = "The build failed: see the messages below.";
+        text = "The build failed: see Build messages in the Room builder.";
         colour = ImVec4(0.95f, 0.45f, 0.4f, 1);
     } else if (dirty) {
         text = "Changes not saved yet.";
@@ -1137,7 +1220,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     wait:N;tab:NAME;chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;tab:NAME;scriptset:S:AT:KEY:VALUE;scripttext:S:I:TEXT (S: number or entry; Scripts window open);chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -1285,6 +1368,10 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.kind = "music";
         s.music = atoi(t.c_str() + 6);
         add_step(s);
+    } else if (t.rfind("scriptset:", 0) == 0 || t.rfind("scripttext:", 0) == 0) {
+        if (!scripts_test_edit(t.c_str())) { // the Scripts window still reads the room
+            tokens.insert(tokens.begin(), t);
+        }
     } else if (t.rfind("collision:", 0) == 0) {
         for (int k = 0; k < 3; ++k) {
             if (t.substr(10) == kCollisionModes[k]) {
@@ -1607,13 +1694,106 @@ std::string port_tool(const char* name)
 }
 // The spawn point reads 0/0 until a room loads; no room is in zone 0.
 bool room_now(long* zone, long* room) { return current_room(zone, room) && *zone != 0; }
-std::string builder_game_dir() { return modDir.empty() ? std::string() : modDir + "/game"; }
 
-void builder_window(bool* show, const PcEditorHost& host)
+namespace {
+
+Step* script_step(const ScriptPlace& p, const char* kind)
 {
-    if (!*show) {
+    for (Step& s : steps) {
+        if (s.kind == kind && s.zone == p.zone && s.room == p.room && s.script == p.script && s.scriptAt == p.at) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+Step& new_script_step(const ScriptPlace& p, const char* kind)
+{
+    Step s;
+    s.kind = kind;
+    s.zone = (int)p.zone;
+    s.room = (int)p.room;
+    s.script = p.script;
+    s.scriptAt = p.at;
+    steps.push_back(s);
+    return steps.back();
+}
+
+void drop_step(Step* s)
+{
+    if (s != nullptr) {
+        steps.erase(steps.begin() + (s - steps.data()));
+        dirty = true;
+    }
+}
+
+} // namespace
+
+const int* script_setting(const ScriptPlace& p, const std::string& key)
+{
+    Step* s = script_step(p, "script-set");
+    auto it = s != nullptr ? s->settings.find(key) : std::map<std::string, int>::iterator();
+    return s != nullptr && it != s->settings.end() ? &it->second : nullptr;
+}
+
+void script_setting_change(const ScriptPlace& p, const std::string& command, const std::string& key, int v, int own)
+{
+    Step* s = script_step(p, "script-set");
+    if (v == own) { // back to the game's value: no change
+        if (s != nullptr && s->settings.erase(key) != 0) {
+            dirty = true;
+            if (s->settings.empty()) {
+                drop_step(s);
+            }
+        }
         return;
     }
+    if (s == nullptr) {
+        s = &new_script_step(p, "script-set");
+        s->command = command;
+    }
+    s->settings[key] = v;
+    dirty = true;
+}
+
+const std::string* script_text(const ScriptPlace& p)
+{
+    Step* s = script_step(p, "script-text");
+    return s != nullptr ? &s->text : nullptr;
+}
+
+void script_text_change(const ScriptPlace& p, const std::string& text, const std::string& own)
+{
+    Step* s = script_step(p, "script-text");
+    if (text == own) {
+        drop_step(s);
+        return;
+    }
+    if (s == nullptr) {
+        s = &new_script_step(p, "script-text");
+    }
+    s->text = text;
+    dirty = true;
+}
+
+void builder_apply_ui(const PcEditorHost& host)
+{
+    ImGui::BeginDisabled(jobState == 1 || steps.empty() || host.reload_room == nullptr);
+    if (ImGui::Button("Apply now")) {
+        applyAfterBuild = true;
+        start_build(host);
+    }
+    ImGui::EndDisabled();
+    tooltip("Saves, builds, and reloads the room Ashley is in with the mod: no restart.\n"
+            "Ashley stays where he is. Enemies of the room come back as on any room entry.");
+}
+
+void builder_status(const PcEditorHost& host) { status_line(host); }
+
+// Each frame, window shown or not: the recipe opened, and a finished
+// "Apply now" build put in the game.
+void builder_tick(const PcEditorHost& host)
+{
     if (!loaded) {
         std::string d = default_mod_dir();
         if (host.mod_dir != nullptr) { // playing a built mod: open its recipe
@@ -1623,6 +1803,22 @@ void builder_window(bool* show, const PcEditorHost& host)
             }
         }
         open_folder(d);
+    }
+    if (applyAfterBuild && jobState != 1) {
+        applyAfterBuild = false;
+        if (jobState == 2 && host.reload_room != nullptr) {
+            static std::string gameDir;
+            gameDir = modDir + "/game";
+            host.reload_room(gameDir.c_str());
+            say("Built. The room reloads as soon as Ashley is free to move (unpause the game if needed).");
+        }
+    }
+}
+
+void builder_window(bool* show, const PcEditorHost& host)
+{
+    if (!*show) {
+        return;
     }
     if (!ImGui::Begin(kBuilder, show)) {
         ImGui::End();
@@ -1660,23 +1856,7 @@ void builder_window(bool* show, const PcEditorHost& host)
     tooltip("Opens the folder typed on the left (a new folder starts an empty mod).");
     status_line(host);
     bool running = jobState == 1;
-    if (applyAfterBuild && !running) {
-        applyAfterBuild = false;
-        if (jobState == 2 && host.reload_room != nullptr) {
-            static std::string gameDir;
-            gameDir = modDir + "/game";
-            host.reload_room(gameDir.c_str());
-            say("Built. The room reloads as soon as Ashley is free to move (unpause the game if needed).");
-        }
-    }
-    ImGui::BeginDisabled(running || steps.empty() || host.reload_room == nullptr);
-    if (ImGui::Button("Apply now")) {
-        applyAfterBuild = true;
-        start_build(host);
-    }
-    ImGui::EndDisabled();
-    tooltip("Saves, builds, and reloads the room Ashley is in with the mod: no restart.\n"
-            "Ashley stays where he is. Enemies of the room come back as on any room entry.");
+    builder_apply_ui(host);
     ImGui::SameLine();
     ImGui::BeginDisabled(!dirty);
     if (ImGui::Button("Save")) {

@@ -87,7 +87,7 @@ void default_layout(ImGuiID dock)
     right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.45f, nullptr, &centre);
     ImGuiID rightBottom;
     ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.36f, nullptr, &rightBottom);
-    ImGuiID bottom = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Down, 0.30f, nullptr, &centre);
+    ImGuiID bottom = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Down, 0.42f, nullptr, &centre);
     ImGui::DockBuilderDockWindow(kGame, centre);
     ImGui::DockBuilderDockWindow(ed::kScripts, bottom);
     // Tabs in this order; the everyday ones (Outliner, Display, Details) are
@@ -637,6 +637,7 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ed::inspector_windows(&showGlobals, &showInspector);
     ed::edits_window(&showEdits);
     ed::room_window(&showRoom, host);
+    ed::builder_tick(host);
     ed::builder_window(&showBuilder, host);
     ed::scripts_window(&showScripts, host);
     ed::outliner_window(&showOutliner);
@@ -658,6 +659,12 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     static int focusInspector = SDL_getenv("VS_EDITOR_INSPECT") ? 2 : 0; // QA: its tab in front
     if (focusInspector > 0 && --focusInspector == 0) {
         ImGui::SetWindowFocus(ed::kInspector);
+    }
+    static const char* sizeNamed = SDL_getenv("VS_EDITOR_WINDOW"); // QA: WxH, the window's size
+    int sw = 0, sh = 0;
+    if (sizeNamed && sscanf(sizeNamed, "%dx%d", &sw, &sh) == 2) {
+        SDL_SetWindowSize(SDL_GetWindowFromID((SDL_WindowID)(intptr_t)ImGui::GetMainViewport()->PlatformHandle), sw, sh);
+        sizeNamed = nullptr;
     }
     static int focusNamed = SDL_getenv("VS_EDITOR_FOCUS") ? 3 : 0; // QA: that window's tab in front
     if (focusNamed > 0 && --focusNamed == 0) {

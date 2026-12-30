@@ -47,9 +47,22 @@ folder without its `game` subfolder.
    the game with the mod instead.
 
 The **Scripts** window (under the Game panel) lists the room's triggers
-and scripts: what starts each one, its conditions, and its commands with
-their settings as raw bytes. Trigger tiles are drawn over the Game panel;
-the selected one is yellow. It is read-only for now.
+and scripts: what starts each one, its conditions, and its commands.
+Trigger tiles are drawn over the Game panel; the selected one is yellow.
+You can change the settings of commands for sounds, music, effects and
+animations, the size and place of text boxes, and the texts:
+
+- **Commands** tab: pick a kind in the list (sound, music, ...), click a
+  command and change its settings. Orange means changed; *Undo* brings the
+  game's own value back.
+- **Texts** tab: write your own words. Keep the codes at the start, such as
+  `|!0||f32|`: they set the speed and the place of the text. *Add ▼* makes
+  the game wait for a button. A text does not make its box larger: raise
+  the text box command's `width` and `height` too (the build says when a
+  text does not fit).
+- **Apply now** saves, builds and reloads the room. The changes are part of
+  the mod, next to the room's other changes.
+
 `python3 port/tools/scripttool.py dump ZONE/ROOM` prints the same list.
 
 To play a mod without the editor: `vagrantstory --mod FOLDER/game`.
@@ -95,6 +108,17 @@ To build a mod from a terminal:
   `accessory`, `gem`) to `"empty"` or `{"from": "Z/R", "chest": i,
   "slot": name}`, a piece from a chest of the game.
   `modbuild.py equipment` lists them.
+- `scripts`: changes to the room's scripts. `script` is the number of a
+  triggered script, or `"entry"` for the one that runs when the room
+  loads.
+  - `{"script": 0, "at": 16, "command": "playSound", "set": {"sound": 5,
+    "volume": 90}}` changes settings of one command. `at` is its place in
+    the game's own script; `command` must be the command found there.
+    `scripttool.py dump ZONE/ROOM` lists both, with the settings' names
+    and values.
+  - `{"script": 0, "text": 0, "to": "|!0||f32|My words"}` replaces a text.
+    The game's letters, digits and common signs can be used; `\n` starts a
+    new line.
 - `zones`: `music` is a music number (0 is silence).
 
 ## Models
@@ -110,4 +134,9 @@ build stops with a message if the zone has no room left.
 - `clear` guesses which heights a piece made. Where it guesses wrong,
   paint the walk map by hand (Floor tab).
 - Copies between zones take texture space in the target zone.
-- Effects and sounds started by scripts cannot be changed yet.
+- Scripts: settings and texts can be changed, but commands and triggers
+  cannot be added or removed yet.
+- A room's entry script, texts included, can be at most 6144 bytes. The
+  build stops with a message above that.
+- A sound of group 3 comes from the sound file the script loaded: another
+  number may be silent.

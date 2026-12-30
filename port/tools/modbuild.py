@@ -49,6 +49,11 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   "shield": "empty", ...}: slots weapon, blade, grip, shield, armor1,
   armor2, accessory, gem, each copied whole from a chest of the game
   ("slot" defaults to the same; armor1/armor2 take either) or emptied.
+- "scripts": settings and texts of the room's scripts (scripttool.py dump
+  Z/R lists them; "script" is "entry" or the triggered script's number):
+  {"script": 0, "at": 34, "command": "playSound", "set": {"sound": 5}}
+  changes settings of the command at that offset; {"script": 0, "text": 2,
+  "to": "My words"} replaces a text.
 A recipe may also hold "zones": [{"zone": 50, "music": 43}]: the music
 the zone plays (the number of a music of the game; 0 none). Objects from
   another zone bring their textures: the tool copies the texels and
@@ -65,6 +70,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mpdgeom  # noqa: E402
 import mpdtool  # noqa: E402
 import gltfimport  # noqa: E402
+import scripttool  # noqa: E402
 
 GEOMETRY = mpdtool.SECTIONS.index("geometry")
 COLLISION = mpdtool.SECTIONS.index("collisionMap")
@@ -379,7 +385,7 @@ def part(mpd, i):
 
 
 def replace_part(mpd, idx, data):
-    """The file with part idx (4 or 5: 32-bit lengths) replaced; later parts move."""
+    """The file with part idx (not the room part) replaced; later parts move."""
     header = bytearray(mpd[:48])
     parts = mpdtool.parse(mpd)
     order = sorted([(off, i, ln) for i, (_, off, ln) in enumerate(parts) if ln > 0 or i == idx])
@@ -1051,6 +1057,16 @@ def build(recipe, out_dir, disc, base_dir="."):
         if "doors" in entry:
             mpd = replace_sections(mpd, {DOORS: edit_doors(sections(room_body(mpd))[0][DOORS], entry["doors"], disc,
                                                            entry["room"])})
+        if entry.get("scripts"):
+            which = [mpdtool.PARTS.index(n) for n in ("entryScript", "triggeredScripts")]
+            first, second, notes = scripttool.edit_event_parts(
+                part(mpd, which[0]), part(mpd, which[1]), entry["scripts"], scripttool.load_table(), entry["room"],
+                disc.has_media)
+            for i, data in zip(which, (first, second)):
+                if data != part(mpd, i):
+                    mpd = replace_part(mpd, i, data)
+            for n in notes:
+                print("note:", n)
         if "spawns" in entry:
             mpd = replace_part(mpd, SPAWNS, edit_spawns(part(mpd, SPAWNS), entry["spawns"], z,
                                                         lambda fr: dst.room_file(fr)[1], entry["room"]))
@@ -1108,7 +1124,7 @@ def main(argv):
         disc_path = argv[i + 1]
         del argv[i:i + 2]
     if len(argv) == 3 and argv[0] == "build":
-        recipe = json.load(open(argv[1]))
+        recipe = json.load(open(argv[1], encoding="utf-8"))
         for f in build(recipe, argv[2], mpdtool.Disc(disc_path), os.path.dirname(os.path.abspath(argv[1]))):
             print("wrote", f)
     elif len(argv) == 1 and argv[0] == "equipment":

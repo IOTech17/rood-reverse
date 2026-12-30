@@ -1,11 +1,13 @@
-// Scripts window: the room's event triggers and scripts, read-only for now.
+// Scripts window: the room's event triggers and scripts. Settings of sound,
+// music, effect, animation and text box commands, and the scripts' texts, can
+// be changed: the changes go in the open mod's recipe (builder.cpp).
 //
 // A room file holds three event parts (4DEA8.c loadMpdEventSections):
 // triggers (when Ashley steps on a tile, interacts, ...), the entry script
 // and up to 16 triggered scripts. port/tools/scripttool.py decodes them
-// from the disc (or from the open mod's room file) with the command table
-// of the decompilation; this window shows the result, and draws the
-// trigger tiles over the Game panel.
+// from the disc with the command table of the decompilation; this window
+// shows the result with the mod's changes over it, and draws the trigger
+// tiles over the Game panel.
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,13 +37,21 @@ struct Trigger {
     int kinds, script, evt;
     std::vector<Condition> conditions;
 };
+struct Setting {
+    std::string key, label;
+    int value, min, max;
+};
 struct Command {
     int offset, op;
     std::string name, args;
+    std::string editName, group; // empty: its settings cannot be changed
+    std::vector<Setting> settings;
 };
 struct Script {
     std::string label;
+    int number; // -1: the entry script
     std::vector<Command> commands;
+    std::vector<std::string> texts;
 };
 struct RoomScripts {
     std::vector<Trigger> triggers;
@@ -52,8 +62,11 @@ std::mutex lock;
 RoomScripts loaded;          // under lock
 std::atomic<int> state { 0 }; // 0 none, 1 loading, 2 ready, 3 failed
 long loadedZone = -1, loadedRoom = -1;
-std::string loadedFrom;      // mod dir at load time
 int selTrigger = -1, selScript = 0;
+int selCommand = -1;         // offset in the selected script
+int groupFilter;             // kGroups index
+const char* const kGroups[] = { "All commands", "sound", "music", "effect", "animation", "text" };
+const ImVec4 kChanged(0.95f, 0.75f, 0.35f, 1);
 bool windowVisible;          // drawn this frame (the overlay shows then)
 
 std::vector<int> hex_bytes(const char* s)
@@ -62,6 +75,21 @@ std::vector<int> hex_bytes(const char* s)
     unsigned v;
     for (; s[0] && s[1] && sscanf(s, "%2x", &v) == 1; s += 2) {
         out.push_back((int)v);
+    }
+    return out;
+}
+
+// A JSON string as scripttool.py writes it (from its opening quote).
+std::string json_text(const char* p)
+{
+    std::string out;
+    for (++p; *p && *p != '"'; ++p) {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            out += *p == 'n' ? '\n' : *p == 'f' ? '\f' : *p;
+        } else {
+            out += *p;
+        }
     }
     return out;
 }
@@ -79,15 +107,12 @@ void load(const PcEditorHost& host, long zone, long room)
     if (host.disc_path != nullptr) {
         cmd += " --disc " + shell_quoted(host.disc_path);
     }
-    loadedFrom = builder_game_dir();
-    if (!loadedFrom.empty()) {
-        cmd += " --mod " + shell_quoted(loadedFrom + "/MAP");
-    }
     cmd += " 2>/dev/null";
     loadedZone = zone;
     loadedRoom = room;
     selTrigger = -1;
     selScript = 0;
+    selCommand = -1;
     state = 1;
     std::thread([cmd]() {
         FILE* p = popen(cmd.c_str(), "r");
@@ -96,7 +121,7 @@ void load(const PcEditorHost& host, long zone, long room)
             return;
         }
         RoomScripts rs;
-        char line[4096];
+        char line[16384];
         while (fgets(line, sizeof line, p) != nullptr) {
             line[strcspn(line, "\n")] = 0;
             if (line[0] == 'T') {
@@ -114,7 +139,26 @@ void load(const PcEditorHost& host, long zone, long room)
                 }
                 rs.triggers.back().conditions.push_back(c);
             } else if (line[0] == 'S') {
-                rs.scripts.push_back({ line + 2, {} });
+                int number = -1;
+                sscanf(line + 2, "Triggered script %d", &number);
+                rs.scripts.push_back({ line + 2, number, {}, {} });
+            } else if (line[0] == 'X' && !rs.scripts.empty()) {
+                const char* q = strchr(line, '"');
+                rs.scripts.back().texts.push_back(q != nullptr ? json_text(q) : "");
+            } else if (line[0] == 'E' && !rs.scripts.empty() && !rs.scripts.back().commands.empty()) {
+                char name[64] = {}, group[32] = {};
+                sscanf(line + 2, "%63s %31s", name, group);
+                rs.scripts.back().commands.back().editName = name;
+                rs.scripts.back().commands.back().group = group;
+            } else if (line[0] == 'F' && !rs.scripts.empty() && !rs.scripts.back().commands.empty()) {
+                char key[32] = {};
+                Setting st {};
+                int n = 0;
+                if (sscanf(line + 2, "%31s %d %d %d %n", key, &st.value, &st.min, &st.max, &n) == 4) {
+                    st.key = key;
+                    st.label = line + 2 + n;
+                    rs.scripts.back().commands.back().settings.push_back(st);
+                }
             } else if (line[0] == 'C' && !rs.scripts.empty()) {
                 Command c {};
                 char name[64] = {}, args[2048] = {};
@@ -211,7 +255,262 @@ bool trigger_area(const Trigger& t, int r[4])
     return false;
 }
 
+int setting_value(const Script& sc, const Command& c, const Setting& s)
+{
+    const int* v = script_setting({ loadedZone, loadedRoom, sc.number, c.offset }, s.key);
+    return v != nullptr ? *v : s.value;
+}
+
+bool command_changed(const Script& sc, const Command& c)
+{
+    for (const Setting& s : c.settings) {
+        if (setting_value(sc, c, s) != s.value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const std::string& text_value(const Script& sc, int i)
+{
+    const std::string* t = script_text({ loadedZone, loadedRoom, sc.number, i });
+    return t != nullptr ? *t : sc.texts[i];
+}
+
+// The settings of a command in words, else its bytes.
+std::string command_text(const Script& sc, const Command& c)
+{
+    std::string out;
+    for (const Setting& s : c.settings) {
+        out += (out.empty() ? "" : ", ") + s.key + " " + std::to_string(setting_value(sc, c, s));
+    }
+    std::vector<int> a = hex_bytes(c.args.c_str());
+    if (c.op == 0x11 && a.size() >= 2 && a[1] < (int)sc.texts.size()) { // showTextBox: box, text
+        out = "text " + std::to_string(a[1]) + ": " + text_value(sc, a[1]);
+        for (char& ch : out) {
+            ch = (unsigned char)ch < 0x20 ? ' ' : ch;
+        }
+    }
+    if (out.empty()) {
+        for (size_t k = 0; k + 1 < c.args.size(); k += 2) {
+            out += (k ? " " : "") + c.args.substr(k, 2);
+        }
+    }
+    return out;
+}
+
+void settings_ui(const Script& sc, const Command& c)
+{
+    char title[96];
+    snprintf(title, sizeof title, "%s at %04x", c.name.c_str(), c.offset);
+    ImGui::SeparatorText(title);
+    if (c.settings.empty()) {
+        ImGui::TextDisabled("This command's settings cannot be changed yet.");
+        return;
+    }
+    ScriptPlace place { loadedZone, loadedRoom, sc.number, c.offset };
+    for (const Setting& s : c.settings) {
+        int v = setting_value(sc, c, s);
+        bool changed = v != s.value;
+        ImGui::PushID(s.key.c_str());
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+        if (ImGui::InputInt("##value", &v, 1, 10)) {
+            script_setting_change(place, c.editName, s.key, SDL_clamp(v, s.min, s.max), s.value);
+        }
+        char tip[64];
+        snprintf(tip, sizeof tip, "%d to %d. The game's own: %d.", s.min, s.max, s.value);
+        tooltip(tip);
+        ImGui::SameLine();
+        if (changed) {
+            ImGui::TextColored(kChanged, "%s", s.label.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Undo")) {
+                script_setting_change(place, c.editName, s.key, s.value, s.value);
+            }
+            tooltip("Back to the game's own value.");
+        } else {
+            ImGui::TextUnformatted(s.label.c_str());
+        }
+        ImGui::PopID();
+    }
+}
+
+int resize_string(ImGuiInputTextCallbackData* d)
+{
+    if (d->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        std::string* s = (std::string*)d->UserData;
+        s->resize(d->BufTextLen);
+        d->Buf = &(*s)[0];
+    }
+    return 0;
+}
+
+void texts_ui(const Script& sc)
+{
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextDisabled("Keep codes such as |!0||f32| at the start: they set the speed and the place of the text.");
+    ImGui::PopTextWrapPos();
+    tooltip("|!0| shows the text at once (|!2|: slower)   |f0| to |f3| colour   |f4| centred\n"
+            "|>12| moves right 12 pixels   |#0| a number the script gives   \xe2\x96\xbc waits for a button");
+    for (size_t i = 0; i < sc.texts.size(); ++i) {
+        ImGui::PushID((int)i);
+        ScriptPlace place { loadedZone, loadedRoom, sc.number, (int)i };
+        std::string t = text_value(sc, (int)i);
+        bool changed = t != sc.texts[i];
+        if (changed) {
+            ImGui::TextColored(kChanged, "Text %d (changed)", (int)i);
+        } else {
+            ImGui::Text("Text %d", (int)i);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Add \xe2\x96\xbc")) {
+            t += "\xe2\x96\xbc";
+            script_text_change(place, t, sc.texts[i]);
+        }
+        tooltip("The arrow at the end of a text: the game waits for a button there.");
+        if (changed) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Undo")) {
+                script_text_change(place, sc.texts[i], sc.texts[i]);
+                t = sc.texts[i];
+            }
+            tooltip("Back to the game's own text.");
+        }
+        int lines = 2;
+        for (char ch : t) {
+            lines += ch == '\n';
+        }
+        if (ImGui::InputTextMultiline("##text", &t[0], t.capacity() + 1,
+                ImVec2(-1, ImGui::GetTextLineHeight() * lines + ImGui::GetStyle().FramePadding.y * 2),
+                ImGuiInputTextFlags_CallbackResize, resize_string, &t)) {
+            script_text_change(place, t, sc.texts[i]);
+        }
+        ImGui::PopID();
+    }
+}
+
+void commands_ui(const Script& sc)
+{
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+    ImGui::Combo("##group", &groupFilter, kGroups, IM_ARRAYSIZE(kGroups));
+    tooltip("Show only the commands whose settings can be changed, by kind.");
+    std::vector<const Command*> shown;
+    const Command* selected = nullptr;
+    for (const Command& c : sc.commands) {
+        if (groupFilter == 0 || c.group == kGroups[groupFilter]) {
+            shown.push_back(&c);
+        }
+        if (c.offset == selCommand) {
+            selected = &c;
+        }
+    }
+    // The selected command's settings: beside the table when there is room, else below it.
+    ImVec2 room = ImGui::GetContentRegionAvail(), table(0, 0);
+    bool beside = room.x > ImGui::GetFontSize() * 38;
+    if (selected != nullptr && beside) {
+        table.x = room.x * 0.45f;
+    } else if (selected != nullptr) {
+        int rows = selected->settings.empty() ? 1 : (int)selected->settings.size();
+        table.y = -SDL_min(ImGui::GetFrameHeightWithSpacing() * (1.2f + rows), room.y * 0.6f);
+    }
+    if (ImGui::BeginTable("##cmds", 3,
+            ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit
+                | ImGuiTableFlags_Resizable,
+            table)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("At");
+        ImGui::TableSetupColumn("Command");
+        ImGui::TableSetupColumn("Settings", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        ImGuiListClipper clip;
+        clip.Begin((int)shown.size());
+        while (clip.Step()) {
+            for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+                const Command& c = *shown[i];
+                bool changed = command_changed(sc, c);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                char at[16];
+                snprintf(at, sizeof at, "%04x", c.offset);
+                if (ImGui::Selectable(at, selCommand == c.offset, ImGuiSelectableFlags_SpanAllColumns)) {
+                    selCommand = selCommand == c.offset ? -1 : c.offset;
+                }
+                ImGui::TableNextColumn();
+                if (c.op < 0) {
+                    ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "not a command");
+                } else if (changed) {
+                    ImGui::TextColored(kChanged, "%s", c.name.c_str());
+                } else if (c.settings.empty()) {
+                    ImGui::TextDisabled("%s", c.name.c_str());
+                } else {
+                    ImGui::TextUnformatted(c.name.c_str());
+                }
+                ImGui::TableNextColumn();
+                std::string text = command_text(sc, c);
+                bool bytes = c.settings.empty() && c.op != 0x11 && mono_font() != nullptr;
+                if (bytes) {
+                    ImGui::PushFont(mono_font());
+                }
+                ImGui::TextUnformatted(text.c_str());
+                if (bytes) {
+                    ImGui::PopFont();
+                }
+            }
+        }
+        ImGui::EndTable();
+    }
+    if (selected != nullptr) {
+        if (beside) {
+            ImGui::SameLine();
+        }
+        ImGui::BeginChild("##settings");
+        settings_ui(sc, *selected);
+        ImGui::EndChild();
+    }
+}
+
 } // namespace
+
+bool scripts_test_edit(const char* token)
+{
+    if (state != 2) {
+        return false;
+    }
+    std::lock_guard<std::mutex> g(lock);
+    char which[16] = {}, key[32] = {};
+    int at = 0, v = 0, n = 0;
+    bool text = strncmp(token, "scripttext:", 11) == 0;
+    if (text ? sscanf(token, "scripttext:%15[^:]:%d:%n", which, &at, &n) != 2 || n == 0
+             : sscanf(token, "scriptset:%15[^:]:%d:%31[^:]:%d", which, &at, key, &v) != 4) {
+        SDL_Log("scripts test: cannot read %s", token);
+        return true;
+    }
+    int number = strcmp(which, "entry") == 0 ? -1 : atoi(which);
+    for (size_t k = 0; k < loaded.scripts.size(); ++k) {
+        const Script& sc = loaded.scripts[k];
+        if (sc.number != number) {
+            continue;
+        }
+        ScriptPlace place { loadedZone, loadedRoom, number, at };
+        if (text && at < (int)sc.texts.size()) {
+            script_text_change(place, token + n, sc.texts[at]);
+            selScript = (int)k;
+            return true;
+        }
+        for (const Command& c : sc.commands) {
+            for (const Setting& s : c.settings) {
+                if (!text && c.offset == at && s.key == key) {
+                    script_setting_change(place, c.editName, s.key, SDL_clamp(v, s.min, s.max), s.value);
+                    selScript = (int)k;
+                    selCommand = at;
+                    return true;
+                }
+            }
+        }
+    }
+    SDL_Log("scripts test: nothing to change for %s", token);
+    return true;
+}
 
 void scripts_window(bool* show, const PcEditorHost& host)
 {
@@ -230,17 +529,14 @@ void scripts_window(bool* show, const PcEditorHost& host)
         ImGui::End();
         return;
     }
-    if (state != 1 && (zone != loadedZone || room != loadedRoom || builder_game_dir() != loadedFrom)) {
+    if (state != 1 && (zone != loadedZone || room != loadedRoom)) {
         load(host, zone, room);
     }
     ImGui::Text("Room %ld/%ld", zone, room);
     ImGui::SameLine();
-    if (ImGui::SmallButton("Reload")) {
-        load(host, zone, room);
-    }
-    tooltip("Read the room's scripts again (the open mod's room file once built).");
+    builder_apply_ui(host);
     ImGui::SameLine();
-    ImGui::TextDisabled(loadedFrom.empty() ? "(from your disc)" : "(from the open mod if it changes this room)");
+    builder_status(host);
     if (state == 1) {
         ImGui::TextDisabled("Reading...");
         ImGui::End();
@@ -279,6 +575,7 @@ void scripts_window(bool* show, const PcEditorHost& host)
                     snprintf(want, sizeof want, "Triggered script %d", t.script);
                     if (rs.scripts[k].label == want) {
                         selScript = (int)k;
+                        selCommand = -1;
                     }
                 }
             }
@@ -297,6 +594,7 @@ void scripts_window(bool* show, const PcEditorHost& host)
             (int)rs.scripts[k].commands.size(), (int)k);
         if (ImGui::Selectable(label, selScript == (int)k)) {
             selScript = (int)k;
+            selCommand = -1;
         }
     }
     tooltip("The entry script runs when the room loads; triggered scripts run from a trigger.");
@@ -309,46 +607,20 @@ void scripts_window(bool* show, const PcEditorHost& host)
     } else {
         const Script& sc = rs.scripts[selScript];
         ImGui::SeparatorText(sc.label.c_str());
-        if (ImGui::BeginTable("##cmds", 3,
-                ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit
-                    | ImGuiTableFlags_Resizable)) {
-            ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("At");
-            ImGui::TableSetupColumn("Command");
-            ImGui::TableSetupColumn("Settings (bytes)", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableHeadersRow();
-            ImGuiListClipper clip;
-            clip.Begin((int)sc.commands.size());
-            while (clip.Step()) {
-                for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
-                    const Command& c = sc.commands[i];
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImGui::TextDisabled("%04x", c.offset);
-                    ImGui::TableNextColumn();
-                    if (c.op < 0) {
-                        ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "not a command");
-                    } else {
-                        ImGui::Text("%s", c.name.c_str());
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("Command %02X", c.op);
-                        }
-                    }
-                    ImGui::TableNextColumn();
-                    std::string spaced;
-                    for (size_t k = 0; k + 1 < c.args.size(); k += 2) {
-                        spaced += (k ? " " : "") + c.args.substr(k, 2);
-                    }
-                    if (ImFont* f = mono_font()) {
-                        ImGui::PushFont(f);
-                    }
-                    ImGui::TextUnformatted(spaced.c_str());
-                    if (mono_font() != nullptr) {
-                        ImGui::PopFont();
-                    }
-                }
+        if (ImGui::BeginTabBar("##script")) {
+            if (ImGui::BeginTabItem("Commands")) {
+                commands_ui(sc);
+                ImGui::EndTabItem();
             }
-            ImGui::EndTable();
+            char texts[32];
+            snprintf(texts, sizeof texts, "Texts (%d)###texts", (int)sc.texts.size());
+            static bool openTexts = SDL_getenv("VS_EDITOR_SCRIPT_TEXTS") != nullptr; // QA
+            if (!sc.texts.empty()
+                && ImGui::BeginTabItem(texts, nullptr, openTexts ? ImGuiTabItemFlags_SetSelected : 0)) {
+                texts_ui(sc);
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
     }
     ImGui::EndChild();
