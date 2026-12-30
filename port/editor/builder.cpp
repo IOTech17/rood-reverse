@@ -3,7 +3,8 @@
 // any room, import a model of your own. The recipe (mod.json in the mod
 // folder) holds no game data; Build makes the game files from the player's
 // disc into the folder's "game" subfolder, and "Play with this mod" restarts
-// the game with --mod on it.
+// the game with --mod on it; "Apply now" builds and reloads the room in
+// place. User guide: port/editor/MODDING.md.
 //
 // The objects are read from the room the game loaded
 // (vs_battle_roomData.geometrySection: count, 64-byte objects, meshes; see
