@@ -44,7 +44,12 @@ struct Step {
     std::vector<int> objects;  // copy
     std::string model;         // model: path (relative to the mod folder, or absolute)
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
+    std::string collision = "surface"; // copy, model: "surface", "solid", "none"
 };
+
+const char* const kCollisionModes[] = { "surface", "solid", "none" };
+const char* const kCollisionLabels[] = { "Walk on its top, walls block", "Solid: a wall", "None: only seen" };
+int collisionChoice; // the mode new pieces get
 
 std::vector<Step> steps;
 std::string modDir;
@@ -136,8 +141,12 @@ bool save_recipe()
             } else {
                 a += "\"gltf\": " + json_string(s.model);
             }
-            snprintf(b, sizeof b, ", \"at\": [%d, %d, %d]}", s.at[0], s.at[1], s.at[2]);
+            snprintf(b, sizeof b, ", \"at\": [%d, %d, %d]", s.at[0], s.at[1], s.at[2]);
             adds += a + b;
+            if (s.collision != "surface") {
+                adds += ", \"collision\": " + json_string(s.collision);
+            }
+            adds += "}";
         }
         if (!removes.empty()) {
             j += ", \"remove\": [" + removes + "]";
@@ -284,6 +293,9 @@ void load_recipe()
                     }
                 } else {
                     continue;
+                }
+                if (const Json* c = a.get("collision")) {
+                    s.collision = c->str;
                 }
                 if (const Json* at = a.get("at")) {
                     for (int k = 0; k < 3 && k < (int)at->items.size(); ++k) {
@@ -572,8 +584,12 @@ bool is_removed(long z, long r, int i)
     return false;
 }
 
-void add_step(const Step& s)
+void add_step(const Step& in)
 {
+    Step s = in;
+    if (s.kind != "remove") {
+        s.collision = kCollisionModes[collisionChoice];
+    }
     steps.push_back(s);
     dirty = true;
 }
@@ -595,7 +611,11 @@ std::string step_text(const Step& s)
         snprintf(b, sizeof b, "Room %d/%d: model %s at %d, %d, %d", s.zone, s.room, name ? name + 1 : s.model.c_str(),
             s.at[0], s.at[1], s.at[2]);
     }
-    return b;
+    std::string out = b;
+    if (s.kind != "remove" && s.collision != "surface") {
+        out += s.collision == "solid" ? " (solid)" : " (no collision)";
+    }
+    return out;
 }
 
 // A model from outside the mod folder: a .glb is copied in, so the mod
@@ -655,7 +675,7 @@ void status_line(const PcEditorHost& host)
     ImGui::TextColored(colour, "%s", text);
 }
 
-// QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;copy:Z/R:LIST;model:PATH;build;play"
+// QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;build;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -706,6 +726,12 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.kind = "model";
         s.model = adopt_model(t.substr(6));
         add_step(s);
+    } else if (t.rfind("collision:", 0) == 0) {
+        for (int k = 0; k < 3; ++k) {
+            if (t.substr(10) == kCollisionModes[k]) {
+                collisionChoice = k;
+            }
+        }
     } else if (t == "build") {
         start_build(host);
     } else if (t == "play" && jobState == 2) {
@@ -896,7 +922,8 @@ void builder_window(bool* show, const PcEditorHost& host)
             say("Object " + std::to_string(selected) + " will be removed (Build, then Play to see it).");
         }
         ImGui::EndDisabled();
-        tooltip("The object is no longer drawn. Its collision (where Ashley can walk) stays.");
+        tooltip("The object is no longer drawn. Its collision (where Ashley can walk) stays:\n"
+                "the game cannot tell which floor heights it made.");
         ImGui::SameLine();
         ImGui::BeginDisabled(!haveAshley);
         if (ImGui::Button("Copy to Ashley")) {
@@ -912,7 +939,7 @@ void builder_window(bool* show, const PcEditorHost& host)
             say("A copy of object " + std::to_string(selected) + " will stand where Ashley is now.");
         }
         ImGui::EndDisabled();
-        tooltip("Adds a copy of this object with its bottom centre at Ashley's feet.\nCopies are only seen: no collision yet.");
+        tooltip("Adds a copy of this object with its bottom centre at Ashley's feet,\nwith the collision chosen below.");
     }
 
     // --- add pieces ---
@@ -922,6 +949,14 @@ void builder_window(bool* show, const PcEditorHost& host)
     } else {
         ImGui::TextDisabled("New pieces go where Ashley stands now (%d, %d, %d).", at[0], at[1], at[2]);
     }
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::Combo("Collision", &collisionChoice, kCollisionLabels, 3);
+    tooltip("How new pieces stop Ashley (sub-tiles of 32 units):\n"
+            "- Walk on its top: he stands on its surfaces and climbs low ones; tall parts block him.\n"
+            "  Its floor over a blocked tile makes that tile walkable (inside the room's map).\n"
+            "- Solid: everything under it is wall.\n"
+            "- None: he walks through it.\n"
+            "Removed objects keep their collision.");
     ImGui::TextUnformatted("From another room");
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
     ImGui::InputInt("Zone", &fromZone);

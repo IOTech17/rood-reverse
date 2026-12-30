@@ -23,11 +23,14 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   model of your own ({"gltf": "statue.glb"}, a path next to MOD.json; see
   gltfimport.py), placed after the room's own and moved by "offset"
   (game units: 128 = one floor tile; y points down), or with "at": [x, y, z]
-  put with their bottom centre at that point (plus "offset" if given). Objects from
+  put with their bottom centre at that point (plus "offset" if given).
+  "collision": "surface" (default: Ashley stands on their tops, their
+  walls block up to their height; a blocked tile fully covered by their
+  floor becomes walkable), "solid" (their whole footprint is wall) or
+  "none" (only seen). Objects from
   another zone bring their textures: the tool copies the texels and
   palettes they use into free space of this zone's textures and adds them
   to its zone file (MAP/ZONEnnn.ZND).
-Copied objects are only seen: they have no collision yet.
 """
 import copy
 import json
@@ -41,6 +44,8 @@ import mpdtool  # noqa: E402
 import gltfimport  # noqa: E402
 
 GEOMETRY = mpdtool.SECTIONS.index("geometry")
+COLLISION = mpdtool.SECTIONS.index("collisionMap")
+TILE_MAP = mpdtool.SECTIONS.index("tileMap")
 TEXTURE_EFFECTS = mpdtool.SECTIONS.index("textureEffects")
 PAL_ROWS = (224, 225, 226)  # row 227 is shaded by the game (func_80099960)
 RESERVED_PALETTES = {(226, 3)}  # cloudstone palette swap (setCloudstonePalette)
@@ -98,6 +103,147 @@ def replace_sections(mpd, new):
     out += mpd[pos:]
     out[:48] = header
     return bytes(out)
+
+
+# --- collision ---------------------------------------------------------------
+#
+# collisionMap (2EA3C.c func_80099514): width, height (tiles), unk4, unk6;
+# then per layer (2) a u16 per tile: block index (low 11 bits) + base
+# (top 5 bits, x4); then 16-byte blocks of 4x4 signed heights (32-unit
+# sub-cells). Height h (0..127, bit 0x80 a flag kept as is) is world
+# y = (unk4 - 2h) * 8: walls and the space outside are h 127 (y -2032).
+# tileMap: a u32 per tile, shape in bits 10-12 (5 = blocked, as walls).
+
+class Collision:
+    def __init__(self, data, tiles):
+        self.w, self.h, self.unk4, self.unk6 = struct.unpack_from("<4h", data, 0)
+        n = self.w * self.h
+        self.cells = list(struct.unpack_from("<%dH" % (2 * n), data, 8))
+        raw = data[8 + 4 * n:]
+        self.blocks = [bytes(raw[i:i + 16]) for i in range(0, len(raw) - 15, 16)]
+        self.tail = raw[len(self.blocks) * 16:]
+        self.tiles = bytearray(tiles)
+        self.changed = {}  # (tx, tz) -> 16 heights with flags (0..255)
+
+    def sub(self, tx, tz):
+        """The 16 heights (h | flag) of a tile of layer 0."""
+        if (tx, tz) in self.changed:
+            return self.changed[(tx, tz)]
+        cell = self.cells[tz * self.w + tx]
+        base = (cell & 0xF800) >> 9
+        b = self.blocks[cell & 0x7FF]
+        out = []
+        for k in range(16):
+            v = b[k] - 256 if b[k] > 127 else b[k]
+            out.append(((v + base) & 0x7F) | (b[k] & 0x80))
+        return out
+
+    def h_of(self, y):
+        return max(0, min(127, int(round((self.unk4 * 8 - y) / 16.0))))
+
+    def shape(self, tx, tz):
+        if len(self.tiles) < (tz * self.w + tx + 1) * 4:
+            return 0
+        return (struct.unpack_from("<I", self.tiles, (tz * self.w + tx) * 4)[0] >> 10) & 7
+
+    def set_shape(self, tx, tz, shape):
+        if len(self.tiles) >= (tz * self.w + tx + 1) * 4:
+            v = struct.unpack_from("<I", self.tiles, (tz * self.w + tx) * 4)[0]
+            struct.pack_into("<I", self.tiles, (tz * self.w + tx) * 4, (v & ~(7 << 10)) | (shape << 10))
+
+    def add(self, objects, mode):
+        """Raises the floor under objects: "surface" = their top surfaces
+        (walls up to their top), "solid" = all of their footprint becomes
+        wall. A blocked tile fully covered by a surface becomes floor."""
+        tops, walls = {}, {}  # sub-cell (sx, sz) -> highest y (most negative)
+        for o in objects:
+            ox, oy, oz = o["pos"]
+            for p in o["polys"]:
+                vs = [(x + ox, y + oy, z + oz) for x, y, z in p["verts"]]
+                tris = [vs[:3]] + ([[vs[1], vs[3], vs[2]]] if p["quad"] else [])
+                for t in tris:
+                    rasterize(t, tops, walls)
+        out = 0
+        for key in tops:  # walls reach one sub-cell past their footprint: not counted
+            sx, sz = key
+            tx, tz = sx // 4, sz // 4
+            if not (0 <= tx < self.w and 0 <= tz < self.h):
+                out += 1
+        cover = {}
+        for (sx, sz) in set(tops) | set(walls):
+            tx, tz = sx // 4, sz // 4
+            if 0 <= tx < self.w and 0 <= tz < self.h:
+                cover.setdefault((tx, tz), set()).add((sx & 3) + 4 * (sz & 3))
+        for (tx, tz), subs in cover.items():
+            hs = list(self.sub(tx, tz))
+            if mode == "solid":
+                for k in subs:
+                    hs[k] = 127 | (hs[k] & 0x80)
+                if len(subs) == 16:
+                    self.set_shape(tx, tz, 5)
+            else:
+                floor_tile = self.shape(tx, tz) == 5 and all(
+                    (tx * 4 + k % 4, tz * 4 + k // 4) in tops for k in range(16))
+                for k in subs:
+                    key = (tx * 4 + k % 4, tz * 4 + k // 4)
+                    y = min(tops.get(key, 99999), walls.get(key, 99999))
+                    nh = self.h_of(y)
+                    if floor_tile or nh > (hs[k] & 0x7F):
+                        hs[k] = nh | (hs[k] & 0x80)
+                if floor_tile:
+                    self.set_shape(tx, tz, 0)
+            self.changed[(tx, tz)] = hs
+        return out
+
+    def encode(self):
+        cells = list(self.cells)
+        blocks = list(self.blocks)
+        index = {b: i for i, b in reversed(list(enumerate(blocks)))}
+        for (tx, tz), hs in self.changed.items():
+            b = bytes(hs)  # base 0: each height stored whole, flag in bit 7
+            if b not in index:
+                if len(blocks) >= 2048:
+                    raise ValueError("the room's collision map has no room for more height blocks")
+                index[b] = len(blocks)
+                blocks.append(b)
+            cells[tz * self.w + tx] = index[b]
+        head = struct.pack("<4h", self.w, self.h, self.unk4, self.unk6)
+        return head + struct.pack("<%dH" % len(cells), *cells) + b"".join(blocks) + self.tail, bytes(self.tiles)
+
+
+def rasterize(t, tops, walls):
+    """Sub-cells (32 units) under a triangle: the surface height at each
+    sub-cell centre, or for a (near) vertical triangle, its top along its
+    footprint."""
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = t
+    area = (bx - ax) * (cz - az) - (cx - ax) * (bz - az)
+    lo_x, hi_x = int(min(ax, bx, cx)) // 32, int(max(ax, bx, cx)) // 32
+    lo_z, hi_z = int(min(az, bz, cz)) // 32, int(max(az, bz, cz)) // 32
+    top = min(ay, by, cy)
+    if abs(area) < 32 * 32 / 4:  # standing up: a wall along its footprint
+        pts = [(ax, az), (bx, bz), (cx, cz)]
+        for sx in range(lo_x - 1, hi_x + 2):
+            for sz in range(lo_z - 1, hi_z + 2):
+                px, pz = sx * 32 + 16, sz * 32 + 16
+                for i in range(3):
+                    (x0, z0), (x1, z1) = pts[i], pts[(i + 1) % 3]
+                    dx, dz = x1 - x0, z1 - z0
+                    l2 = dx * dx + dz * dz
+                    f = 0 if l2 == 0 else max(0.0, min(1.0, ((px - x0) * dx + (pz - z0) * dz) / l2))
+                    if (px - x0 - f * dx) ** 2 + (pz - z0 - f * dz) ** 2 <= 16 * 16:
+                        walls[(sx, sz)] = min(walls.get((sx, sz), 99999), top)
+                        break
+        return
+    for sx in range(lo_x, hi_x + 1):
+        for sz in range(lo_z, hi_z + 1):
+            px, pz = sx * 32 + 16, sz * 32 + 16
+            w0 = ((bx - px) * (cz - pz) - (cx - px) * (bz - pz)) / area
+            w1 = ((cx - px) * (az - pz) - (ax - px) * (cz - pz)) / area
+            w2 = 1 - w0 - w1
+            if min(w0, w1, w2) < -1e-6:
+                continue
+            y = w0 * ay + w1 * by + w2 * cy
+            tops[(sx, sz)] = min(tops.get((sx, sz), 99999), y)
 
 
 # --- zone textures -----------------------------------------------------------
@@ -415,6 +561,8 @@ def build(recipe, out_dir, disc, base_dir="."):
         dst = zone(z)
         name, mpd = dst.room_file(r)
         objects = mpdgeom.parse(geometry(mpd))
+        secs0 = sections(room_body(mpd))[0]
+        coll = Collision(secs0[COLLISION], secs0[TILE_MAP]) if secs0[COLLISION] else None
         own = len(objects)
         for i in entry.get("remove", []):
             if not 0 <= i < len(objects):
@@ -449,6 +597,13 @@ def build(recipe, out_dir, disc, base_dir="."):
             for obj in new:
                 shift(obj, offset)
             objects += new
+            mode = add.get("collision", "surface")
+            if mode not in ("surface", "solid", "none"):
+                raise ValueError('collision is "surface", "solid" or "none", not %r' % mode)
+            if mode != "none" and coll is not None:
+                if coll.add(new, mode):
+                    print("note: room %s: part of an added piece is outside the room's floor map: "
+                          "no collision there" % entry["room"])
         if len(objects) > 255:
             raise ValueError("room %s would have %d objects (255 at most)" % (entry["room"], len(objects)))
         total = sum(len(o["polys"]) for o in objects)
@@ -463,7 +618,10 @@ def build(recipe, out_dir, disc, base_dir="."):
             if struct.unpack_from("<I", geom, 4 + 64 * i + 28)[0] != struct.unpack_from("<I", old, 4 + 64 * i + 28)[0] + delta:
                 raise ValueError("room %s: its meshes did not keep their places" % entry["room"])
         effects = shift_effects(sections(room_body(mpd))[0][TEXTURE_EFFECTS], delta)
-        open(path, "wb").write(replace_sections(mpd, {GEOMETRY: geom, TEXTURE_EFFECTS: effects}))
+        new_secs = {GEOMETRY: geom, TEXTURE_EFFECTS: effects}
+        if coll is not None and coll.changed:
+            new_secs[COLLISION], new_secs[TILE_MAP] = coll.encode()
+        open(path, "wb").write(replace_sections(mpd, new_secs))
         written.append("MAP/" + name)
     for z, space in sorted(zones.items()):
         if space.added:
