@@ -62,6 +62,14 @@ typedef struct PcEditorHost {
  * then restores its own after building the view. */
 PC_EDITOR_API int pc_editor_camera(int* position, int* lookAt);
 
+/* Spawn edits (port/editor/spawns.cpp): called by the game right after it
+ * loads a room's spawn list (146C.c loadMpdEnemySection): count 40-byte
+ * entries. With out NULL, returns the edited list's length, or -1 when the
+ * layer has no spawn edits for this room; then the game allocates that many
+ * entries and calls again with out, which receives the edited list (the
+ * return value: entries written). Works without a window (headless). */
+PC_EDITOR_API int pc_editor_spawns(int zone, int room, const void* list, int count, void* out);
+
 /* 0 if the editor cannot start (the game runs without it). renderer NULL:
  * an OpenGL 3.3 window, its context current. */
 PC_EDITOR_API int pc_editor_init(SDL_Window* window, SDL_Renderer* renderer, const PcEditorHost* host);

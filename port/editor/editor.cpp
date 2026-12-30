@@ -489,6 +489,9 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
                 bool ok = c1 > 10 && ed::scene_move(one.substr(10, c1 - 10), atoi(one.c_str() + c1 + 1),
                     atoi(one.c_str() + c2 + 1));
                 SDL_Log("editor: test scene move %s: %s", one.c_str() + 10, ok ? "done" : "FAILED");
+            } else if (one.rfind("spawn:", 0) == 0) { // spawn:remove:I, spawn:copy:I:X:Z
+                bool ok = ed::spawn_test(one.c_str() + 6);
+                SDL_Log("editor: test spawn %s: %s", one.c_str() + 6, ok ? "added" : "FAILED");
             } else if (one == "botcheck") {
                 ed::botcheck_request();
                 SDL_Log("editor: test bot check");

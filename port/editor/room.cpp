@@ -291,6 +291,7 @@ void room_window(bool* show, const PcEditorHost& host)
         }
         ImGui::Separator();
         lights_ui();
+        spawns_ui();
     }
     ImGui::End();
 }

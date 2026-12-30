@@ -145,8 +145,9 @@ void save_list()
                 (unsigned long long)e.after);
         }
     }
+    spawn_write(f, false);
     fclose(f);
-    message = "saved " + std::to_string(done.size()) + " edits to " + file;
+    message = "saved " + std::to_string(done.size() + spawn_session_count()) + " edits to " + file;
 }
 
 long current(const char* path)
@@ -239,6 +240,7 @@ bool edits_save_layer_file(const char* file)
                 (unsigned long long)e->after);
         }
     }
+    spawn_write(f, true);
     fclose(f);
     return true;
 }
@@ -250,9 +252,13 @@ bool layer_load(const char* file)
         return false;
     }
     layer.clear();
+    spawn_layer_clear();
     char line[1024];
     while (fgets(line, sizeof line, f) != nullptr) {
         Edit e;
+        if (spawn_parse_line(line)) {
+            continue;
+        }
         if (parse_line(line, &e.path, &e.after, &e.zone, &e.room)) {
             layer.push_back(e);
         }

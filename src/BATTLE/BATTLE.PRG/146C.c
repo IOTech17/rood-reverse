@@ -316,6 +316,7 @@ D_800F19CC_t* D_800F19CC;
 
 #ifdef PLATFORM_PC
 int pc_editor_camera(int* position, int* lookAt); /* port/include/psxsys/pc_editor.h */
+int pc_editor_spawns(int zone, int room, const void* list, int count, void* out);
 
 /* Port test bot (port/game/bot_state.c): the chain/defense ability timing
  * of the current attack. valid() checks the pointer is in game RAM. Fills
@@ -15354,6 +15355,22 @@ void loadMpdEnemySection(void* data, u_int dataLen)
         zoneContext.mpdEnemies = vs_main_allocHeap(dataLen);
         vs_main_memcpy(zoneContext.mpdEnemies, data, dataLen);
         zoneContext.mpdEnemyCount = dataLen / sizeof(MpdEnemy);
+#ifdef PLATFORM_PC
+        {
+            /* The editor's spawn edits (port/editor/spawns.cpp): removed
+             * entries hidden, copies added after the originals. */
+            int n = pc_editor_spawns(zoneContext.zndId, zoneContext.mapId, zoneContext.mpdEnemies,
+                zoneContext.mpdEnemyCount, NULL);
+            if (n > 0) {
+                MpdEnemy* edited = vs_main_allocHeap(n * sizeof(MpdEnemy));
+                n = pc_editor_spawns(zoneContext.zndId, zoneContext.mapId, zoneContext.mpdEnemies,
+                    zoneContext.mpdEnemyCount, edited);
+                vs_main_freeHeap(zoneContext.mpdEnemies);
+                zoneContext.mpdEnemies = edited;
+                zoneContext.mpdEnemyCount = n;
+            }
+        }
+#endif
         return;
     }
     zoneContext.mpdEnemies = NULL;

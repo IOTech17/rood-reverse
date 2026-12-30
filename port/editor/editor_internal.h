@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include <string>
 #include <vector>
@@ -109,6 +110,15 @@ void camera_ui();
 void camera_input(bool gamePanelHovered);
 bool camera_captures_keys();
 void camera_test_setup();
+
+// Spawn edits (spawns.cpp): removed or copied room spawn-list entries,
+// saved in the layer file. spawn_parse_line takes a layer line if it is one.
+bool spawn_parse_line(const char* line);
+void spawn_layer_clear();
+void spawn_write(FILE* f, bool withLayer);
+int spawn_session_count();
+bool spawn_test(const char* token); // QA: "remove:I", "copy:I:X:Z"
+void spawns_ui();
 
 // Outliner and Details windows (outliner.cpp).
 void outliner_window(bool* show);
