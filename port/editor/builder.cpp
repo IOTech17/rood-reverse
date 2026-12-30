@@ -38,13 +38,14 @@ namespace {
 
 struct Step {
     int zone = 0, room = 0;    // the room it changes
-    std::string kind;          // "remove", "copy", "model", "spawn-remove", "spawn-copy", "music"
+    std::string kind;          // "remove", "copy", "model", "spawn-remove", "spawn-copy", "music", "door"
     int object = 0;            // remove
     int fromZone = 0, fromRoom = 0;
     std::vector<int> objects;  // copy
     std::string model;         // model: path (relative to the mod folder, or absolute)
     int spawn = 0, tileX = 0, tileZ = 0; // spawn-remove, spawn-copy (copies: to that tile)
     int music = 0;                       // music (zone = the zone)
+    int door = 0, toZone = 0, toRoom = 0; // door: door index leads into room toZone/toRoom
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
 };
@@ -124,7 +125,7 @@ bool save_recipe()
         char head[64];
         snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
         j += head;
-        std::string removes, adds, spawnRemoves, spawnCopies;
+        std::string removes, adds, spawnRemoves, spawnCopies, doors;
         for (const Step& s : steps) {
             if (s.kind == "music" || s.zone != rooms[ri].first || s.room != rooms[ri].second) {
                 continue;
@@ -133,6 +134,12 @@ bool save_recipe()
             if (s.kind == "spawn-remove") {
                 snprintf(b, sizeof b, "%s%d", spawnRemoves.empty() ? "" : ", ", s.spawn);
                 spawnRemoves += b;
+                continue;
+            }
+            if (s.kind == "door") {
+                snprintf(b, sizeof b, "%s{\"index\": %d, \"to\": \"%d/%d\"}", doors.empty() ? "" : ", ", s.door,
+                    s.toZone, s.toRoom);
+                doors += b;
                 continue;
             }
             if (s.kind == "spawn-copy") {
@@ -169,6 +176,9 @@ bool save_recipe()
         }
         if (!adds.empty()) {
             j += ", \"add\": [" + adds + "]";
+        }
+        if (!doors.empty()) {
+            j += ",\n   \"doors\": [" + doors + "]";
         }
         if (!spawnRemoves.empty() || !spawnCopies.empty()) {
             j += ",\n   \"spawns\": {\"remove\": [" + spawnRemoves + "], \"copy\": [" + spawnCopies + "]}";
@@ -308,6 +318,18 @@ void load_recipe()
                 Step s = base;
                 s.kind = "remove";
                 s.object = (int)i.num;
+                steps.push_back(s);
+            }
+        }
+        if (const Json* ds = room.get("doors")) {
+            for (const Json& d : ds->items) {
+                const Json* i = d.get("index");
+                Step s = base;
+                s.kind = "door";
+                if (i == nullptr || !room_of(d.get("to"), &s.toZone, &s.toRoom)) {
+                    continue;
+                }
+                s.door = (int)i->num;
                 steps.push_back(s);
             }
         }
@@ -671,6 +693,9 @@ std::string step_text(const Step& s)
     if (s.kind == "music") {
         snprintf(b, sizeof b, "Zone %d: music %d", s.zone, s.music);
         return b;
+    } else if (s.kind == "door") {
+        snprintf(b, sizeof b, "Room %d/%d: door %d leads into room %d/%d", s.zone, s.room, s.door, s.toZone, s.toRoom);
+        return b;
     } else if (s.kind == "spawn-remove") {
         snprintf(b, sizeof b, "Room %d/%d: remove spawn %d (enemy or object)", s.zone, s.room, s.spawn);
         return b;
@@ -757,7 +782,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     spawncopy:N;music:N;build;apply;play"
+//     spawncopy:N;door:I:Z/R;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -820,6 +845,11 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.tileX = at[0] / 128;
         s.tileZ = at[2] / 128;
         add_step(s);
+    } else if (t.rfind("door:", 0) == 0) { // door:I:Z/R
+        s.kind = "door";
+        if (sscanf(t.c_str(), "door:%d:%d/%d", &s.door, &s.toZone, &s.toRoom) == 3) {
+            add_step(s);
+        }
     } else if (t.rfind("music:", 0) == 0) {
         s.kind = "music";
         s.music = atoi(t.c_str() + 6);
@@ -1198,6 +1228,87 @@ void builder_window(bool* show, const PcEditorHost& host)
                         "(a crate sets its floor heights). Spawns from another room of this zone\n"
                         "can be copied in a recipe (\"from\").");
             }
+        }
+    }
+
+    // --- doors ---
+    ImGui::SeparatorText("Doors");
+    {
+        Location list;
+        long len = 0;
+        static int doorSel = -1, toZone = 0, toRoom = 0;
+        static long doorZone = -1, doorRoom = -1;
+        if (doorZone != zone || doorRoom != room) {
+            doorSel = -1;
+            doorZone = zone;
+            doorRoom = room;
+        }
+        int n = 0;
+        if (read_num("vs_battle_roomData.header.doorSectionLen", &len) && resolve_path("vs_battle_roomData.doorSection*", &list)
+            && list.addr != 0 && len > 0 && len < 12 * 64 && readable(list.addr, (size_t)len)) {
+            n = (int)(len / 12);
+        }
+        if (n == 0) {
+            empty_state("This room has no doors.");
+        } else {
+            const unsigned char* d = (const unsigned char*)list.addr;
+            for (int i = 0; i < n; ++i, d += 12) {
+                int tile = d[2] | d[3] << 8;
+                char label[96];
+                snprintf(label, sizeof label, "%d  To room %d/%d, at tile %d, %d", i, d[0], d[1], tile & 31,
+                    (tile >> 5) & 31);
+                for (const Step& st : steps) {
+                    if (st.kind == "door" && st.zone == zone && st.room == room && st.door == i) {
+                        snprintf(label, sizeof label, "%d  To room %d/%d (mod: %d/%d), at tile %d, %d", i, d[0], d[1],
+                            st.toZone, st.toRoom, tile & 31, (tile >> 5) & 31);
+                    }
+                }
+                if (ImGui::Selectable(label, doorSel == i)) {
+                    doorSel = doorSel == i ? -1 : i;
+                    if (doorSel >= 0) {
+                        toZone = d[0];
+                        toRoom = d[1];
+                    }
+                }
+            }
+            if (doorSel >= n) {
+                doorSel = -1;
+            }
+            ImGui::BeginDisabled(doorSel < 0);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+            ImGui::InputInt("##tozone", &toZone, 0);
+            ImGui::SameLine();
+            ImGui::TextUnformatted("/");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+            ImGui::InputInt("##toroom", &toRoom, 0);
+            toZone = toZone < 0 ? 0 : toZone > 255 ? 255 : toZone;
+            toRoom = toRoom < 0 ? 0 : toRoom > 255 ? 255 : toRoom;
+            ImGui::SameLine();
+            if (ImGui::Button("Lead there")) {
+                for (size_t i = 0; i < steps.size(); ++i) {
+                    if (steps[i].kind == "door" && steps[i].zone == zone && steps[i].room == room
+                        && steps[i].door == doorSel) {
+                        steps.erase(steps.begin() + i);
+                        break;
+                    }
+                }
+                Step s;
+                s.zone = (int)zone;
+                s.room = (int)room;
+                s.kind = "door";
+                s.door = doorSel;
+                s.toZone = toZone;
+                s.toRoom = toRoom;
+                add_step(s);
+                say("Door " + std::to_string(doorSel) + " will lead into room " + std::to_string(toZone) + "/"
+                    + std::to_string(toRoom) + ".");
+            }
+            ImGui::EndDisabled();
+            tooltip("Select a door, type a room (zone / room) and press Lead there.\n"
+                    "Ashley arrives where one of the game's own doors into that room puts him,\n"
+                    "so the room must have an entrance somewhere in the game. The door keeps its\n"
+                    "place, its lock and its look. Room numbers: the status bar shows the current one.");
         }
     }
 

@@ -32,6 +32,10 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   "from": "Z/R"}]}: enemies and objects (crates, ...) of the room's spawn
   list, removed or copied to tile tx, tz (from another room of the same
   zone with "from"). Enemies of the room's scenes cannot be changed.
+- "doors": [{"index": i, "to": "Z/R", "via": "Z/R"}]: door i of the room
+  leads into room Z/R, arriving where the game's own door from room "via"
+  (default: the first one found) arrives. The door keeps its place, lock
+  and model.
 A recipe may also hold "zones": [{"zone": 50, "music": 43}]: the music
 the zone plays (the number of a music of the game; 0 none). Objects from
   another zone bring their textures: the tool copies the texels and
@@ -340,6 +344,69 @@ def edit_spawns(data, edits, zone, room_of, label):
         e["x"], e["z"] = c["x"], c["z"]
         entries.append(e)
     return mpdtool.encode_list("spawns", lst)
+
+
+# --- doors ---------------------------------------------------------------------
+#
+# A door (vs_Warp, part 6) keeps what belongs to the room it is in: its
+# trigger tile, its unlock flag and value, its door model (doorId: the
+# room's door objects, 146C.c getDoorId). Its destination (zone, room,
+# arrival tile, surface, facing, walk/face flags) is copied from a door
+# of the game that already leads into the target room: a known arrival.
+
+DOORS = mpdtool.SECTIONS.index("doors")
+ARRIVAL = ("toZone", "toRoom", "arrivalX", "arrivalZ", "arrivalSurface", "facing", "walkForward", "faceCamera")
+
+
+def zone_room_files(disc, z):
+    name = "ZONE%03d.ZND" % z
+    if name not in disc.map:
+        return []
+    znd = disc.read(*disc.map[name])
+    off, n = struct.unpack_from("<II", znd, 0)
+    out = []
+    for r in range(n // 8):
+        lba = struct.unpack_from("<I", znd, off + r * 8)[0]
+        out.append(next((k for k, v in disc.map.items() if v[0] == lba), None))
+    return out
+
+
+def entrances(disc, target):
+    """Doors of the game leading into room target (zone, room): [(from, door)]."""
+    found = []
+    for z in range(256):
+        for r, name in enumerate(zone_room_files(disc, z)):
+            if name is None:
+                continue
+            try:
+                data = sections(room_body(disc.read(*disc.map[name])))[0][DOORS]
+            except (ValueError, struct.error):
+                continue
+            for d in mpdtool.decode_list("doors", data)["entries"]:
+                if (d["toZone"], d["toRoom"]) == target:
+                    found.append(((z, r), d))
+    return found
+
+
+def edit_doors(data, edits, disc, label):
+    lst = mpdtool.decode_list("doors", data)
+    for e in edits:
+        i = e["index"]
+        if not 0 <= i < len(lst["entries"]):
+            raise ValueError("room %s has doors 0-%d (door %d)" % (label, len(lst["entries"]) - 1, i))
+        target = parse_room(e["to"])
+        ways = entrances(disc, target)
+        if "via" in e:
+            via = parse_room(e["via"])
+            ways = [w for w in ways if w[0] == via]
+        if not ways:
+            raise ValueError("room %s door %d: no door of the game leads into room %s%s, so there is no "
+                             "known place to arrive" % (label, i, e["to"],
+                                                        " from " + e["via"] if "via" in e else ""))
+        src = ways[0][1]
+        for k in ARRIVAL:
+            lst["entries"][i][k] = src[k]
+    return mpdtool.encode_list("doors", lst)
 
 
 # --- zone textures -----------------------------------------------------------
@@ -707,6 +774,9 @@ def build(recipe, out_dir, disc, base_dir="."):
             print("warning: room %s has %d polygons: the game may run out of drawing space" % (entry["room"], total))
         path = os.path.join(out_dir, "MAP", name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if "doors" in entry:
+            mpd = replace_sections(mpd, {DOORS: edit_doors(sections(room_body(mpd))[0][DOORS], entry["doors"], disc,
+                                                           entry["room"])})
         if "spawns" in entry:
             mpd = replace_part(mpd, SPAWNS, edit_spawns(part(mpd, SPAWNS), entry["spawns"], z,
                                                         lambda fr: dst.room_file(fr)[1], entry["room"]))
