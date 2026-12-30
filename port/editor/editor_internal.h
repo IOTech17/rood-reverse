@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -181,6 +182,31 @@ const int* script_setting(const ScriptPlace& p, const std::string& key);
 void script_setting_change(const ScriptPlace& p, const std::string& command, const std::string& key, int v, int own);
 const std::string* script_text(const ScriptPlace& p);
 void script_text_change(const ScriptPlace& p, const std::string& text, const std::string& own);
+// Commands taken out and added, new scripts, triggers taken out and added.
+// step is the change's number in the mod, good until a change is dropped.
+struct ScriptAdded {
+    int step;
+    std::string command;
+    std::map<std::string, int> settings;
+};
+struct TriggerAdded {
+    int step, script;
+    std::string text; // what it waits for, in words
+    int area[4];      // tiles x, z, w, h (w 0: none)
+};
+bool script_removed(const ScriptPlace& p);
+void script_remove(const ScriptPlace& p, const std::string& command, bool on);
+std::vector<ScriptAdded> script_added(const ScriptPlace& p); // the commands added before the one at p.at
+void script_add(const ScriptPlace& p, const std::string& command, const std::map<std::string, int>& settings);
+void script_added_set(int step, const std::string& key, int v);
+std::vector<int> scripts_new(long zone, long room);
+void script_new(long zone, long room, int script, bool on); // off: with all that was added to it
+bool trigger_removed(long zone, long room, int i);
+void trigger_remove(long zone, long room, int i, bool on);
+std::vector<TriggerAdded> triggers_added(long zone, long room);
+void trigger_add(long zone, long room, const std::string& json); // the recipe's form (scripttool.py)
+void change_drop(int step);
+bool ashley_tile(int* x, int* z);
 // Shared with the other windows (builder.cpp): a shell-quoted string, the
 // path of a port/tools script next to modbuild.py ("" if not found), and the
 // room Ashley is in.

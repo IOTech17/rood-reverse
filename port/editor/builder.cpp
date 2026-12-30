@@ -53,11 +53,12 @@ struct Step {
     std::map<std::pair<int, int>, int> cells; // paint: sub-cell (x/32, z/32) -> world y, or kWall
     // chest equipment: slot name -> { zone, room, chest, catalogue slot index } (zone -1: empty)
     std::map<std::string, std::vector<int>> equip;
-    int script = 0, scriptAt = 0;         // script-set, script-text: -1 the entry script; the command's
-                                          // offset, or the text's number
-    std::string command;                  // script-set: the command's name in recipes
-    std::map<std::string, int> settings;  // script-set
-    std::string text;                     // script-text
+    int script = 0, scriptAt = 0;         // script-set, -remove, -add, -text, -new: -1 the entry script; the
+                                          // command's offset, or the text's number. trigger-add: the script it
+                                          // runs. trigger-remove: scriptAt is the trigger's number
+    std::string command;                  // script-set, -remove, -add: the command's name in recipes
+    std::map<std::string, int> settings;  // script-set, -add
+    std::string text;                     // script-text; trigger-add: its recipe form (JSON)
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
     int turn = 0;                      // copy, model: degrees, 0/90/180/270
@@ -205,6 +206,15 @@ std::string json_string(const std::string& s)
     return out + "\"";
 }
 
+std::string settings_json(const std::map<std::string, int>& settings)
+{
+    std::string out;
+    for (const auto& v : settings) {
+        out += (out.empty() ? "" : ", ") + json_string(v.first) + ": " + std::to_string(v.second);
+    }
+    return "{" + out + "}";
+}
+
 bool save_recipe()
 {
     if (!make_dirs(modDir)) {
@@ -230,7 +240,7 @@ bool save_recipe()
         char head[64];
         snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
         j += head;
-        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors, chests, paint, scripts;
+        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors, chests, paint, scripts, triggers;
         for (const Step& s : steps) {
             if (s.kind == "music" || s.zone != rooms[ri].first || s.room != rooms[ri].second) {
                 continue;
@@ -241,21 +251,28 @@ bool save_recipe()
                 spawnRemoves += b;
                 continue;
             }
-            if (s.kind == "script-set" || s.kind == "script-text") {
+            if (s.kind == "trigger-remove" || s.kind == "trigger-add") {
+                triggers += (triggers.empty() ? "\n    " : ",\n    ")
+                    + (s.kind == "trigger-add" ? s.text : "{\"remove\": " + std::to_string(s.scriptAt) + "}");
+                continue;
+            }
+            if (s.kind.rfind("script-", 0) == 0) {
                 scripts += (scripts.empty() ? "\n    {\"script\": " : ",\n    {\"script\": ")
                     + (s.script < 0 ? std::string("\"entry\"") : std::to_string(s.script));
                 if (s.kind == "script-text") {
                     scripts += ", \"text\": " + std::to_string(s.scriptAt) + ", \"to\": " + json_string(s.text) + "}";
                     continue;
                 }
-                scripts += ", \"at\": " + std::to_string(s.scriptAt) + ", \"command\": " + json_string(s.command)
-                    + ", \"set\": {";
-                bool first = true;
-                for (const auto& v : s.settings) {
-                    scripts += (first ? "" : ", ") + json_string(v.first) + ": " + std::to_string(v.second);
-                    first = false;
+                if (s.kind == "script-new") {
+                    scripts += ", \"new\": true}";
+                } else if (s.kind == "script-add") {
+                    scripts += ", \"before\": " + std::to_string(s.scriptAt) + ", \"add\": " + json_string(s.command)
+                        + ", \"set\": " + settings_json(s.settings) + "}";
+                } else {
+                    scripts += ", \"at\": " + std::to_string(s.scriptAt) + ", \"command\": " + json_string(s.command)
+                        + (s.kind == "script-remove" ? ", \"remove\": true}"
+                                                     : ", \"set\": " + settings_json(s.settings) + "}");
                 }
-                scripts += "}}";
                 continue;
             }
             if (s.kind == "paint") {
@@ -366,6 +383,9 @@ bool save_recipe()
         if (!scripts.empty()) {
             j += ",\n   \"scripts\": [" + scripts + "]";
         }
+        if (!triggers.empty()) {
+            j += ",\n   \"triggers\": [" + triggers + "]";
+        }
         if (!spawnRemoves.empty() || !spawnCopies.empty()) {
             j += ",\n   \"spawns\": {\"remove\": [" + spawnRemoves + "], \"copy\": [" + spawnCopies + "]}";
         }
@@ -398,8 +418,8 @@ bool save_recipe()
 
 // A small JSON reader, enough for mod.json.
 struct Json {
-    enum { NUL, NUM, STR, ARR, OBJ } type = NUL;
-    double num = 0;
+    enum { NUL, NUM, STR, ARR, OBJ, BOOL } type = NUL;
+    double num = 0; // BOOL: 0 or 1
     std::string str;
     std::vector<Json> items;
     std::vector<std::string> keys; // OBJ: items[i] is keys[i]'s value
@@ -471,6 +491,12 @@ bool parse(const char*& p, Json& out)
         ++p;
         return true;
     }
+    if (strncmp(p, "true", 4) == 0 || strncmp(p, "false", 5) == 0) {
+        out.type = Json::BOOL;
+        out.num = *p == 't';
+        p += *p == 't' ? 4 : 5;
+        return true;
+    }
     char* end;
     out.num = strtod(p, &end);
     if (end == p) {
@@ -482,6 +508,24 @@ bool parse(const char*& p, Json& out)
 }
 
 bool room_of(const Json* j, int* z, int* r) { return j != nullptr && sscanf(j->str.c_str(), "%d/%d", z, r) == 2; }
+
+// A value read by parse, written again.
+std::string json_text(const Json& v)
+{
+    if (v.type == Json::STR) {
+        return json_string(v.str);
+    }
+    if (v.type == Json::ARR || v.type == Json::OBJ) {
+        std::string out;
+        for (size_t i = 0; i < v.items.size(); ++i) {
+            out += (i ? ", " : "") + (v.type == Json::OBJ ? json_string(v.keys[i]) + ": " : "") + json_text(v.items[i]);
+        }
+        return v.type == Json::OBJ ? "{" + out + "}" : "[" + out + "]";
+    }
+    return v.type == Json::BOOL ? (v.num != 0 ? "true" : "false")
+        : v.type == Json::NUM   ? std::to_string((int)v.num)
+                                : "null";
+}
 
 void load_recipe()
 {
@@ -594,7 +638,8 @@ void load_recipe()
         if (const Json* sc = room.get("scripts")) {
             for (const Json& c : sc->items) {
                 const Json *which = c.get("script"), *at = c.get("at"), *command = c.get("command"), *set = c.get("set"),
-                           *text = c.get("text"), *to = c.get("to");
+                           *text = c.get("text"), *to = c.get("to"), *before = c.get("before"), *add = c.get("add"),
+                           *rm = c.get("remove"), *fresh = c.get("new");
                 Step s = base;
                 if (which == nullptr) {
                     continue;
@@ -604,13 +649,40 @@ void load_recipe()
                     s.kind = "script-text";
                     s.scriptAt = (int)text->num;
                     s.text = to->str;
+                } else if (fresh != nullptr && fresh->num != 0) {
+                    s.kind = "script-new";
+                } else if (at != nullptr && command != nullptr && rm != nullptr && rm->num != 0) {
+                    s.kind = "script-remove";
+                    s.scriptAt = (int)at->num;
+                    s.command = command->str;
+                } else if (before != nullptr && add != nullptr) {
+                    s.kind = "script-add";
+                    s.scriptAt = (int)before->num;
+                    s.command = add->str;
                 } else if (at != nullptr && command != nullptr && set != nullptr) {
                     s.kind = "script-set";
                     s.scriptAt = (int)at->num;
                     s.command = command->str;
-                    for (size_t k = 0; k < set->keys.size(); ++k) {
-                        s.settings[set->keys[k]] = (int)set->items[k].num;
-                    }
+                } else {
+                    continue;
+                }
+                for (size_t k = 0; set != nullptr && k < set->keys.size(); ++k) {
+                    s.settings[set->keys[k]] = (int)set->items[k].num;
+                }
+                steps.push_back(s);
+            }
+        }
+        if (const Json* ts = room.get("triggers")) {
+            for (const Json& c : ts->items) {
+                const Json *rm = c.get("remove"), *run = c.get("run");
+                Step s = base;
+                if (rm != nullptr) {
+                    s.kind = "trigger-remove";
+                    s.scriptAt = (int)rm->num;
+                } else if (run != nullptr) {
+                    s.kind = "trigger-add";
+                    s.script = (int)run->num;
+                    s.text = json_text(c);
                 } else {
                     continue;
                 }
@@ -1097,6 +1169,55 @@ void paint_at(long zone, long room, int sx, int sz)
     dirty = true;
 }
 
+// An added trigger in words, and its tiles (w 0: none).
+std::string trigger_words(const std::string& json, int area[4])
+{
+    static const char* const ops[][2] = { { "=", "is" }, { "!=", "is not" } };
+    Json t;
+    const char* p = json.c_str();
+    memset(area, 0, 4 * sizeof *area);
+    if (!parse(p, t)) {
+        return "?";
+    }
+    const Json *when = t.get("when"), *once = t.get("once"), *conds = t.get("if");
+    std::string out = when != nullptr && when->str == "interact" ? "Ashley presses Cross" : "Ashley steps";
+    for (size_t i = 0; conds != nullptr && i < conds->items.size(); ++i) {
+        const Json& c = conds->items[i];
+        const Json* no = c.get("not");
+        bool isNot = no != nullptr && no->num != 0;
+        char b[96] = "";
+        for (const char* k : { "tile", "area", "facing" }) {
+            const Json* a = c.get(k);
+            if (a == nullptr || a->items.size() < 2) {
+                continue;
+            }
+            int r[4] = { 0, 0, 1, 1 };
+            for (size_t n = 0; n < a->items.size() && n < 4; ++n) {
+                r[n] = (int)a->items[n].num;
+            }
+            snprintf(b, sizeof b, *k == 'f' ? "facing tile %d, %d" : r[2] * r[3] == 1 ? "on tile %d, %d"
+                    : "on tiles %d, %d (%d by %d)", r[0], r[1], r[2], r[3]);
+            if (area[2] == 0 && !isNot) {
+                memcpy(area, r, sizeof r);
+            }
+        }
+        if (const Json* f = c.get("flag")) {
+            const Json *is = c.get("is"), *v = c.get("value");
+            std::string op = is != nullptr ? is->str : "=";
+            for (const auto& o : ops) {
+                op = op == o[0] ? o[1] : op;
+            }
+            snprintf(b, sizeof b, "story flag %d %s %d", (int)f->num, op.c_str(), v != nullptr ? (int)v->num : 0);
+        } else if (c.get("stopped") != nullptr) {
+            snprintf(b, sizeof b, "standing still");
+        } else if (const Json* item = c.get("item")) {
+            snprintf(b, sizeof b, "has item %d", (int)item->num);
+        }
+        out += std::string(i ? ", " : " ") + (isNot ? "NOT " : "") + (b[0] ? b : json_text(c).c_str());
+    }
+    return out + (once != nullptr && once->num != 0 ? ", once per visit" : "");
+}
+
 std::string step_text(const Step& s)
 {
     char b[600];
@@ -1106,15 +1227,27 @@ std::string step_text(const Step& s)
     } else if (s.kind == "paint") {
         snprintf(b, sizeof b, "Room %d/%d: walk map painted, %d sub-cells", s.zone, s.room, (int)s.cells.size());
         return b;
-    } else if (s.kind == "script-set" || s.kind == "script-text") {
+    } else if (s.kind == "trigger-remove") {
+        snprintf(b, sizeof b, "Room %d/%d: remove trigger %d", s.zone, s.room, s.scriptAt);
+        return b;
+    } else if (s.kind == "trigger-add") {
+        int area[4];
+        snprintf(b, sizeof b, "Room %d/%d: new trigger for script %d: when ", s.zone, s.room, s.script);
+        return b + trigger_words(s.text, area);
+    } else if (s.kind.rfind("script-", 0) == 0) {
         std::string out = s.script < 0 ? "entry script" : "script " + std::to_string(s.script);
-        if (s.kind == "script-text") {
+        if (s.kind == "script-new") {
+            out = "new " + out;
+        } else if (s.kind == "script-remove") {
+            snprintf(b, sizeof b, ", remove %s at %04x", s.command.c_str(), s.scriptAt);
+            out += b;
+        } else if (s.kind == "script-text") {
             out += ", text " + std::to_string(s.scriptAt) + ": " + s.text;
             for (char& c : out) {
                 c = (unsigned char)c < 0x20 ? ' ' : c;
             }
         } else {
-            out += ", " + s.command + ":";
+            out += (s.kind == "script-add" ? ", add " : ", ") + s.command + (s.settings.empty() ? "" : ":");
             for (const auto& v : s.settings) {
                 out += " " + v.first + " " + std::to_string(v.second);
             }
@@ -1220,7 +1353,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     wait:N;tab:NAME;scriptset:S:AT:KEY:VALUE;scripttext:S:I:TEXT (S: number or entry; Scripts window open);chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;tab:NAME;scriptset:S:AT:KEY:VALUE;scripttext:S:I:TEXT;scriptadd:S:AT:COMMAND;scriptremove:S:AT;scriptmessage:S:AT:TEXT;scriptnew;triggerremove:I;triggeradd:JSON;triggerform:KIND:X:Z:FLAG:OP (S: number or entry; Scripts window open);chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -1368,7 +1501,7 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.kind = "music";
         s.music = atoi(t.c_str() + 6);
         add_step(s);
-    } else if (t.rfind("scriptset:", 0) == 0 || t.rfind("scripttext:", 0) == 0) {
+    } else if (t.rfind("script", 0) == 0 || t.rfind("trigger", 0) == 0) {
         if (!scripts_test_edit(t.c_str())) { // the Scripts window still reads the room
             tokens.insert(tokens.begin(), t);
         }
@@ -1677,7 +1810,9 @@ void changes_ui(bool haveAshley, const int at[3])
         }
         ImGui::PopID();
     }
-    if (drop >= 0) {
+    if (drop >= 0 && steps[drop].kind == "script-new") { // with what was added to it
+        script_new(steps[drop].zone, steps[drop].room, steps[drop].script, false);
+    } else if (drop >= 0) {
         steps.erase(steps.begin() + drop);
         dirty = true;
     }
@@ -1774,6 +1909,125 @@ void script_text_change(const ScriptPlace& p, const std::string& text, const std
     }
     s->text = text;
     dirty = true;
+}
+
+bool script_removed(const ScriptPlace& p) { return script_step(p, "script-remove") != nullptr; }
+
+void script_remove(const ScriptPlace& p, const std::string& command, bool on)
+{
+    if (!on) {
+        drop_step(script_step(p, "script-remove"));
+    } else if (!script_removed(p)) {
+        drop_step(script_step(p, "script-set"));
+        new_script_step(p, "script-remove").command = command;
+        dirty = true;
+    }
+}
+
+std::vector<ScriptAdded> script_added(const ScriptPlace& p)
+{
+    std::vector<ScriptAdded> out;
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const Step& s = steps[i];
+        if (s.kind == "script-add" && s.zone == p.zone && s.room == p.room && s.script == p.script && s.scriptAt == p.at) {
+            out.push_back({ (int)i, s.command, s.settings });
+        }
+    }
+    return out;
+}
+
+void script_add(const ScriptPlace& p, const std::string& command, const std::map<std::string, int>& settings)
+{
+    Step& s = new_script_step(p, "script-add");
+    s.command = command;
+    s.settings = settings;
+    dirty = true;
+}
+
+void script_added_set(int step, const std::string& key, int v)
+{
+    steps[step].settings[key] = v;
+    dirty = true;
+}
+
+std::vector<int> scripts_new(long zone, long room)
+{
+    std::vector<int> out;
+    for (const Step& s : steps) {
+        if (s.kind == "script-new" && s.zone == zone && s.room == room) {
+            out.push_back(s.script);
+        }
+    }
+    return out;
+}
+
+void script_new(long zone, long room, int script, bool on)
+{
+    for (size_t i = steps.size(); !on && i-- > 0;) {
+        const Step& s = steps[i];
+        if (s.zone == zone && s.room == room && s.script == script
+            && (s.kind.rfind("script-", 0) == 0 || s.kind == "trigger-add")) {
+            steps.erase(steps.begin() + i);
+        }
+    }
+    if (on) {
+        new_script_step({ zone, room, script, 0 }, "script-new");
+    }
+    dirty = true;
+}
+
+bool trigger_removed(long zone, long room, int i)
+{
+    return script_step({ zone, room, 0, i }, "trigger-remove") != nullptr;
+}
+
+void trigger_remove(long zone, long room, int i, bool on)
+{
+    if (!on) {
+        drop_step(script_step({ zone, room, 0, i }, "trigger-remove"));
+    } else if (!trigger_removed(zone, room, i)) {
+        new_script_step({ zone, room, 0, i }, "trigger-remove");
+        dirty = true;
+    }
+}
+
+std::vector<TriggerAdded> triggers_added(long zone, long room)
+{
+    std::vector<TriggerAdded> out;
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const Step& s = steps[i];
+        if (s.kind == "trigger-add" && s.zone == zone && s.room == room) {
+            TriggerAdded t { (int)i, s.script, "", {} };
+            t.text = trigger_words(s.text, t.area);
+            out.push_back(t);
+        }
+    }
+    return out;
+}
+
+void trigger_add(long zone, long room, const std::string& json)
+{
+    Json v;
+    const char* p = json.c_str();
+    const Json* run = parse(p, v) ? v.get("run") : nullptr;
+    if (run == nullptr) {
+        return;
+    }
+    new_script_step({ zone, room, (int)run->num, 0 }, "trigger-add").text = json;
+    dirty = true;
+}
+
+void change_drop(int step) { drop_step(&steps[step]); }
+
+bool ashley_tile(int* x, int* z)
+{
+    int at[3];
+    if (!ashley_at(at)) {
+        return false;
+    }
+    *x = at[0] / 128;
+    *z = at[2] / 128;
+    return true;
 }
 
 void builder_apply_ui(const PcEditorHost& host)

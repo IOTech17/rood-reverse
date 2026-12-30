@@ -60,6 +60,19 @@ animations, the size and place of text boxes, and the texts:
   the game wait for a button. A text does not make its box larger: raise
   the text box command's `width` and `height` too (the build says when a
   text does not fit).
+- **Remove** takes the selected command out of the script; *Put back*
+  returns it. Jumps, loops and the script's end have to stay. Later
+  commands may count on a removed one: try the scene after it.
+- **Add a command before this one** puts a command before the selected one.
+  **Add a message** adds a box with a new text and all the commands it
+  needs; write its words under *Texts*.
+- **New script** makes an empty script. **Make a trigger** says what starts
+  it: Ashley steps on tiles, or presses Cross facing a tile. *Once per
+  visit* lets it run again only after he left the room. A step trigger
+  needs that or a story flag, or its script would start again for as long
+  as he stands there.
+- Click a trigger of the game, then **Remove**, and the room no longer has
+  it. What it started (a scene, a warp) no longer comes from it.
 - **Apply now** saves, builds and reloads the room. The changes are part of
   the mod, next to the room's other changes.
 
@@ -118,7 +131,27 @@ To build a mod from a terminal:
     and values.
   - `{"script": 0, "text": 0, "to": "|!0||f32|My words"}` replaces a text.
     The game's letters, digits and common signs can be used; `\n` starts a
-    new line.
+    new line. The number after the script's last text adds one.
+  - `{"script": 0, "at": 16, "command": "playSound", "remove": true}`
+    removes a command. For one without a name in the dump, `command` is its
+    number, such as `"0x23"`.
+  - `{"script": 0, "before": 16, "add": "playSound", "set": {"sound": 5}}`
+    adds a command before the one at that place. Several at the same place
+    keep the recipe's order. Settings left out get a usual value.
+  - `{"script": 3, "new": true}` makes an empty script with a free number
+    (0 to 15). Its end is at 16, so commands go `"before": 16`.
+  - Places are always those of the game's own script, whatever else the
+    recipe adds or removes; jumps are corrected.
+- `triggers`: what starts the scripts.
+  - `{"remove": 0}` removes a trigger of the room (`dump` numbers them).
+  - `{"when": "step", "run": 3, "once": true, "if": [{"tile": [13, 7]},
+    {"stopped": true}]}` adds one that runs script 3. `when` is `step`, or
+    `interact` (Cross), which needs `{"facing": [x, z]}`. Conditions, all
+    of which must hold: `tile`, `area` (`[x, z, wide, deep]`), `facing`,
+    `stopped`, `{"flag": 130, "is": ">=", "value": 21}` (`=`, `!=`, `<`,
+    `<=`, `>`, `>=`), `{"item": 467}` (Ashley has it). `"not": true` in a
+    condition turns it round. New triggers are asked before the game's own,
+    and the first that fits wins.
 - `zones`: `music` is a music number (0 is silence).
 
 ## Models
@@ -134,9 +167,17 @@ build stops with a message if the zone has no room left.
 - `clear` guesses which heights a piece made. Where it guesses wrong,
   paint the walk map by hand (Floor tab).
 - Copies between zones take texture space in the target zone.
-- Scripts: settings and texts can be changed, but commands and triggers
-  cannot be added or removed yet.
+- Scripts: 33 kinds of command can be added (sound, music, effects,
+  animations, text boxes, waits, story flags). Moves of actors and the
+  camera, jumps and conditions cannot be added yet.
 - A room's entry script, texts included, can be at most 6144 bytes. The
   build stops with a message above that.
+- A room holds up to 16 triggered scripts, 32767 bytes together, and 15
+  triggers. The build stops above that. The game's own rooms have at most
+  3880 bytes of triggered scripts; above that the build prints a note, as
+  the memory left depends on the room. A 31 KB script ran in one room; it
+  has not been tried in every room.
+- *Once per visit* uses one of five flags the game's scripts leave free
+  (53, 54, 56, 57, 59), so at most five scripts of a room can have it.
 - A sound of group 3 comes from the sound file the script loaded: another
   number may be silent.

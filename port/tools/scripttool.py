@@ -14,6 +14,7 @@
         E name group               an editable command: its name in recipes
         F key value min max label  its settings
         X index text               the script's texts (JSON strings)
+        A name group               a command that can be added, then its settings (F)
 
 The command set comes from the decompilation (src/BATTLE/BATTLE.PRG/
 4DEA8.c: opcodeLengths, normalOpcodeTable), so this file holds no game
@@ -30,9 +31,10 @@ An event (initEvent) has offsets at +2 (strings), +4 (text box shapes),
 in halfwords from the table; the first is also their count), then the texts
 in the game's character set, each ended by 0xE7.
 
-Recipes change settings and texts (edit_event_parts; modbuild.py
-"scripts"). A command keeps its length and place, so "at" is always its
-offset in the game's own script.
+Recipes change settings and texts, add and remove commands and scripts
+(edit_event_parts; modbuild.py "scripts") and triggers (edit_triggers;
+"triggers"). A place ("at", "before") is always an offset in the game's own
+script, whatever else the recipe adds or removes there.
 """
 
 import json
@@ -135,11 +137,50 @@ EDITABLE = {
     0xA0: ("startEffect", "effect", [("effect", 1, "u16", 0, 65535, "Effect"),
                                      ("actor", 3, "u16", 0, 65535, "On actor")]),
     0xA9: ("vibrate", "effect", [("pattern", 1, "u8", 0, 255, "Vibration pattern (255 stop)")]),
+    0x50: ("setFlag", "other", [("flag", 1, "flag", 0, 1023, "Flag (32-63: until the room is left)"),
+                                ("value", 3, "u8", 0, 255, "Value"),
+                                ("operation", 1, (4, 4), 0, 7, "0 add, 1 subtract, 2 x, 3 /, 4 rest, 5 and, 6 or, 7 set")]),
+    0xF0: ("waitFrames", "other", [("frames", 1, "u8", 1, 255, "Frames (30 a second)")]),
+    0x5E: ("waitFramesOrButton", "other", [("buttons", 1, "u8", 0, 255, "Buttons (255 any)"),
+                                           ("frames", 2, "u8", 1, 255, "Frames (30 a second)")]),
+    0x58: ("showUi", "other", [("on", 1, "u8", 0, 1, "Bars and map: 1 show, 0 hide")]),
     0xAA: ("actorTrail", "effect", [("on", 1, "u8", 0, 1, "1 start, 0 stop"), ("actor", 2, "u16", 0, 65535, "Actor"),
                                     ("bone", 4, "u8", 0, 255, "Bone")]),
 }
 SHOW_TEXT, TEXT_BOXES = 0x11, (0x10, 0x13)
+_BOX = ("box", 1, "u8", 0, 7, "Text box")
+EDITABLE[SHOW_TEXT] = ("showText", "text", [_BOX, ("text", 2, "u8", 0, 255, "Text"),
+                                            ("wait", 3, "u8", 0, 1, "0 wait for the player, 1 go on at once")])
+EDITABLE[0x12] = ("closeText", "text", [_BOX])
+EDITABLE[0x14] = ("closeTextAndWait", "text", [_BOX])
+# Commands without settings a recipe can add.
+EDITABLE[0x96] = ("stopMusic", "music", [])
+EDITABLE[0x86] = ("waitSoundFile", "sound", [_slot(3)])
+EDITABLE[0x99] = ("waitMusic", "music", [_slot(4)])
+EDITABLE[0x9E] = ("waitInstruments", "music", [])
 BANNER = 4
+# The commands a recipe can add, as the bytes they start with (actor 0x1000 is
+# Ashley, 0x2002 nobody; the box is a banner at the bottom of the screen).
+ADDABLE = {bytes.fromhex(h)[0]: bytes.fromhex(h) for h in (
+    "1000040338660803022000", "11000001", "1200", "1400", "220010000008", "320010000008", "24001000807f00",
+    "54001000", "800101807f", "81001000", "8201007f1e", "840100", "850001", "8601", "9b01000000", "9c0100801e",
+    "8f017f1e1e", "900001", "9901", "92017f00", "937f1e", "94001e", "95001e", "96", "9d00", "9e",
+    "7710008000", "a001000010", "a900", "50704001", "f01e", "5eff2d", "5801")}
+# Commands that steer the script (skipped parts, jumps, loops, parallel
+# parts, ends): the ones around them count on them, so none can be removed.
+FLOW = {0x0D, 0x0E, 0x0F, 0x40, 0x41, 0x42, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0xF4, 0xF5, 0xF6, 0xF7}
+END = range(0xF8, 0x100)  # endScene
+JUMPS = {0x0E: 1, 0x40: 4, 0x41: 4, 0x42: 1, 0x45: 1, 0x47: 2, 0x4A: 2, 0x4B: 1, 0x4C: 1, 0xF5: 2}  # where the distance is
+LOOP = 0x4A  # jumps back
+SCRIPT_START = 0x10
+SCRIPTS_MAX = 16
+TRIGGERED_LARGEST = 3880  # bytes of triggered scripts in the game's own rooms (32/3)
+TRIGGERS_MAX = 15  # requestEvent reads 16 entries: the last must be the end mark
+STEP, INTERACT = 2, 4
+# Map flags (cleared when a room loads) that no room script, trigger or event
+# file of the game uses.
+ONCE_FLAGS = (53, 54, 56, 57, 59)
+STEP_TILE = 1 << 13  # tileMap: a step on the tile asks for the step triggers (146C.c)
 ENTRY_MAX = 0x1800  # evtBuffer (INITBTL 12AC.c), where the entry script is copied
 
 
@@ -160,6 +201,8 @@ def get_setting(cmd, setting):
     _, at, kind = setting[:3]
     if kind == "u16":
         return cmd[at] | cmd[at + 1] << 8
+    if kind == "flag":
+        return (cmd[at] & 0xF) << 6 | cmd[at + 1] >> 2
     if kind == "u8":
         return cmd[at]
     if kind == "s8":
@@ -173,6 +216,9 @@ def put_setting(cmd, setting, v):
         raise ValueError("%s is a number %d to %d, not %r" % (key, lo, hi, v))
     if kind == "u16":
         cmd[at], cmd[at + 1] = v & 0xFF, v >> 8
+    elif kind == "flag":
+        cmd[at] = cmd[at] & 0xF0 | v >> 6
+        cmd[at + 1] = (v & 63) << 2 | cmd[at + 1] & 3
     elif kind in ("u8", "s8"):
         cmd[at] = v & 0xFF
     else:
@@ -310,6 +356,13 @@ def edit_event_parts(entry, triggered, edits, table, label, exists=None):
     for e in edits:
         by_script.setdefault(e.get("script"), []).append(e)
     parts = {"entryScript": bytes(entry), "triggeredScripts": bytes(triggered)}
+    for e in [e for e in edits if e.get("new")]:
+        try:
+            parts["triggeredScripts"] = new_script(parts["triggeredScripts"], e.get("script"))
+        except ValueError as err:
+            raise ValueError("room %s: %s" % (label, err))
+    for which in by_script:
+        parts["triggeredScripts"] = own_copy(parts["triggeredScripts"], which)
     for which, mine in by_script.items():
         where = "room %s, %s" % (label, "entry script" if which == "entry" else "triggered script %s" % which)
         blobs = {("entry" if name.startswith("Entry") else int(name.split()[-1])): (at, end)
@@ -326,7 +379,7 @@ def edit_event_parts(entry, triggered, edits, table, label, exists=None):
         data = bytearray(parts[part][:at] + event + parts[part][end:])
         if part == "triggeredScripts":
             # What follows it moves; unused entries may name the end of the data.
-            for i in range(struct.unpack_from("<h", triggered, 0)[0] // 2):
+            for i in range(script_slots(parts[part])):
                 now = struct.unpack_from("<h", data, 2 * i)[0]
                 if now > at:
                     now += len(event) - (end - at)
@@ -334,45 +387,292 @@ def edit_event_parts(entry, triggered, edits, table, label, exists=None):
                         raise ValueError("%s: the room's scripts are too long" % where)
                     struct.pack_into("<h", data, 2 * i, now)
         elif len(data) > ENTRY_MAX:
-            raise ValueError("%s: %d bytes with these texts, the game has room for %d" % (where, len(data), ENTRY_MAX))
+            raise ValueError("%s: %d bytes with these changes, the game has room for %d" % (where, len(data), ENTRY_MAX))
         parts[part] = bytes(data)
-    if len(parts["triggeredScripts"]) > 0x7FFF:
+    size = len(parts["triggeredScripts"])
+    if size > 0x7FFF:
         raise ValueError("room %s: the room's scripts are too long" % label)
+    if size > max(TRIGGERED_LARGEST, len(triggered)):
+        notes.append("room %s: %d bytes of triggered scripts, more than any room of the game has (%d): try the room well"
+                     % (label, size, TRIGGERED_LARGEST))
     return parts["entryScript"], parts["triggeredScripts"], notes
 
 
+def new_script(triggered, number):
+    """The triggeredScripts part with an empty script (it only ends)."""
+    if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number < SCRIPTS_MAX:
+        raise ValueError("a new script has a number 0 to %d, not %r" % (SCRIPTS_MAX - 1, number))
+    data = bytearray(triggered or bytes(2 * SCRIPTS_MAX))
+    if number in dict(events_of(data)):
+        raise ValueError("there is already a script %d" % number)
+    if number >= script_slots(data):
+        raise ValueError("the room has no place for a script %d" % number)
+    for i in range(script_slots(data)):  # free ones may name the end of the data
+        if i not in dict(events_of(data)):
+            struct.pack_into("<h", data, 2 * i, 0)
+    data += bytes(-len(data) % 4)
+    struct.pack_into("<h", data, 2 * number, len(data))
+    # Header, the end command, no texts, no shapes, no vibration patterns.
+    return bytes(data + struct.pack("<8H", 0x34, 0x14, 0x14, 0x24, 0, 0, 0, 0) + b"\xFF\0\0\0" + bytes(32))
+
+
+def own_copy(triggered, number):
+    """The triggeredScripts part, the script no longer shared with another
+    number (room 52/1: 8 and 9)."""
+    events = dict(events_of(triggered))
+    at = events.get(number)
+    if list(events.values()).count(at) < 2:
+        return triggered
+    end = min([o for o in events.values() if o > at] + [len(triggered)])
+    data = bytearray(triggered)
+    for i in range(script_slots(data)):
+        if i not in events:
+            struct.pack_into("<h", data, 2 * i, 0)
+    data += bytes(-len(data) % 4)
+    struct.pack_into("<h", data, 2 * number, len(data))
+    return bytes(data + triggered[at:end])
+
+
+def command_name(op):
+    """A command's name in recipes: its opcode when it has none."""
+    return EDITABLE[op][0] if op in EDITABLE else "0x%02X" % op
+
+
+def apply_settings(cmd, values, exists, where):
+    name, _, settings = editable(cmd)
+    for key, v in values.items():
+        setting = next((s for s in settings if s[0] == key), None)
+        if setting is None:
+            raise ValueError("%s has no setting %r (%s)" % (name, key, ", ".join(s[0] for s in settings) or "none"))
+        if exists and v != get_setting(cmd, setting) and key in ("music", "effect", "file") \
+                and cmd[0] in (0x90, 0x9D, 0xA0, 0x85) and not exists(key, v):
+            raise ValueError("%s %s: the disc has no %s %d" % (name, where, key, v))
+        put_setting(cmd, setting, v)
+
+
 def edit_event(event, edits, table, exists=None):
-    data = bytearray(event)
-    commands = {p: op for p, op, _ in decode_script(event[:script_end(event, 0, len(event))], 0x10, table)}
+    own = trim_padding(decode_script(event[:script_end(event, 0, len(event))], SCRIPT_START, table))
+    commands = {p: bytearray([op]) + a for p, op, a in own}
     texts = event_texts(event)
-    changed = set()
+    own_texts = len(texts)
+    changed, removed, added = set(), set(), {}
     for e in edits:
         if "text" in e:
             i = e["text"]
-            if not isinstance(i, int) or not 0 <= i < len(texts):
-                raise ValueError("no text %r (it has %d)" % (i, len(texts)))
+            if isinstance(i, bool) or not isinstance(i, int) or not 0 <= i <= len(texts):
+                raise ValueError("no text %r (it has %d; the next new one is %d)" % (i, len(texts), len(texts)))
             try:
-                texts[i] = encode_text(e["to"])
+                raw = encode_text(e["to"])
             except (ValueError, IndexError) as err:
                 raise ValueError("text %d: %s" % (i, err))
+            texts[i:i + 1] = [raw]
             changed.add(i)
+        elif "add" in e:
+            op = next((o for o in ADDABLE if EDITABLE[o][0] == e["add"]), None)
+            if op is None:
+                raise ValueError("no command %r can be added" % e["add"])
+            if e.get("before") not in commands:
+                raise ValueError("no command at %s to add %s before" % (e.get("before"), e["add"]))
+            cmd = bytearray(ADDABLE[op])
+            apply_settings(cmd, e.get("set", {}), exists, "before %d" % e["before"])
+            added.setdefault(e["before"], []).append(cmd)
+        elif "at" in e:
+            at, cmd = e["at"], commands.get(e["at"])
+            if cmd is None or command_name(cmd[0]) != e["command"] or not (e.get("remove") or cmd[0] in EDITABLE):
+                raise ValueError("no %s command at %s" % (e["command"], at))
+            if not e.get("remove"):
+                apply_settings(cmd, e["set"], exists, "at %d" % at)
+            elif cmd[0] in FLOW or cmd[0] in END:
+                raise ValueError("%s at %d steers the script and cannot be removed" % (table[cmd[0]][1], at))
+            else:
+                removed.add(at)
+        elif not e.get("new"):
+            raise ValueError("a script change needs text, at, add or new: %s" % json.dumps(e))
+    for cmd in list(commands.values()) + sum(added.values(), []):
+        if cmd[0] == SHOW_TEXT and cmd[2] >= len(texts):
+            raise ValueError("showText names text %d, the script has %d" % (cmd[2], len(texts)))
+    if added or removed:
+        event = rebuild_script(event, own, commands, added, removed)
+    else:
+        data = bytearray(event)
+        for at, cmd in commands.items():
+            data[at:at + len(cmd)] = cmd
+        event = bytes(data)
+    if changed:
+        event = replace_texts(event, texts)
+    return event, fit_notes(event, texts, changed, table) if changed else []
+
+
+def rebuild_script(event, own, commands, added, removed):
+    """The event with commands added before and removed at offsets of its own
+    script. A jump to a command lands on what was added before it, so that
+    always runs with it; a jump to a removed one, on the next."""
+    body, start, place = b"", {}, {}
+    for at, _, _ in own:
+        start[at] = SCRIPT_START + len(body)
+        for cmd in added.get(at, []):
+            body += cmd
+        if at not in removed:
+            place[at] = SCRIPT_START + len(body)
+            body += commands[at]
+    body = bytearray(body)
+    for at, op, _ in own:
+        if op in JUMPS:
+            cmd = commands[at]
+            far = struct.unpack_from("<h", cmd, JUMPS[op])[0]
+            back = op == LOOP
+            to = abs(start[at - far if back else at + far] - place[at])
+            if to > 0x7FFF:
+                raise ValueError("the script is too long")
+            struct.pack_into("<h", body, place[at] - SCRIPT_START + JUMPS[op], to)
+    body += bytes(-len(body) % 4)
+    length, strings, shapes, vibration = event_header(event)
+    d = SCRIPT_START + len(body) - strings
+    if length + d > 0xFFFF:
+        raise ValueError("the script is too long")
+    return struct.pack("<4H", length + d, strings + d, shapes + d, vibration + d) + event[8:SCRIPT_START] \
+        + bytes(body) + event[strings:]
+
+
+def edit_room(parts, scripts, triggers, table, label, exists=None):
+    """A recipe's "scripts" and "triggers" on a room's parts: (parts, tiles
+    the walk map must mark, notes)."""
+    entry, triggered, notes = edit_event_parts(parts["entryScript"], parts["triggeredScripts"], scripts, table, label,
+                                               exists)
+    out, tiles = dict(parts), set()
+    if triggers:
+        out["trigger"], tiles, once = edit_triggers(parts["trigger"], triggers, dict(events_of(triggered)), entry,
+                                                    triggered, table, label)
+        if once:  # the script marks its flag before all else
+            first = [{"script": run, "before": SCRIPT_START, "add": "setFlag", "set": {"flag": flag, "value": 1}}
+                     for run, flag in once]
+            entry, triggered, notes = edit_event_parts(parts["entryScript"], parts["triggeredScripts"],
+                                                       first + scripts, table, label, exists)
+    out["entryScript"], out["triggeredScripts"] = entry, triggered
+    return out, tiles, notes
+
+
+# --- changing a room's triggers -----------------------------------------------
+
+WHEN = {"step": STEP, "interact": INTERACT}
+COMPARE = ["<=", ">=", "=", "!=", "<", ">"]
+
+
+def encode_condition(c):
+    """A recipe's condition: {"tile": [x, z]}, {"area": [x, z, w, h]},
+    {"facing": [x, z]}, {"flag": n, "is": "=", "value": v}, {"stopped":
+    true}, {"item": id}; with "not": true, its opposite."""
+    def numbers(v, n, lo=0):
+        if not isinstance(v, list) or len(v) != n or any(isinstance(k, bool) or not isinstance(k, int)
+                                                         or not lo <= k <= 255 for k in v):
+            raise ValueError("a condition needs %d numbers 0 to 255, not %s" % (n, json.dumps(v)))
+        return bytes(v)
+    out = b"\xFE" if c.get("not") else b""
+    if "tile" in c:
+        return out + b"\x01" + numbers(c["tile"], 2)
+    if "area" in c:
+        if 0 in numbers(c["area"], 4)[2:]:
+            raise ValueError("an area is at least 1 by 1 tile")
+        return out + b"\x02" + bytes(c["area"])
+    if "facing" in c:
+        return out + b"\x08" + numbers(c["facing"], 2)
+    if "flag" in c:
+        flag, v = c["flag"], numbers([c.get("value", 0)], 1)
+        if isinstance(flag, bool) or not isinstance(flag, int) or not 0 <= flag <= 1023 \
+                or c.get("is", "=") not in COMPARE:
+            raise ValueError('a flag condition is {"flag": 0-1023, "is": "%s", "value": 0-255}' % '" or "'.join(COMPARE))
+        return out + bytes([3, COMPARE.index(c.get("is", "=")) << 4 | flag >> 6, (flag & 63) << 2]) + v
+    if c.get("stopped"):
+        return out + b"\x09"
+    if "item" in c:
+        if isinstance(c["item"], bool) or not isinstance(c["item"], int) or not 1 <= c["item"] <= 0x7FFF:
+            raise ValueError("item is an item's number")
+        return out + b"\x0A" + struct.pack("<HH", c["item"], 0)
+    raise ValueError("no such condition: %s" % json.dumps(c))
+
+
+def trigger_bytes(data):
+    """The room's own triggers, as stored bytes."""
+    out = []
+    for i in range(len(decode_triggers(data))):
+        at = end = struct.unpack_from("<H", data, 2 * i)[0]
+        end += 3
+        while data[end] != 0xFF:
+            end += CONDITIONS[data[end]][0]
+        out.append(bytes(data[at:end + 1]))
+    return out
+
+
+def flags_used(entry, triggered, triggers, table):
+    used = set()
+    for _, data, at, end in room_blobs({"entryScript": entry, "triggeredScripts": triggered}):
+        for _, op, a in decode_script(data[at:at + script_end(data[at:end], 0, end - at)], SCRIPT_START, table):
+            if op in (0x40, 0x41, 0x50, 0x51):
+                used.add((a[0] & 0xF) << 6 | a[1] >> 2)
+            elif op == 0x46:
+                used.add(a[0] | a[1] << 8)
+    for t in triggers:
+        used.update((a[0] & 0xF) << 6 | a[1] >> 2 for c, a in decode_triggers(b"\x04\0\xFF\xFF" + t)[0][2] if c in (3, 15))
+    return used
+
+
+def edit_triggers(data, edits, scripts, entry, triggered, table, label):
+    """The trigger part with a recipe's "triggers" applied: (part, tiles the
+    walk map must mark, script changes to make: the flags of "once")."""
+    own = trigger_bytes(data)
+    gone, new, tiles, more, once = set(), [], set(), [], {}
+    used = None
+    for e in edits:
+        if "remove" in e:
+            if isinstance(e["remove"], bool) or not isinstance(e["remove"], int) or not 0 <= e["remove"] < len(own):
+                raise ValueError("room %s has no trigger %r (it has %d)" % (label, e["remove"], len(own)))
+            gone.add(e["remove"])
             continue
-        at, op = e["at"], commands.get(e["at"])
-        cmd = data[at:at + table[op][0]] if op is not None else b"\0"
-        name, _, settings = editable(cmd) or (None, None, ())
-        if name is None or name != e["command"]:
-            raise ValueError("no %s command at %s" % (e["command"], at))
-        for key, v in e["set"].items():
-            setting = next((s for s in settings if s[0] == key), None)
-            if setting is None:
-                raise ValueError("%s has no setting %r (%s)" % (name, key, ", ".join(s[0] for s in settings)))
-            if exists and v != get_setting(cmd, setting) and key in ("music", "effect", "file") \
-                    and op in (0x90, 0x9D, 0xA0, 0x85) and not exists(key, v):
-                raise ValueError("%s at %d: the disc has no %s %d" % (name, at, key, v))
-            put_setting(cmd, setting, v)
-        data[at:at + len(cmd)] = cmd
-    notes = fit_notes(bytes(data), texts, changed, table) if changed else []
-    return (replace_texts(bytes(data), texts) if changed else bytes(data)), notes
+        run, conds = e.get("run"), e.get("if", [])
+        if e.get("when") not in WHEN:
+            raise ValueError('room %s: a trigger\'s "when" is "step" or "interact", not %r' % (label, e.get("when")))
+        if isinstance(run, bool) or run not in scripts:
+            raise ValueError("room %s: a trigger runs a triggered script of the room, not %r" % (label, run))
+        kind = WHEN[e["when"]]
+        try:
+            body = b"".join(encode_condition(c) for c in conds)
+        except ValueError as err:
+            raise ValueError("room %s, new trigger: %s" % (label, err))
+        places = [c for c in conds if not c.get("not") and ("facing" if kind == INTERACT else "tile") in c
+                  or kind == STEP and "area" in c and not c.get("not")]
+        if not places:
+            raise ValueError("room %s: a trigger for %s" % (label, '"interact" needs a "facing" tile' if kind == INTERACT
+                                                            else '"step" needs a "tile" or an "area"'))
+        if e.get("once"):
+            if run not in once:
+                if used is None:
+                    used = flags_used(entry, triggered, own, table)
+                    used.update(c["flag"] for f in edits for c in f.get("if", []) if "flag" in c)
+                flag = next((f for f in ONCE_FLAGS if f not in used), None)
+                if flag is None:
+                    raise ValueError('room %s: no free flag for "once"; use a flag condition and setFlag' % label)
+                used.add(flag)
+                once[run] = flag
+                more.append((run, flag))
+            body = encode_condition({"flag": once[run], "value": 0}) + body
+        elif kind == STEP and not any("flag" in c for c in conds):
+            # The game asks for step triggers again when a scene ends.
+            raise ValueError('room %s: a "step" trigger needs "once": true or a flag condition, '
+                             "or its script starts again for as long as Ashley stands there" % label)
+        for c in places if kind == STEP else ():
+            x, z, w, h = c["area"] if "area" in c else c["tile"] + [1, 1]
+            tiles.update((tx, tz) for tx in range(x, x + w) for tz in range(z, z + h))
+        new.append(bytes([kind]) + struct.pack("<H", 0x8000 | run) + body + b"\xFF")
+    # The first that fits runs: new ones go before the game's own.
+    all_ = new + [t for i, t in enumerate(own) if i not in gone]
+    if len(all_) > TRIGGERS_MAX:
+        raise ValueError("room %s would have %d triggers (%d at most)" % (label, len(all_), TRIGGERS_MAX))
+    table_, body = [], b""
+    for t in all_:
+        table_.append(2 * len(all_) + 2 + len(body))
+        body += t
+    out = struct.pack("<%dH" % (len(table_) + 1), *table_, 0xFFFF) + body
+    return out + bytes(-len(out) % 4), tiles, more
 
 
 def fit_notes(event, texts, changed, table):
@@ -452,20 +752,27 @@ def decode_triggers(data):
 
 
 def events_of(data):
-    """The triggered scripts part: [(index, offset)] of its events."""
+    """The triggered scripts part: [(number, offset)] of its events. A number
+    can be free (offset 0, or the end of the data) with others after it."""
     out = []
-    if len(data) < 2:
-        return out
-    first = len(data)
-    i = 0
-    while 2 * i + 2 <= min(first, 32):
+    for i in range(script_slots(data)):
         off = struct.unpack_from("<h", data, 2 * i)[0]
-        if off <= 0 or off >= len(data):
-            break
-        first = min(first, off)
-        out.append((i, off))
-        i += 1
+        if 0 < off < len(data):
+            out.append((i, off))
     return out
+
+
+def script_slots(data):
+    """The entries of the triggered scripts' offset table: it ends where the
+    first event starts."""
+    first = min(len(data), 32)
+    i = 0
+    while 2 * i + 2 <= first:
+        off = struct.unpack_from("<h", data, 2 * i)[0]
+        if off > 0:
+            first = min(first, off)
+        i += 1
+    return i
 
 
 def script_end(data, at, end):
@@ -504,8 +811,8 @@ def room_blobs(parts):
         blobs.append(("Entry script", parts["entryScript"], 0, len(parts["entryScript"])))
     ts = parts["triggeredScripts"]
     evs = events_of(ts)
-    for k, (i, off) in enumerate(evs):
-        blobs.append(("Triggered script %d" % i, ts, off, evs[k + 1][1] if k + 1 < len(evs) else len(ts)))
+    for i, off in evs:
+        blobs.append(("Triggered script %d" % i, ts, off, min([o for _, o in evs if o > off] + [len(ts)])))
     return blobs
 
 
@@ -525,6 +832,10 @@ def room_json(mpd, table):
     return json.dumps(out)
 
 
+def setting_lines(cmd):
+    return ["F %s %d %d %d %s" % (s[0], get_setting(cmd, s), s[3], s[4], s[5]) for s in editable(cmd)[2]]
+
+
 def room_lines(mpd, table):
     parts = room_parts(mpd)
     out = []
@@ -538,13 +849,16 @@ def room_lines(mpd, table):
         for p, op, args in trim_padding(decode_script(data[:script_end(data, at, end)], at + 0x10, table)):
             out.append("C %d %d %s %s" % (p - at, -1 if op is None else op, "??" if op is None else table[op][1],
                                           args.hex() or "-"))
+            if op is None or op in FLOW or op in END:
+                out.append("L")  # cannot be removed
             if op in EDITABLE:
-                name, group, settings = editable(bytes([op]) + args)
-                out.append("E %s %s" % (name, group))
-                for s in settings:
-                    out.append("F %s %d %d %d %s" % (s[0], get_setting(bytes([op]) + args, s), s[3], s[4], s[5]))
+                out.append("E %s %s" % editable(bytes([op]) + args)[:2])
+                out += setting_lines(bytes([op]) + args)
         for i, t in enumerate(event_texts(data[at:end])):
             out.append("X %d %s" % (i, json.dumps(decode_text(t), ensure_ascii=False)))
+    for op, cmd in ADDABLE.items():
+        out.append("A %s %s" % EDITABLE[op][:2])
+        out += setting_lines(cmd)
     return "\n".join(out)
 
 
@@ -596,14 +910,7 @@ def verify(disc, table):
                     if args is None:
                         bad += 1
                         print("room %d/%d: unknown trigger condition %02x" % (z, r, c))
-            blobs = []
-            if parts["entryScript"]:
-                blobs.append((parts["entryScript"], 0, len(parts["entryScript"])))
-            ts = parts["triggeredScripts"]
-            evs = events_of(ts)
-            for k, (i, off) in enumerate(evs):
-                blobs.append((ts, off, evs[k + 1][1] if k + 1 < len(evs) else len(ts)))
-            for data, at, end in blobs:
+            for _, data, at, end in room_blobs(parts):
                 scripts += 1
                 cmds = decode_script(data[:script_end(data, at, end)], at + 0x10, table)
                 commands += len(cmds)

@@ -53,7 +53,14 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   Z/R lists them; "script" is "entry" or the triggered script's number):
   {"script": 0, "at": 34, "command": "playSound", "set": {"sound": 5}}
   changes settings of the command at that offset; {"script": 0, "text": 2,
-  "to": "My words"} replaces a text.
+  "to": "My words"} replaces a text (the number after the last one adds a
+  text). {"script": 0, "at": 34, "command": "playSound", "remove": true}
+  removes a command, {"script": 0, "before": 34, "add": "playSound",
+  "set": {...}} adds one, {"script": 3, "new": true} makes an empty script
+  (its end is at 16). Places are always those of the game's own script.
+- "triggers": {"remove": i} removes a trigger of the room; {"when":
+  "step"|"interact", "run": 3, "once": true, "if": [...]} adds one
+  (conditions: scripttool.py encode_condition).
 A recipe may also hold "zones": [{"zone": 50, "music": 43}]: the music
 the zone plays (the number of a music of the game; 0 none). Objects from
   another zone bring their textures: the tool copies the texels and
@@ -153,6 +160,7 @@ class Collision:
         self.tail = raw[len(self.blocks) * 16:]
         self.tiles = bytearray(tiles)
         self.changed = {}  # (tx, tz) -> 16 heights with flags (0..255)
+        self.marked = False
 
     def sub(self, tx, tz):
         """The 16 heights (h | flag) of a tile of layer 0."""
@@ -179,6 +187,19 @@ class Collision:
         if len(self.tiles) >= (tz * self.w + tx + 1) * 4:
             v = struct.unpack_from("<I", self.tiles, (tz * self.w + tx) * 4)[0]
             struct.pack_into("<I", self.tiles, (tz * self.w + tx) * 4, (v & ~(7 << 10)) | (shape << 10))
+
+    def mark_steps(self, tiles):
+        """The game looks for step triggers on marked tiles only."""
+        for tx, tz in sorted(tiles):
+            at = (tz * self.w + tx) * 4
+            if tx >= self.w or tz >= self.h or at + 4 > len(self.tiles):
+                raise ValueError("a \"step\" trigger's tile %d, %d is outside the room (%d by %d)"
+                                 % (tx, tz, self.w, self.h))
+            if self.shape(tx, tz) == 5:
+                print("note: the \"step\" trigger's tile %d, %d is a wall" % (tx, tz))
+            v = struct.unpack_from("<I", self.tiles, at)[0]
+            struct.pack_into("<I", self.tiles, at, v | scripttool.STEP_TILE)
+            self.marked = True
 
     def add(self, objects, mode):
         """Raises the floor under objects: "surface" = their top surfaces
@@ -1057,14 +1078,17 @@ def build(recipe, out_dir, disc, base_dir="."):
         if "doors" in entry:
             mpd = replace_sections(mpd, {DOORS: edit_doors(sections(room_body(mpd))[0][DOORS], entry["doors"], disc,
                                                            entry["room"])})
-        if entry.get("scripts"):
-            which = [mpdtool.PARTS.index(n) for n in ("entryScript", "triggeredScripts")]
-            first, second, notes = scripttool.edit_event_parts(
-                part(mpd, which[0]), part(mpd, which[1]), entry["scripts"], scripttool.load_table(), entry["room"],
-                disc.has_media)
-            for i, data in zip(which, (first, second)):
-                if data != part(mpd, i):
-                    mpd = replace_part(mpd, i, data)
+        if entry.get("scripts") or entry.get("triggers"):
+            parts, tiles, notes = scripttool.edit_room(
+                scripttool.room_parts(mpd), entry.get("scripts", []), entry.get("triggers", []),
+                scripttool.load_table(), entry["room"], disc.has_media)
+            for i, n in enumerate(mpdtool.PARTS):
+                if parts[n] != part(mpd, i):
+                    mpd = replace_part(mpd, i, parts[n])
+            if tiles:
+                if coll is None:
+                    raise ValueError("room %s has no walk map: a \"step\" trigger cannot work there" % entry["room"])
+                coll.mark_steps(tiles)
             for n in notes:
                 print("note:", n)
         if "spawns" in entry:
@@ -1078,7 +1102,7 @@ def build(recipe, out_dir, disc, base_dir="."):
                 raise ValueError("room %s: its meshes did not keep their places" % entry["room"])
         effects = shift_effects(sections(room_body(mpd))[0][TEXTURE_EFFECTS], delta)
         new_secs = {GEOMETRY: geom, TEXTURE_EFFECTS: effects}
-        if coll is not None and coll.changed:
+        if coll is not None and (coll.changed or coll.marked):
             new_secs[COLLISION], new_secs[TILE_MAP] = coll.encode()
         open(path, "wb").write(replace_sections(mpd, new_secs))
         written.append("MAP/" + name)
