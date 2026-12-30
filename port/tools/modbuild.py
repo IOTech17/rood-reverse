@@ -27,7 +27,13 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   "collision": "surface" (default: Ashley stands on their tops, their
   walls block up to their height; a blocked tile fully covered by their
   floor becomes walkable), "solid" (their whole footprint is wall) or
-  "none" (only seen). Objects from
+  "none" (only seen).
+- "spawns": {"remove": [i], "copy": [{"index": i, "x": tx, "z": tz,
+  "from": "Z/R"}]}: enemies and objects (crates, ...) of the room's spawn
+  list, removed or copied to tile tx, tz (from another room of the same
+  zone with "from"). Enemies of the room's scenes cannot be changed.
+A recipe may also hold "zones": [{"zone": 50, "music": 43}]: the music
+the zone plays (the number of a music of the game; 0 none). Objects from
   another zone bring their textures: the tool copies the texels and
   palettes they use into free space of this zone's textures and adds them
   to its zone file (MAP/ZONEnnn.ZND).
@@ -244,6 +250,96 @@ def rasterize(t, tops, walls):
                 continue
             y = w0 * ay + w1 * by + w2 * cy
             tops[(sx, sz)] = min(tops.get((sx, sz), 99999), y)
+
+
+# --- spawns (enemies and objects) ---------------------------------------------
+#
+# Same rules as the editor's spawn edits (port/editor/spawns.cpp): an
+# enemy with a fixed slot is a scene actor, never removed nor copied; a
+# removed enemy is hidden, a removed object gets a spawn condition that
+# never holds (the game keeps per-room state by list index); copies are
+# added after the room's own entries.
+
+SPAWNS = mpdtool.PARTS.index("spawns")
+
+
+def part(mpd, i):
+    _, off, ln = mpdtool.parse(mpd)[i]
+    return mpd[off:off + ln]
+
+
+def replace_part(mpd, idx, data):
+    """The file with part idx (4 or 5: 32-bit lengths) replaced; later parts move."""
+    header = bytearray(mpd[:48])
+    parts = mpdtool.parse(mpd)
+    order = sorted([(off, i, ln) for i, (_, off, ln) in enumerate(parts) if ln > 0 or i == idx])
+    out = bytearray(header)
+    pos = 48
+    for off, i, ln in order:
+        out += mpd[pos:off] if off >= pos else b""
+        body = data if i == idx else mpd[off:off + ln]
+        struct.pack_into("<i", header, i * 8, len(out))
+        if i < 4:
+            old = struct.unpack_from("<I", header, i * 8 + 4)[0]
+            struct.pack_into("<I", header, i * 8 + 4, (old & 0xFFFF0000) | len(body))
+        else:
+            struct.pack_into("<i", header, i * 8 + 4, len(body))
+        out += body
+        pos = max(pos, off + ln)
+    out += mpd[pos:]
+    out[:48] = header
+    return bytes(out)
+
+
+def edit_spawns(data, edits, zone, room_of, label):
+    """The spawn list with "remove": [i] and "copy": [{"index", "x", "z",
+    "from": "Z/R" (a room of the same zone)}] applied."""
+    lst = mpdtool.decode_list("spawns", data)
+    entries = lst["entries"]
+    own = len(entries)
+    for i in edits.get("remove", []):
+        if not 0 <= i < own:
+            raise ValueError("room %s has spawns 0-%d (remove %d)" % (label, own - 1, i))
+        e = entries[i]
+        if e["kind"] == "enemy":
+            if e["slot"] != 0:
+                raise ValueError("room %s spawn %d is an actor of the room's scenes: it cannot be removed" % (label, i))
+            # Hidden, and a visibility test that holds while Ashley lives
+            # (statTest 1: hidden when statValue < his HP; 146C.c): the room's
+            # remembered enemy state (vs_main_zoneEnemyCache, also in saves)
+            # restores "hidden", not the test.
+            e["hidden"], e["statTest"], e["statValue"] = 1, 1, 0
+        else:
+            e["flagMin"], e["flagMax"] = 255, 0
+    used = {0, 1} | {e["slot"] for e in entries if e["kind"] == "object"} | \
+        {e["slot"] for e in entries if e["kind"] == "enemy"}
+    for c in edits.get("copy", []):
+        src = entries[:own]
+        if "from" in c:
+            fz, fr = parse_room(c["from"])
+            if fz != zone:
+                raise ValueError("room %s: spawns can be copied from rooms of zone %d only (their enemies and "
+                                 "models are the zone's)" % (label, zone))
+            src = mpdtool.decode_list("spawns", part(room_of(fr), SPAWNS))["entries"]
+        i = c["index"]
+        if not 0 <= i < len(src):
+            raise ValueError("room %s: no spawn %d to copy" % (c.get("from", label), i))
+        e = copy.deepcopy(src[i])
+        if not (0 <= c["x"] < 256 and 0 <= c["z"] < 256):
+            raise ValueError("room %s: a spawn's tile is 0-255" % label)
+        if e["kind"] == "enemy":
+            if e["slot"] != 0:
+                raise ValueError("room %s: spawn %d is a scene actor: it cannot be copied" % (label, i))
+            e["hidden"] = 0
+        else:
+            slot = next((s for s in range(15, 1, -1) if s not in used), None)
+            if slot is None:
+                raise ValueError("room %s: no free object slot for another copy" % label)
+            used.add(slot)
+            e["slot"] = slot
+        e["x"], e["z"] = c["x"], c["z"]
+        entries.append(e)
+    return mpdtool.encode_list("spawns", lst)
 
 
 # --- zone textures -----------------------------------------------------------
@@ -611,6 +707,9 @@ def build(recipe, out_dir, disc, base_dir="."):
             print("warning: room %s has %d polygons: the game may run out of drawing space" % (entry["room"], total))
         path = os.path.join(out_dir, "MAP", name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if "spawns" in entry:
+            mpd = replace_part(mpd, SPAWNS, edit_spawns(part(mpd, SPAWNS), entry["spawns"], z,
+                                                        lambda fr: dst.room_file(fr)[1], entry["room"]))
         geom = mpdgeom.encode(objects)
         old = geometry(mpd)
         delta = 64 * (len(objects) - own)
@@ -623,11 +722,21 @@ def build(recipe, out_dir, disc, base_dir="."):
             new_secs[COLLISION], new_secs[TILE_MAP] = coll.encode()
         open(path, "wb").write(replace_sections(mpd, new_secs))
         written.append("MAP/" + name)
+    for zz in recipe.get("zones", []):
+        if "music" in zz:
+            space = zone(int(zz["zone"]))
+            m = int(zz["music"])
+            if not 0 <= m < 256:
+                raise ValueError("music is a number 0-255 (0: none)")
+            space.znd = space.znd[:24] + struct.pack("<I", m) + space.znd[28:]
+            space.music_changed = True
     for z, space in sorted(zones.items()):
-        if space.added:
+        if space.added or getattr(space, "music_changed", False):
             name = "ZONE%03d.ZND" % z
+            os.makedirs(os.path.join(out_dir, "MAP"), exist_ok=True)
             open(os.path.join(out_dir, "MAP", name), "wb").write(add_tims(space.znd, space.added))
-            written.append("MAP/%s (%d textures added)" % (name, len(space.added)))
+            written.append("MAP/%s (%d textures added%s)" % (name, len(space.added),
+                                                             ", music changed" if getattr(space, "music_changed", False) else ""))
     return written
 
 

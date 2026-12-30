@@ -38,11 +38,13 @@ namespace {
 
 struct Step {
     int zone = 0, room = 0;    // the room it changes
-    std::string kind;          // "remove", "copy", "model"
+    std::string kind;          // "remove", "copy", "model", "spawn-remove", "spawn-copy", "music"
     int object = 0;            // remove
     int fromZone = 0, fromRoom = 0;
     std::vector<int> objects;  // copy
     std::string model;         // model: path (relative to the mod folder, or absolute)
+    int spawn = 0, tileX = 0, tileZ = 0; // spawn-remove, spawn-copy (copies: to that tile)
+    int music = 0;                       // music (zone = the zone)
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
 };
@@ -105,6 +107,9 @@ bool save_recipe()
     }
     std::vector<std::pair<int, int>> rooms;
     for (const Step& s : steps) {
+        if (s.kind == "music") {
+            continue;
+        }
         std::pair<int, int> r(s.zone, s.room);
         bool seen = false;
         for (auto& q : rooms) {
@@ -119,12 +124,23 @@ bool save_recipe()
         char head[64];
         snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
         j += head;
-        std::string removes, adds;
+        std::string removes, adds, spawnRemoves, spawnCopies;
         for (const Step& s : steps) {
-            if (s.zone != rooms[ri].first || s.room != rooms[ri].second) {
+            if (s.kind == "music" || s.zone != rooms[ri].first || s.room != rooms[ri].second) {
                 continue;
             }
             char b[160];
+            if (s.kind == "spawn-remove") {
+                snprintf(b, sizeof b, "%s%d", spawnRemoves.empty() ? "" : ", ", s.spawn);
+                spawnRemoves += b;
+                continue;
+            }
+            if (s.kind == "spawn-copy") {
+                snprintf(b, sizeof b, "%s{\"index\": %d, \"from\": \"%d/%d\", \"x\": %d, \"z\": %d}",
+                    spawnCopies.empty() ? "" : ", ", s.spawn, s.fromZone, s.fromRoom, s.tileX, s.tileZ);
+                spawnCopies += b;
+                continue;
+            }
             if (s.kind == "remove") {
                 snprintf(b, sizeof b, "%s%d", removes.empty() ? "" : ", ", s.object);
                 removes += b;
@@ -154,9 +170,24 @@ bool save_recipe()
         if (!adds.empty()) {
             j += ", \"add\": [" + adds + "]";
         }
+        if (!spawnRemoves.empty() || !spawnCopies.empty()) {
+            j += ",\n   \"spawns\": {\"remove\": [" + spawnRemoves + "], \"copy\": [" + spawnCopies + "]}";
+        }
         j += "}";
     }
-    j += "\n ]}\n";
+    j += "\n ]";
+    std::string zones;
+    for (const Step& s : steps) {
+        if (s.kind == "music") {
+            char b[80];
+            snprintf(b, sizeof b, "%s{\"zone\": %d, \"music\": %d}", zones.empty() ? "" : ", ", s.zone, s.music);
+            zones += b;
+        }
+    }
+    if (!zones.empty()) {
+        j += ",\n \"zones\": [" + zones + "]";
+    }
+    j += "}\n";
     std::string path = modDir + "/mod.json";
     FILE* f = fopen(path.c_str(), "w");
     if (f == nullptr) {
@@ -280,6 +311,33 @@ void load_recipe()
                 steps.push_back(s);
             }
         }
+        if (const Json* sp = room.get("spawns")) {
+            if (const Json* rm = sp->get("remove")) {
+                for (const Json& i : rm->items) {
+                    Step s = base;
+                    s.kind = "spawn-remove";
+                    s.spawn = (int)i.num;
+                    steps.push_back(s);
+                }
+            }
+            if (const Json* cp = sp->get("copy")) {
+                for (const Json& c : cp->items) {
+                    Step s = base;
+                    s.kind = "spawn-copy";
+                    s.fromZone = s.zone;
+                    s.fromRoom = s.room;
+                    room_of(c.get("from"), &s.fromZone, &s.fromRoom);
+                    const Json *i = c.get("index"), *x = c.get("x"), *z = c.get("z");
+                    if (i == nullptr || x == nullptr || z == nullptr) {
+                        continue;
+                    }
+                    s.spawn = (int)i->num;
+                    s.tileX = (int)x->num;
+                    s.tileZ = (int)z->num;
+                    steps.push_back(s);
+                }
+            }
+        }
         if (const Json* add = room.get("add")) {
             for (const Json& a : add->items) {
                 Step s = base;
@@ -302,6 +360,18 @@ void load_recipe()
                         s.at[k] = (int)at->items[k].num;
                     }
                 }
+                steps.push_back(s);
+            }
+        }
+    }
+    if (const Json* zones = root.get("zones")) {
+        for (const Json& z : zones->items) {
+            const Json *id = z.get("zone"), *m = z.get("music");
+            if (id != nullptr && m != nullptr) {
+                Step s;
+                s.kind = "music";
+                s.zone = (int)id->num;
+                s.music = (int)m->num;
                 steps.push_back(s);
             }
         }
@@ -587,7 +657,7 @@ bool is_removed(long z, long r, int i)
 void add_step(const Step& in)
 {
     Step s = in;
-    if (s.kind != "remove") {
+    if (s.kind == "copy" || s.kind == "model") {
         s.collision = kCollisionModes[collisionChoice];
     }
     steps.push_back(s);
@@ -597,7 +667,17 @@ void add_step(const Step& in)
 std::string step_text(const Step& s)
 {
     char b[600];
-    if (s.kind == "remove") {
+    if (s.kind == "music") {
+        snprintf(b, sizeof b, "Zone %d: music %d", s.zone, s.music);
+        return b;
+    } else if (s.kind == "spawn-remove") {
+        snprintf(b, sizeof b, "Room %d/%d: remove spawn %d (enemy or object)", s.zone, s.room, s.spawn);
+        return b;
+    } else if (s.kind == "spawn-copy") {
+        snprintf(b, sizeof b, "Room %d/%d: copy spawn %d of room %d/%d to tile %d, %d", s.zone, s.room, s.spawn,
+            s.fromZone, s.fromRoom, s.tileX, s.tileZ);
+        return b;
+    } else if (s.kind == "remove") {
         snprintf(b, sizeof b, "Room %d/%d: remove object %d", s.zone, s.room, s.object);
     } else if (s.kind == "copy") {
         std::string list;
@@ -612,7 +692,7 @@ std::string step_text(const Step& s)
             s.at[0], s.at[1], s.at[2]);
     }
     std::string out = b;
-    if (s.kind != "remove" && s.collision != "surface") {
+    if ((s.kind == "copy" || s.kind == "model") && s.collision != "surface") {
         out += s.collision == "solid" ? " (solid)" : " (no collision)";
     }
     return out;
@@ -725,6 +805,22 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
     } else if (t.rfind("model:", 0) == 0) {
         s.kind = "model";
         s.model = adopt_model(t.substr(6));
+        add_step(s);
+    } else if (t.rfind("spawnremove:", 0) == 0) {
+        s.kind = "spawn-remove";
+        s.spawn = atoi(t.c_str() + 12);
+        add_step(s);
+    } else if (t.rfind("spawncopy:", 0) == 0) {
+        s.kind = "spawn-copy";
+        s.fromZone = (int)zone;
+        s.fromRoom = (int)room;
+        s.spawn = atoi(t.c_str() + 10);
+        s.tileX = at[0] / 128;
+        s.tileZ = at[2] / 128;
+        add_step(s);
+    } else if (t.rfind("music:", 0) == 0) {
+        s.kind = "music";
+        s.music = atoi(t.c_str() + 6);
         add_step(s);
     } else if (t.rfind("collision:", 0) == 0) {
         for (int k = 0; k < 3; ++k) {
@@ -1008,6 +1104,116 @@ void builder_window(bool* show, const PcEditorHost& host)
         }
     }
     ImGui::EndDisabled();
+
+    // --- enemies and objects ---
+    ImGui::SeparatorText("Enemies and objects");
+    {
+        Location list;
+        long n = 0;
+        static int spawnSel = -1;
+        static long spawnZone = -1, spawnRoom = -1;
+        if (spawnZone != zone || spawnRoom != room) {
+            spawnSel = -1;
+            spawnZone = zone;
+            spawnRoom = room;
+        }
+        if (!read_num("zoneContext.mpdEnemyCount", &n) || !resolve_path("zoneContext.mpdEnemies*", &list)
+            || list.addr == 0 || n <= 0 || n > 64 || !readable(list.addr, (size_t)n * 40)) {
+            empty_state("This room creates no enemies or objects.");
+        } else {
+            const unsigned char* e = (const unsigned char*)list.addr;
+            for (int i = 0; i < n; ++i, e += 40) {
+                char label[96];
+                bool enemy = e[0] == 0;
+                if (enemy) {
+                    snprintf(label, sizeof label, "%d  Enemy (kind %d) at tile %d, %d%s%s", i, e[4], e[12], e[14],
+                        e[5] ? "  scene actor" : "", e[2] ? "  hidden" : "");
+                } else {
+                    snprintf(label, sizeof label, "%d  Object (model %04X) at tile %d, %d", i, e[14] | e[15] << 8,
+                        e[10], e[11]);
+                }
+                if (ImGui::Selectable(label, spawnSel == i)) {
+                    spawnSel = spawnSel == i ? -1 : i;
+                }
+            }
+            if (spawnSel >= n) {
+                spawnSel = -1;
+            }
+            const unsigned char* sel = spawnSel >= 0 ? (const unsigned char*)list.addr + spawnSel * 40 : nullptr;
+            bool sceneActor = sel != nullptr && sel[0] == 0 && sel[5] != 0;
+            ImGui::BeginDisabled(sel == nullptr || sceneActor);
+            if (ImGui::Button("Remove##spawn")) {
+                Step s;
+                s.zone = (int)zone;
+                s.room = (int)room;
+                s.kind = "spawn-remove";
+                s.spawn = spawnSel;
+                add_step(s);
+                say("Spawn " + std::to_string(spawnSel) + " will be removed.");
+            }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!haveAshley);
+            if (ImGui::Button("Copy to Ashley##spawn")) {
+                Step s;
+                s.zone = (int)zone;
+                s.room = (int)room;
+                s.kind = "spawn-copy";
+                s.fromZone = (int)zone;
+                s.fromRoom = (int)room;
+                s.spawn = spawnSel;
+                s.tileX = at[0] / 128;
+                s.tileZ = at[2] / 128;
+                add_step(s);
+                say("A copy of spawn " + std::to_string(spawnSel) + " will appear on Ashley's tile.");
+            }
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            if (sceneActor) {
+                ImGui::TextDisabled("A scene actor: the room's scenes use it, so it cannot be changed.");
+            } else {
+                tooltip("Copies are made by the game itself, so they behave as the original\n"
+                        "(a crate sets its floor heights). Spawns from another room of this zone\n"
+                        "can be copied in a recipe (\"from\").");
+            }
+        }
+    }
+
+    // --- music ---
+    ImGui::SeparatorText("Zone music");
+    {
+        long current = 0;
+        read_num("zoneContext.musicId", &current);
+        static int music = -1;
+        static long musicZone = -1;
+        if (musicZone != zone) {
+            music = (int)current;
+            musicZone = zone;
+        }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+        ImGui::InputInt("##music", &music);
+        music = music < 0 ? 0 : music > 255 ? 255 : music;
+        tooltip("The number of a music of the game (0: silence). The zone plays it in all its rooms.\n"
+                "Another zone's number borrows that zone's music.");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(music == current);
+        if (ImGui::Button("Use for this zone")) {
+            for (size_t i = 0; i < steps.size(); ++i) {
+                if (steps[i].kind == "music" && steps[i].zone == zone) {
+                    steps.erase(steps.begin() + i);
+                    break;
+                }
+            }
+            Step s;
+            s.kind = "music";
+            s.zone = (int)zone;
+            s.music = music;
+            add_step(s);
+            say("Zone " + std::to_string(zone) + " will play music " + std::to_string(music) + ".");
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("now %ld", current);
+    }
 
     // --- the recipe ---
     ImGui::SeparatorText("Changes in this mod");

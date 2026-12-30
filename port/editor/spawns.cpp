@@ -10,7 +10,9 @@
 // it) nor copied (the copy fought during that scene). Regular rooms' enemies
 // have slot 0 (any free one): those and objects can be removed and copied.
 // The game keeps per-room enemy state (defeated, ...) by list index, so:
-//   - a removed enemy is hidden (MpdEnemy.hidden, as the game does), a
+//   - a removed enemy is hidden (MpdEnemy.hidden, as the game does, plus a
+//     visibility test that holds while Ashley lives: saved room state
+//     restores "hidden" only), a
 //     removed object gets a spawn condition that never holds;
 //   - copies are added after the original entries.
 //
@@ -49,7 +51,8 @@ int lastZone = -1, lastRoom = -1, lastOriginal = 0;
 
 const int kEntry = 40;
 // MpdEnemy (zone.h) and MpdObjectSpawn (146C.c) byte offsets.
-const int kType = 0, kEnemyHidden = 2, kEnemyId = 4, kEnemySlot = 5, kEnemyX = 12, kEnemyZ = 14;
+const int kType = 0, kEnemyHidden = 2, kEnemyId = 4, kEnemySlot = 5, kEnemyStatTest = 7, kEnemyStatValue = 10,
+          kEnemyX = 12, kEnemyZ = 14;
 const int kObjFlagMin = 6, kObjFlagMax = 7, kObjSlot = 8, kObjX = 10, kObjZ = 11, kObjModel = 14;
 
 void edits_for(int zone, int room, std::vector<SpawnEdit>& out)
@@ -312,7 +315,12 @@ extern "C" PC_EDITOR_API int pc_editor_spawns(int zone, int room, const void* li
                 continue;
             }
             if (p[kType] == 0) {
+                // Hidden, plus a visibility test that holds while Ashley
+                // lives (statTest 1, statValue 0): the room's remembered
+                // enemy state (also in saves) restores "hidden" only.
                 p[kEnemyHidden] = 1;
+                p[kEnemyStatTest] = 1;
+                p[kEnemyStatValue] = p[kEnemyStatValue + 1] = 0;
             } else {
                 p[kObjFlagMin] = 0xFF; // flag >= 255 and <= 0: never
                 p[kObjFlagMax] = 0;
