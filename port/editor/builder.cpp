@@ -47,6 +47,8 @@ struct Step {
     int spawn = 0, tileX = 0, tileZ = 0; // spawn-remove, spawn-copy (copies: to that tile)
     int music = 0;                       // music (zone = the zone)
     int door = 0, toZone = 0, toRoom = 0; // door: door index leads into room toZone/toRoom
+    int chest = 0, lock = 0, key = 0;     // chest: its lock (0-3), key item
+    int items[3][2] = {};                 // chest: [id, count] x 3 (id 0: empty)
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
     int turn = 0;                      // copy, model: degrees, 0/90/180/270
@@ -61,6 +63,16 @@ bool spotOn;
 int spot[3];
 int pickTarget = -2; // waiting for a click: -1 the spot, >= 0 that change's place; -2 not
 int lastAshleyY;     // the height a pick starts from
+std::string selectTab; // QA tab:NAME: the room tab to show next frame
+
+ImGuiTabItemFlags tab_flags(const char* name)
+{
+    if (selectTab == name) {
+        selectTab.clear();
+        return ImGuiTabItemFlags_SetSelected;
+    }
+    return 0;
+}
 
 std::vector<Step> steps;
 std::string modDir;
@@ -133,7 +145,7 @@ bool save_recipe()
         char head[64];
         snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
         j += head;
-        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors;
+        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors, chests;
         for (const Step& s : steps) {
             if (s.kind == "music" || s.zone != rooms[ri].first || s.room != rooms[ri].second) {
                 continue;
@@ -142,6 +154,22 @@ bool save_recipe()
             if (s.kind == "spawn-remove") {
                 snprintf(b, sizeof b, "%s%d", spawnRemoves.empty() ? "" : ", ", s.spawn);
                 spawnRemoves += b;
+                continue;
+            }
+            if (s.kind == "chest") {
+                static const char* const lockNames[] = { "none", "key", "magic", "locked" };
+                snprintf(b, sizeof b, "%s{\"index\": %d, \"lock\": \"%s\", \"key\": %d, \"items\": [",
+                    chests.empty() ? "" : ", ", s.chest, lockNames[s.lock & 3], s.key);
+                chests += b;
+                bool first = true;
+                for (int k = 0; k < 3; ++k) {
+                    if (s.items[k][0] > 0) {
+                        snprintf(b, sizeof b, "%s[%d, %d]", first ? "" : ", ", s.items[k][0], s.items[k][1]);
+                        chests += b;
+                        first = false;
+                    }
+                }
+                chests += "]}";
                 continue;
             }
             if (s.kind == "door") {
@@ -194,6 +222,9 @@ bool save_recipe()
         }
         if (!doors.empty()) {
             j += ",\n   \"doors\": [" + doors + "]";
+        }
+        if (!chests.empty()) {
+            j += ",\n   \"chests\": [" + chests + "]";
         }
         if (!spawnRemoves.empty() || !spawnCopies.empty()) {
             j += ",\n   \"spawns\": {\"remove\": [" + spawnRemoves + "], \"copy\": [" + spawnCopies + "]}";
@@ -337,6 +368,34 @@ void load_recipe()
                     s.collision = key[0] == 'c' ? "clear" : "keep";
                     steps.push_back(s);
                 }
+            }
+        }
+        if (const Json* cs = room.get("chests")) {
+            for (const Json& c : cs->items) {
+                const Json* i = c.get("index");
+                if (i == nullptr) {
+                    continue;
+                }
+                Step s = base;
+                s.kind = "chest";
+                s.chest = (int)i->num;
+                if (const Json* l = c.get("lock")) {
+                    static const char* const lockNames[] = { "none", "key", "magic", "locked" };
+                    for (int k = 0; k < 4; ++k) {
+                        s.lock = l->str == lockNames[k] ? k : s.lock;
+                    }
+                }
+                if (const Json* k = c.get("key")) {
+                    s.key = (int)k->num;
+                }
+                if (const Json* it = c.get("items")) {
+                    for (size_t k = 0; k < it->items.size() && k < 3; ++k) {
+                        const Json& pair = it->items[k];
+                        s.items[k][0] = pair.items.size() > 0 ? (int)pair.items[0].num : 0;
+                        s.items[k][1] = pair.items.size() > 1 ? (int)pair.items[1].num : 1;
+                    }
+                }
+                steps.push_back(s);
             }
         }
         if (const Json* ds = room.get("doors")) {
@@ -704,6 +763,17 @@ void add_step(const Step& in)
     if (s.kind == "copy" || s.kind == "model") {
         s.collision = kCollisionModes[collisionChoice];
     }
+    // One change per chest, door and zone's music: a new one replaces it.
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const Step& o = steps[i];
+        if (o.kind == s.kind
+            && ((s.kind == "chest" && o.zone == s.zone && o.room == s.room && o.chest == s.chest)
+                || (s.kind == "door" && o.zone == s.zone && o.room == s.room && o.door == s.door)
+                || (s.kind == "music" && o.zone == s.zone))) {
+            steps.erase(steps.begin() + i);
+            break;
+        }
+    }
     steps.push_back(s);
     dirty = true;
 }
@@ -713,6 +783,15 @@ std::string step_text(const Step& s)
     char b[600];
     if (s.kind == "music") {
         snprintf(b, sizeof b, "Zone %d: music %d", s.zone, s.music);
+        return b;
+    } else if (s.kind == "chest") {
+        int n = 0;
+        for (const auto& it : s.items) {
+            n += it[0] > 0;
+        }
+        static const char* const lockText[] = { "no lock", "a key", "bound by magic", "locked" };
+        snprintf(b, sizeof b, "Room %d/%d: chest %d, %s, %d item%s", s.zone, s.room, s.chest, lockText[s.lock & 3], n,
+            n == 1 ? "" : "s");
         return b;
     } else if (s.kind == "door") {
         snprintf(b, sizeof b, "Room %d/%d: door %d leads into room %d/%d", s.zone, s.room, s.door, s.toZone, s.toRoom);
@@ -804,7 +883,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     wait:N;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;tab:NAME;chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -908,6 +987,13 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
                 break;
             }
         }
+    } else if (t.rfind("tab:", 0) == 0) {
+        selectTab = t.substr(4);
+    } else if (t.rfind("chest:", 0) == 0) { // chest:I:LOCK:ID:COUNT
+        s.kind = "chest";
+        if (sscanf(t.c_str(), "chest:%d:%d:%d:%d", &s.chest, &s.lock, &s.items[0][0], &s.items[0][1]) == 4) {
+            add_step(s);
+        }
     } else if (t.rfind("door:", 0) == 0) { // door:I:Z/R
         s.kind = "door";
         if (sscanf(t.c_str(), "door:%d:%d/%d", &s.door, &s.toZone, &s.toRoom) == 3) {
@@ -932,6 +1018,107 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         restart_with_mod();
     }
     SDL_Log("builder test: %s (%s)", t.c_str(), message.c_str());
+}
+
+// The room's chests (vs_battle_roomData.section13, 564 bytes each: lock
+// +12, key +14, the loot's three misc slots at +20+532) and this mod's
+// version of each, edited in place in the change list.
+void chests_ui(const PcEditorHost& host, long zone, long room)
+{
+    Location list;
+    long len = 0;
+    int n = 0;
+    if (read_num("vs_battle_roomData.header.section13Len", &len) && resolve_path("vs_battle_roomData.section13*", &list)
+        && list.addr != 0 && len >= 564 && len < 564 * 32 && readable(list.addr, (size_t)len)) {
+        n = (int)(len / 564);
+    }
+    if (n == 0) {
+        empty_state("This room has no chest.");
+        return;
+    }
+    static const char* const locks[] = { "No lock", "Key", "Bound by magic", "Locked" };
+    for (int i = 0; i < n; ++i) {
+        const unsigned char* c = (const unsigned char*)list.addr + i * 564;
+        Step* mine = nullptr;
+        for (Step& st : steps) {
+            if (st.kind == "chest" && st.zone == zone && st.room == room && st.chest == i) {
+                mine = &st;
+            }
+        }
+        ImGui::PushID(i);
+        int16_t tx, tz;
+        memcpy(&tx, c, 2);
+        memcpy(&tz, c + 2, 2);
+        char title[96];
+        snprintf(title, sizeof title, "Chest %d at tile %d, %d%s", i, tx, tz, mine ? "  (changed by this mod)" : "");
+        ImGui::SeparatorText(title);
+        if (mine == nullptr) {
+            int16_t lock, key;
+            memcpy(&lock, c + 12, 2);
+            memcpy(&key, c + 14, 2);
+            ImGui::TextDisabled("%s%s", lock >= 0 && lock < 4 ? locks[lock] : "?",
+                lock == 1 ? (", key: " + item_label(host, key)).c_str() : "");
+            for (int k = 0; k < 3; ++k) {
+                uint16_t id;
+                memcpy(&id, c + 20 + 532 + 4 * k, 2);
+                if (id != 0) {
+                    ImGui::TextDisabled("  %s x%d", item_label(host, id).c_str(), c[20 + 532 + 4 * k + 3]);
+                }
+            }
+            if (ImGui::Button("Change in this mod")) {
+                Step s;
+                s.zone = (int)zone;
+                s.room = (int)room;
+                s.kind = "chest";
+                s.chest = i;
+                s.lock = lock >= 0 && lock < 4 ? lock : 0;
+                s.key = key;
+                for (int k = 0; k < 3; ++k) {
+                    uint16_t id;
+                    memcpy(&id, c + 20 + 532 + 4 * k, 2);
+                    s.items[k][0] = id;
+                    s.items[k][1] = id ? c[20 + 532 + 4 * k + 3] : 1;
+                }
+                add_step(s);
+            }
+            tooltip("Adds this chest to the mod: then set its lock and items here.\n"
+                    "Its weapons and armour stay as they are.");
+        } else {
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9);
+            if (ImGui::Combo("Lock", &mine->lock, locks, 4)) {
+                dirty = true;
+            }
+            tooltip("Bound by magic needs the Unlock spell; Locked cannot be opened.");
+            if (mine->lock == 1) {
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+                if (ImGui::InputInt("Key item", &mine->key, 0)) {
+                    dirty = true;
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", item_label(host, mine->key).c_str());
+            }
+            for (int k = 0; k < 3; ++k) {
+                ImGui::PushID(k);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+                if (ImGui::InputInt("##id", &mine->items[k][0], 0)) {
+                    mine->items[k][0] = mine->items[k][0] < 0 ? 0 : mine->items[k][0] > 65535 ? 65535 : mine->items[k][0];
+                    dirty = true;
+                }
+                tooltip("Item number (0: empty slot). The name shows on the right.");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+                if (ImGui::InputInt("##count", &mine->items[k][1], 0)) {
+                    mine->items[k][1] = mine->items[k][1] < 1 ? 1 : mine->items[k][1] > 99 ? 99 : mine->items[k][1];
+                    dirty = true;
+                }
+                tooltip("How many.");
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", item_label(host, mine->items[k][0]).c_str());
+                ImGui::PopID();
+            }
+        }
+        ImGui::PopID();
+    }
 }
 
 // The mod's changes, in all rooms: each can be taken out; added pieces
@@ -1165,11 +1352,16 @@ void builder_window(bool* show, const PcEditorHost& host)
         memcpy(place, spot, sizeof place);
     }
     bool havePlace = spotOn || haveAshley;
-    if (!ImGui::BeginTabBar("##builderTabs")) {
+    // Five tabs in the default panel: a little less padding than elsewhere.
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5, ImGui::GetStyle().FramePadding.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(2, ImGui::GetStyle().ItemInnerSpacing.y));
+    bool tabs = ImGui::BeginTabBar("##builderTabs");
+    ImGui::PopStyleVar(2);
+    if (!tabs) {
         ImGui::End();
         return;
     }
-    bool piecesTab = ImGui::BeginTabItem("Pieces");
+    bool piecesTab = ImGui::BeginTabItem("Pieces", nullptr, tab_flags("Pieces"));
     tooltip("The room's objects (walls, floors, props): remove, copy, add from other rooms or your own models.");
     if (piecesTab) {
         if (ImGui::BeginTable("##objects", 3,
@@ -1350,7 +1542,7 @@ void builder_window(bool* show, const PcEditorHost& host)
     }
 
     // --- enemies and objects ---
-    bool enemiesTab = ImGui::BeginTabItem("Enemies");
+    bool enemiesTab = ImGui::BeginTabItem("Enemies", nullptr, tab_flags("Enemies"));
     tooltip("What the room creates when it loads: enemies, and objects such as crates.");
     if (enemiesTab) {
         {
@@ -1428,7 +1620,7 @@ void builder_window(bool* show, const PcEditorHost& host)
     }
 
     // --- doors ---
-    bool doorsTab = ImGui::BeginTabItem("Doors");
+    bool doorsTab = ImGui::BeginTabItem("Doors", nullptr, tab_flags("Doors"));
     tooltip("Where the room's doors lead.");
     if (doorsTab) {
         {
@@ -1514,7 +1706,14 @@ void builder_window(bool* show, const PcEditorHost& host)
     }
 
     // --- music ---
-    bool musicTab = ImGui::BeginTabItem("Music");
+    bool chestsTab = ImGui::BeginTabItem("Chests", nullptr, tab_flags("Chests"));
+    tooltip("The room's chests: lock, key and up to three items.");
+    if (chestsTab) {
+        chests_ui(host, zone, room);
+        ImGui::EndTabItem();
+    }
+
+    bool musicTab = ImGui::BeginTabItem("Music", nullptr, tab_flags("Music"));
     tooltip("The music of the zone this room belongs to.");
     if (musicTab) {
         ImGui::SeparatorText("Zone music");

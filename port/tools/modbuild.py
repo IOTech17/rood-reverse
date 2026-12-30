@@ -39,6 +39,9 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   leads into room Z/R, arriving where the game's own door from room "via"
   (default: the first one found) arrives. The door keeps its place, lock
   and model.
+- "chests": [{"index": i, "lock": "none"|"key"|"magic"|"locked", "key":
+  item, "items": [[id, count], ...]}]: up to 3 items (the misc slots; the
+  chest's equipment stays).
 A recipe may also hold "zones": [{"zone": 50, "music": 43}]: the music
 the zone plays (the number of a music of the game; 0 none). Objects from
   another zone bring their textures: the tool copies the texels and
@@ -482,6 +485,46 @@ def edit_doors(data, edits, disc, label):
     return mpdtool.encode_list("doors", lst)
 
 
+# --- chests --------------------------------------------------------------------
+#
+# MpdRoomSection13 (mpd.h): 564 bytes; shorts tile x, z at 0, 2, lock at
+# 12 (0 none, 1 key, 2 bound by magic, 3 locked), key item at 14, opened
+# flag at 16; vs_Loot at 20, its three misc slots {u16 id, difficulty
+# flags, count} at 20 + 0x214. Difficulty flags 3: given on every
+# difficulty (as the editor's Room window sets them).
+
+CHESTS = mpdtool.SECTIONS.index("chests")
+CHEST = 564
+LOCKS = {"none": 0, "key": 1, "magic": 2, "locked": 3}
+
+
+def edit_chests(data, edits, label):
+    data = bytearray(data)
+    count = len(data) // CHEST
+    for e in edits:
+        i = e["index"]
+        if not 0 <= i < count:
+            raise ValueError("room %s has %s" % (label, "chests 0-%d (chest %d)" % (count - 1, i) if count else "no chest"))
+        at = i * CHEST
+        if "lock" in e:
+            lock = LOCKS.get(e["lock"], e["lock"])
+            if lock not in (0, 1, 2, 3):
+                raise ValueError('a chest\'s lock is "none", "key", "magic" or "locked"')
+            struct.pack_into("<h", data, at + 12, lock)
+        if "key" in e:
+            struct.pack_into("<h", data, at + 14, int(e["key"]))
+        if "items" in e:
+            items = e["items"]
+            if len(items) > 3:
+                raise ValueError("a chest holds 3 items (and its equipment) at most")
+            for k in range(3):
+                item_id, n = (items[k] + [1])[:2] if k < len(items) else (0, 0)
+                if not (0 <= item_id < 65536 and 0 <= n < 128):
+                    raise ValueError("an item is [id, count]: id 0-65535, count 0-127")
+                struct.pack_into("<HBB", data, at + 20 + 0x214 + 4 * k, item_id, 3 if item_id else 0, n)
+    return bytes(data)
+
+
 # --- zone textures -----------------------------------------------------------
 
 def shift_effects(data, delta):
@@ -869,6 +912,9 @@ def build(recipe, out_dir, disc, base_dir="."):
             print("warning: room %s has %d polygons: the game may run out of drawing space" % (entry["room"], total))
         path = os.path.join(out_dir, "MAP", name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if "chests" in entry:
+            mpd = replace_sections(mpd, {CHESTS: edit_chests(sections(room_body(mpd))[0][CHESTS], entry["chests"],
+                                                             entry["room"])})
         if "doors" in entry:
             mpd = replace_sections(mpd, {DOORS: edit_doors(sections(room_body(mpd))[0][DOORS], entry["doors"], disc,
                                                            entry["room"])})

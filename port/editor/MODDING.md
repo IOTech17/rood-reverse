@@ -26,6 +26,10 @@ folder without its `game` subfolder.
    - **Doors**: select a door, type a room (zone / room) and press
      *Lead there*. Ashley arrives where one of the game's own doors into
      that room puts him.
+   - **Chests**: press *Change in this mod*, then set the lock (none,
+     key, bound by magic, locked), the key item and up to three items
+     (item number and count; the name shows next to it). The chest's
+     weapons and armour stay.
    - **Music**: the music number for the whole zone.
 4. **Changes in this mod** lists everything. Take a change out with x.
    Open an added piece to move it (x, y, z of its bottom centre; a tile
@@ -51,7 +55,9 @@ To build a mod from a terminal:
      {"from": "9/0", "objects": [2, 3], "at": [960, 0, 1088], "turn": 90},
      {"gltf": "models/obelisk.gltf", "at": [1088, 0, 1216], "collision": "solid"}],
    "spawns": {"remove": [0], "copy": [{"index": 2, "from": "50/1", "x": 11, "z": 9}]},
-   "doors": [{"index": 1, "to": "9/3"}]}
+   "doors": [{"index": 1, "to": "9/3"}]},
+  {"room": "50/1",
+   "chests": [{"index": 0, "lock": "none", "items": [[445, 2]]}]}
  ],
  "zones": [{"zone": 50, "music": 54}]}
 ```
@@ -67,6 +73,8 @@ To build a mod from a terminal:
   (`x`, `z`); `from` must be a room of the same zone.
 - `doors`: door `index` leads into room `to`. `via` picks which of the
   game's entrances into that room gives the arrival place.
+- `chests`: `lock` is `none`, `key`, `magic` or `locked`; `key` is the
+  key item; `items` lists up to three `[item, count]`.
 - `zones`: `music` is a music number (0 is silence).
 
 ## Models

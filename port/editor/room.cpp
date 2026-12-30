@@ -252,6 +252,14 @@ void chest(int i)
 
 } // namespace
 
+std::string item_label(const PcEditorHost& host, long id)
+{
+    if (!namesLoaded) {
+        load_names(host);
+    }
+    return item_name(id);
+}
+
 void room_window(bool* show, const PcEditorHost& host)
 {
     if (!*show) {

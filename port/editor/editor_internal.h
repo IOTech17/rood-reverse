@@ -161,6 +161,9 @@ void builder_window(bool* show, const PcEditorHost& host);
 void builder_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
 // True while the builder waits for a click on the Game panel (markers hide).
 bool builder_picking();
+// An item's name from the disc's item list, with its number ("-" for 0)
+// (room.cpp).
+std::string item_label(const PcEditorHost& host, long id);
 extern const char* const kBuilder;
 // QA: moves actor i to a game-picture point as a drag would.
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy);
