@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Room files (MAP/MAPnnn.MPD) to editable files and back.
 
-    mpdtool.py export ROOM.MPD DIR     split a room file into DIR
+    mpdtool.py export ZONE/ROOM DIR    split room ZONE/ROOM of your disc into DIR
+                                       (geometry as glTF with its textures)
+    mpdtool.py export ROOM.MPD DIR [--znd ZONE.ZND]
+                                       same from a file (textures from --znd)
     mpdtool.py build DIR ROOM.MPD      rebuild the room file from DIR
     mpdtool.py verify FILES...         export + build each file in a temporary
                                        folder: the result must be identical
@@ -17,6 +20,8 @@ scripts, the spawn list (enemies and objects) and the loot section.
 
 DIR holds:
   room.json      the layout: the parts in file order, the bytes between them
+  geometry.gltf  the room's 3D model (+ geometry.bin, textures/*.png): open it in
+                 Blender, see mpdgeom.py for what it holds
   spawns.json    the spawn list (MpdEnemy / MpdObjectSpawn), named fields
   doors.json     the room's doors (vs_Warp)
   chests.json    the room's chests (MpdRoomSection13)
@@ -31,6 +36,11 @@ import os
 import struct
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mpdgeom  # noqa: E402
+
+ZONE_VRAM = None  # the zone's textures, for export (set by main)
 
 PARTS = ["room", "trigger", "entryScript", "triggeredScripts", "spawns", "loot"]
 SECTIONS = ["geometry", "collisionMap", "tileMap", "doors", "lighting", "section6", "section7", "section8",
@@ -191,6 +201,9 @@ def export_room(body, out, layout):
         elif name == "chests" and ln and CHEST_BYTES and ln % CHEST_BYTES == 0:
             json.dump(decode_list("chests", s, CHEST_BYTES), open(os.path.join(out, "chests.json"), "w"), indent=1)
             room["sections"].append({"name": name, "as": "json"})
+        elif name == "geometry" and ln and geometry_exact(s):
+            mpdgeom.to_gltf(mpdgeom.parse(s), out, "geometry", ZONE_VRAM)
+            room["sections"].append({"name": name, "as": "gltf"})
         else:
             if ln:
                 open(os.path.join(out, "room." + name + ".bin"), "wb").write(s)
@@ -200,10 +213,23 @@ def export_room(body, out, layout):
     layout["room"] = room
 
 
+def geometry_exact(s):
+    """The geometry section decodes and encodes back to the same bytes."""
+    try:
+        return mpdgeom.encode(mpdgeom.parse(s)) == s
+    except (struct.error, ValueError, IndexError):
+        return False
+
+
 def build_room(d, layout):
     secs = []
     for s in layout["room"]["sections"]:
-        if s["as"] == "json":
+        if s["as"] == "gltf":
+            path = os.path.join(d, "geometry.gltf")
+            if not os.path.exists(path) and os.path.exists(os.path.join(d, "geometry.glb")):
+                path = os.path.join(d, "geometry.glb")
+            secs.append(mpdgeom.encode(mpdgeom.from_gltf(path)))
+        elif s["as"] == "json":
             secs.append(encode_list(s["name"], json.load(open(os.path.join(d, s["name"] + ".json")))))
         elif s["as"] == "bin":
             secs.append(open(os.path.join(d, "room." + s["name"] + ".bin"), "rb").read())
@@ -253,8 +279,66 @@ def verify(files, scratch):
     return bad == 0
 
 
+class Disc:
+    """Files of the player's disc image (raw 2352-byte sectors, ISO 9660)."""
+
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        pvd = self.sector(16)
+        root = self.listdir(struct.unpack_from("<I", pvd, 158)[0], struct.unpack_from("<I", pvd, 166)[0])
+        self.map = self.listdir(*root["MAP"])
+
+    def sector(self, n):
+        self.f.seek(n * 2352 + 24)
+        return self.f.read(2048)
+
+    def listdir(self, lba, size):
+        out = {}
+        for k in range((size + 2047) // 2048):
+            d = self.sector(lba + k)
+            p = 0
+            while p < 2048 and d[p]:
+                n = d[p + 32]
+                name = d[p + 33:p + 33 + n].decode("latin1").split(";")[0]
+                out[name] = (struct.unpack_from("<I", d, p + 2)[0], struct.unpack_from("<I", d, p + 10)[0])
+                p += d[p]
+        return out
+
+    def read(self, lba, size):
+        return b"".join(self.sector(lba + k) for k in range((size + 2047) // 2048))[:size]
+
+    def room(self, zone, room):
+        """(MPD file name, MPD bytes, ZND bytes) of room zone/room."""
+        znd = self.read(*self.map["ZONE%03d.ZND" % zone])
+        off, ln = struct.unpack_from("<II", znd, 0)
+        if not 0 <= room < ln // 8:
+            raise SystemExit("zone %d has rooms 0-%d" % (zone, ln // 8 - 1))
+        lba = struct.unpack_from("<I", znd, off + room * 8)[0]
+        name = next(k for k, v in self.map.items() if v[0] == lba)
+        return name, self.read(*self.map[name]), znd
+
+
 def main(argv):
-    global CHEST_BYTES
+    global CHEST_BYTES, ZONE_VRAM
+    disc_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../disks/SLUS-01040.bin")
+    if "--disc" in argv:
+        i = argv.index("--disc")
+        disc_path = argv[i + 1]
+        del argv[i:i + 2]
+    if "--znd" in argv:
+        i = argv.index("--znd")
+        ZONE_VRAM = mpdgeom.zone_vram(open(argv[i + 1], "rb").read())
+        del argv[i:i + 2]
+    if len(argv) >= 3 and argv[0] == "export" and "/" in argv[1] and not os.path.exists(argv[1]):
+        zone, room = (int(x) for x in argv[1].split("/"))
+        name, mpd, znd = Disc(disc_path).room(zone, room)
+        ZONE_VRAM = mpdgeom.zone_vram(znd)
+        os.makedirs(argv[2], exist_ok=True)
+        src = os.path.join(argv[2], name)
+        open(src, "wb").write(mpd)  # the original, kept next to the export
+        export(src, argv[2])
+        print("room %d/%d = MAP/%s -> %s (build it to %s/MAP/%s)" % (zone, room, name, argv[2], "MODDIR", name))
+        return 0
     # sizeof(MpdRoomSection13) = 20 + sizeof(vs_Loot); vs_Loot ends with
     # misc[3] at 0x214 (loot.h), 4 bytes each (vs_LootedMisc).
     CHEST_BYTES = 20 + 0x214 + 3 * 4
