@@ -329,6 +329,10 @@ void layer_tick()
     }
 }
 
+bool edits_can_undo() { return !done.empty(); }
+
+bool edits_can_redo() { return !undone.empty(); }
+
 void edits_undo()
 {
     int group = done.empty() ? 0 : done.back().group;

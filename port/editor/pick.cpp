@@ -177,6 +177,8 @@ void outline(ImDrawList* dl, ImVec2 origin, float kx, float ky, const Prim& p, I
 
 } // namespace
 
+bool pick_enabled() { return enabled; }
+
 void pick_toggle(const PcEditorHost& host)
 {
     if (host.pick_enable == nullptr) {

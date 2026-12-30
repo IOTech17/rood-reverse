@@ -177,7 +177,7 @@ void details_window(bool* show)
         }
     }
     if (o == nullptr) {
-        ImGui::TextDisabled("Select an object in the Outliner or on the Game panel.");
+        ed::empty_state("Nothing selected. Pick something in the Outliner, or click a marker on the Game panel.");
         ImGui::End();
         return;
     }

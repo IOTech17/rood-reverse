@@ -13,6 +13,26 @@
 
 namespace ed {
 
+// Look and feel (style.cpp): fonts, theme, drawn icons, shared helpers.
+void style_init(float scale);  // after CreateContext, before the backends
+ImFont* mono_font();           // addresses and values (nullptr: the UI font)
+void tooltip(const char* text); // for the item just drawn
+enum Icon { ICON_PLAY, ICON_PAUSE, ICON_STEP, ICON_WIRE, ICON_CAMERA, ICON_MARKERS, ICON_PICK, ICON_UNDO, ICON_REDO };
+bool icon_button(const char* id, Icon icon, bool active, const char* tip, bool enabled = true);
+// The status bar's hint for what the mouse is doing now (set each frame).
+void status_hint(const char* text);
+const std::string& status_hint_text();
+// Grey wrapped text for a window with nothing to show yet.
+void empty_state(const char* text);
+// State the toolbar shows and switches.
+bool camera_enabled();
+void camera_enable(bool on);
+bool pick_enabled();
+bool markers_shown();
+void markers_show(bool on);
+bool edits_can_undo();
+bool edits_can_redo();
+
 // The inspector (inspector.cpp): Globals list and the value tree, from the
 // type database written by port/tools/typedb.py (EXE.types).
 void inspector_windows(bool* showGlobals, bool* showInspector);

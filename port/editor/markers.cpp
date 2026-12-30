@@ -408,15 +408,23 @@ bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy)
     return true;
 }
 
+bool markers_shown() { return show[0] || show[1] || show[2] || show[3]; }
+
+void markers_show(bool v)
+{
+    for (int k = 0; k < 4; ++k) { // the light has its own switch
+        show[k] = v;
+    }
+}
+
 void markers_toggles()
 {
-    ImGui::TextDisabled("Markers:");
     ImGuiStyle& style = ImGui::GetStyle();
     for (int k = 0; k < MK_COUNT; ++k) {
         // Wrap to the next line when the window is narrow.
         float w = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(kindNames[k]).x;
         float right = ImGui::GetItemRectMax().x + style.ItemSpacing.x + w;
-        if (right <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) {
+        if (k > 0 && right <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) {
             ImGui::SameLine();
         }
         ImGui::PushStyleColor(ImGuiCol_CheckMark, kindColours[k]);

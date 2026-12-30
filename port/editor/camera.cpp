@@ -42,6 +42,10 @@ void dir(float out[3])
 
 bool camera_captures_keys() { return on && looking; }
 
+bool camera_enabled() { return on; }
+
+void camera_enable(bool v) { on = v; }
+
 void camera_ui()
 {
     ImGui::Checkbox("Free camera", &on);

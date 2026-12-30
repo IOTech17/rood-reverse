@@ -45,6 +45,8 @@ bool showEdits = true;
 bool showRoom = true;
 bool showOutliner = true;
 bool showDetails = true;
+bool showHelp;     // Help > Quick start
+int focusDefaults; // frames until the default tabs are brought forward
 // VS_EDITOR_TEST_EDITS="FRAME:path=value;undo;..." (QA): applied at that frame.
 std::string testEdits;
 long testEditsFrame = -1;
@@ -59,7 +61,7 @@ bool vramOpaque = true; // ignore the mask bit (STP) when drawing
 bool wireframe = SDL_getenv("VS_EDITOR_WIRE") != nullptr; // QA: on from the start
 
 const char* const kGame = "Game";
-const char* const kFrame = "Frame";
+const char* const kFrame = "Display";
 const char* const kVram = "VRAM";
 
 // PS1 15-bit pixel (R bits 0-4, G 5-9, B 10-14, STP 15) to SDL RGBA8888.
@@ -82,17 +84,21 @@ void default_layout(ImGuiID dock)
     left = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Left, 0.18f, nullptr, &centre);
     right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.45f, nullptr, &centre);
     ImGuiID rightBottom;
-    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.30f, nullptr, &rightBottom);
+    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.42f, nullptr, &rightBottom);
     ImGui::DockBuilderDockWindow(kGame, centre);
-    ImGui::DockBuilderDockWindow(ed::kGlobals, left);
+    // Tabs in this order; the everyday ones (Outliner, Display, Details) are
+    // brought forward once the windows exist (focusDefaults).
     ImGui::DockBuilderDockWindow(ed::kOutliner, left);
-    ImGui::DockBuilderDockWindow(ed::kEdits, rightTop);
+
     ImGui::DockBuilderDockWindow(kFrame, rightTop);
-    ImGui::DockBuilderDockWindow(ed::kInspector, rightBottom);
-    ImGui::DockBuilderDockWindow(kVram, rightBottom);
-    ImGui::DockBuilderDockWindow(ed::kRoom, rightBottom);
+    ImGui::DockBuilderDockWindow(ed::kEdits, rightTop);
     ImGui::DockBuilderDockWindow(ed::kDetails, rightBottom);
+    ImGui::DockBuilderDockWindow(ed::kRoom, rightBottom);
+    ImGui::DockBuilderDockWindow(ed::kInspector, rightBottom);
+    ImGui::DockBuilderDockWindow(ed::kGlobals, rightBottom);
+    ImGui::DockBuilderDockWindow(kVram, rightBottom);
     ImGui::DockBuilderFinish(dock);
+    focusDefaults = 8; // the windows must exist and be docked first
 }
 
 void menu_bar()
@@ -133,8 +139,177 @@ void menu_bar()
         }
         ImGui::EndMenu();
     }
-    ImGui::TextDisabled("  frame %ld%s", host.frame ? host.frame() : 0L, paused ? "  (paused)" : "");
+    if (ImGui::BeginMenu("Help")) {
+        ImGui::MenuItem("Quick start", nullptr, &showHelp);
+        ImGui::EndMenu();
+    }
     ImGui::EndMainMenuBar();
+}
+
+void toolbar_separator()
+{
+    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x * 1.5f);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float h = ImGui::GetFrameHeight();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + h * 0.15f), ImVec2(p.x, p.y + h * 0.85f),
+        ImGui::GetColorU32(ImGuiCol_Separator), 1.0f);
+    ImGui::Dummy(ImVec2(1, h));
+    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x * 1.5f);
+}
+
+// The strip under the menu: the game's clock, undo, and what the Game
+// panel shows. Every button has a tooltip with its shortcut.
+void toolbar()
+{
+    ImGuiStyle& st = ImGui::GetStyle();
+    float h = ImGui::GetFrameHeight() + st.WindowPadding.y;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(st.WindowPadding.x, st.WindowPadding.y * 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
+    if (ImGui::BeginViewportSideBar("##toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, h, flags)) {
+        if (ed::icon_button(paused ? "##play" : "##pause", paused ? ed::ICON_PLAY : ed::ICON_PAUSE, false,
+                paused ? "Resume the game (F2)" : "Pause the game (F2)")) {
+            paused = !paused;
+        }
+        ImGui::SameLine();
+        if (ed::icon_button("##step", ed::ICON_STEP, false, "Advance one frame (F3)", paused)) {
+            stepPending = true;
+        }
+        toolbar_separator();
+        if (ed::icon_button("##undo", ed::ICON_UNDO, false, "Undo the last edit (Ctrl+Z)", ed::edits_can_undo())) {
+            ed::edits_undo();
+        }
+        ImGui::SameLine();
+        if (ed::icon_button("##redo", ed::ICON_REDO, false, "Redo (Ctrl+Y)", ed::edits_can_redo())) {
+            ed::edits_redo();
+        }
+        toolbar_separator();
+        if (ed::icon_button("##markers", ed::ICON_MARKERS, ed::markers_shown(),
+                "Markers: actors, objects, chests and doors on the picture.\nClick one to select it.")) {
+            ed::markers_show(!ed::markers_shown());
+        }
+        ImGui::SameLine();
+        if (ed::icon_button("##wire", ed::ICON_WIRE, wireframe, "Wireframe: the edges of what the game draws")) {
+            wireframe = !wireframe;
+            if (host.wire_enable) {
+                host.wire_enable(wireframe);
+            }
+        }
+        ImGui::SameLine();
+        if (ed::icon_button("##camera", ed::ICON_CAMERA, ed::camera_enabled(),
+                "Free camera: hold the right mouse button over the picture to look,\n"
+                "W A S D to move, Q E down and up, Shift faster")) {
+            ed::camera_enable(!ed::camera_enabled());
+        }
+        if (host.pick_enable != nullptr) {
+            ImGui::SameLine();
+            if (ed::icon_button("##pick", ed::ICON_PICK, ed::pick_enabled(),
+                    "Pixel pick: point at the picture to see what drew that pixel")) {
+                ed::pick_set_enabled(host, !ed::pick_enabled());
+            }
+        }
+        // The frame counter, right-aligned.
+        char buf[64];
+        snprintf(buf, sizeof buf, "%s  frame %ld", paused ? "Paused" : "Running", host.frame ? host.frame() : 0L);
+        float w = ImGui::CalcTextSize(buf).x;
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - w);
+        ImGui::AlignTextToFramePadding();
+        if (paused) {
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f), "%s", buf);
+        } else {
+            ImGui::TextDisabled("%s", buf);
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
+
+// The line at the bottom: where the game is, what is selected, and what
+// the mouse can do where it is.
+void status_bar()
+{
+    ImGuiStyle& st = ImGui::GetStyle();
+    float h = ImGui::GetTextLineHeight() + st.WindowPadding.y;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(st.WindowPadding.x, st.WindowPadding.y * 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
+    if (ImGui::BeginViewportSideBar("##status", ImGui::GetMainViewport(), ImGuiDir_Down, h, flags)) {
+        long zone = -1, room = -1;
+        if (ed::read_num("vs_battle_spawnPoint.zndId", &zone) && ed::read_num("vs_battle_spawnPoint.mpdId", &room)
+            && zone >= 0) {
+            ImGui::Text("Zone %ld  Room %ld", zone, room);
+        } else {
+            ImGui::TextDisabled("Not in a room");
+        }
+        const std::string& sel = ed::scene_selected();
+        if (!sel.empty()) {
+            std::vector<ed::SceneObject> objs;
+            ed::scene_collect(objs);
+            for (const ed::SceneObject& o : objs) {
+                if (o.path == sel) {
+                    ImGui::SameLine(0, st.ItemSpacing.x * 3);
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ed::kSceneKindColours[o.kind]), "%s",
+                        o.label.c_str());
+                    break;
+                }
+            }
+        }
+        const std::string& hint = ed::status_hint_text();
+        if (!hint.empty()) {
+            ImGui::SameLine(0, st.ItemSpacing.x * 3);
+            ImGui::TextDisabled("%s", hint.c_str());
+        }
+        char fps[32];
+        snprintf(fps, sizeof fps, "%.0f fps", ImGui::GetIO().Framerate);
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(fps).x);
+        ImGui::TextDisabled("%s", fps);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    ed::status_hint(nullptr); // set again next frame by whoever owns the mouse
+}
+
+void help_window()
+{
+    if (!showHelp) {
+        return;
+    }
+    ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    if (ImGui::Begin("Quick start", &showHelp, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize)) {
+        static const char* const rows[][2] = {
+            { "F1", "Open or close the editor" },
+            { "F2  /  F3", "Pause the game  /  advance one frame" },
+            { "Click a marker", "Select an actor, object, chest or door" },
+            { "Drag the arrows", "Move the selected actor (Ctrl: snap to tile centres)" },
+            { "Right mouse + W A S D", "Look and fly with the free camera (Q E: down, up)" },
+            { "Ctrl+Z  /  Ctrl+Y", "Undo  /  redo an edit" },
+            { "Double-click a value", "Edit it (Inspector, Details)" },
+        };
+        ImGui::SeparatorText("Controls");
+        if (ImGui::BeginTable("keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX)) {
+            ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("what");
+            for (const auto& r : rows) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(r[0]);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextDisabled("%s", r[1]);
+            }
+            ImGui::EndTable();
+        }
+        ImGui::SeparatorText("Windows");
+        ImGui::TextWrapped("Outliner: everything in the room. Details: the selected thing's values. "
+                           "Room: chests, spawns, light. Edits: your changes, saved as a mod layer "
+                           "(Edit > Save edits). Inspector, Globals and VRAM show the game's memory "
+                           "for advanced work.");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Windows can be dragged by their tab and docked anywhere; View > Reset the layout.");
+    }
+    ImGui::End();
 }
 
 void game_panel(uintptr_t game, int w, int h)
@@ -190,17 +365,9 @@ void frame_window()
         return;
     }
     if (ImGui::Begin(kFrame, &showFrame)) {
-        ImGui::Text("Frame %ld", host.frame ? host.frame() : 0L);
-        if (ImGui::Button(paused ? "Resume (F2)" : "Pause (F2)")) {
-            paused = !paused;
-        }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!paused);
-        if (ImGui::Button("Step (F3)")) {
-            stepPending = true;
-        }
-        ImGui::EndDisabled();
-        ImGui::TextDisabled("Editor %.0f fps", ImGui::GetIO().Framerate);
+        ImGui::SeparatorText("Markers");
+        ed::markers_toggles();
+        ImGui::SeparatorText("View");
         if (ImGui::Checkbox("Wireframe", &wireframe) && host.wire_enable) {
             host.wire_enable(wireframe);
         }
@@ -209,7 +376,7 @@ void frame_window()
                               "blue textured polygons, yellow sprites. Paused: steps show it.");
         }
         ed::camera_ui();
-        ed::markers_toggles();
+        ImGui::SeparatorText("Tools");
         ed::pick_toggle(host);
     }
     ImGui::End();
@@ -296,7 +463,8 @@ extern "C" int pc_editor_init(SDL_Window* w, SDL_Renderer* r, const PcEditorHost
     } else {
         io.IniFilename = nullptr;
     }
-    ImGui::StyleColorsDark();
+    ed::style_init(SDL_GetWindowDisplayScale(w) > 0 ? SDL_GetWindowDisplayScale(w) : 1.0f);
+    showHelp = io.IniFilename == nullptr ? false : !SDL_GetPathInfo(iniPath.c_str(), nullptr); // first run
     bool backend = r != nullptr ? ImGui_ImplSDL3_InitForSDLRenderer(w, r) && ImGui_ImplSDLRenderer3_Init(r)
                                 : ImGui_ImplSDL3_InitForOpenGL(w, SDL_GL_GetCurrentContext())
             && ImGui_ImplOpenGL3_Init("#version 330 core");
@@ -442,6 +610,8 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ImGui::NewFrame();
 
     menu_bar();
+    toolbar();
+    status_bar();
     ImGuiID dock = ImGui::GetID("EditorDock");
     if (ImGui::DockBuilderGetNode(dock) == nullptr || resetLayout) {
         showGame = showFrame = showVram = showGlobals = showInspector = showEdits = showRoom = true;
@@ -458,6 +628,13 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ed::room_window(&showRoom, host);
     ed::outliner_window(&showOutliner);
     ed::details_window(&showDetails);
+    help_window();
+    if (focusDefaults > 0 && --focusDefaults == 0) {
+        ImGui::SetWindowFocus(ed::kOutliner);
+        ImGui::SetWindowFocus(ed::kDetails);
+        ImGui::SetWindowFocus(kFrame);
+        ImGui::SetWindowFocus(kGame);
+    }
     static bool cameraSetup = (ed::camera_test_setup(), true);
     (void)cameraSetup;
     static const char* testSelect = SDL_getenv("VS_EDITOR_SELECT"); // QA: select this path
