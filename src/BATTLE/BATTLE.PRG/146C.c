@@ -321,6 +321,8 @@ int pc_mod_size(unsigned int lba);                           /* port/include/psx
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
 static unsigned int pcModLba; /* the room file loadMpd queued */
 static int pcModSize = -1;
+static unsigned int pcModZndLba; /* the zone file loadZnd queued */
+static int pcModZndSize = -1;
 
 /* Port test bot (port/game/bot_state.c): the chain/defense ability timing
  * of the current attack. valid() checks the pointer is in game RAM. Fills
@@ -14932,6 +14934,14 @@ static void loadZnd(int id)
     if (zoneContext.zndData != NULL) {
         vs_main_nop9(0x88, 0);
     }
+#ifdef PLATFORM_PC
+    /* A mod's zone file (port/src/mods.c), as loadMpd does for rooms. */
+    pcModZndLba = cdFile.lba;
+    pcModZndSize = pc_mod_size(cdFile.lba);
+    if (pcModZndSize > (int)cdFile.size) {
+        zoneContext.zndData = vs_main_allocHeapR(pcModZndSize);
+    } else
+#endif
     zoneContext.zndData = vs_main_allocHeapR(cdFile.size);
     vs_main_cdEnqueuePriority(zoneContext.zndCdFile, zoneContext.zndData);
     if (zoneContext.switchMusic != 0) {
@@ -14959,6 +14969,11 @@ void finishLoadZnd(int id)
     vs_main_freeCdQueueSlot(zoneContext.zndCdFile);
 
     zoneContext.zndCdFile = NULL;
+#ifdef PLATFORM_PC
+    if (pcModZndSize >= 0) {
+        pc_mod_read(pcModZndLba, zoneContext.zndData, pcModZndSize);
+    }
+#endif
 
     if (vs_main_battleTimer.lifetime == battleTimerClearOnZoneLoad) {
         stopBattleTimer();
