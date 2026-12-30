@@ -51,12 +51,29 @@ struct Step {
     int chest = 0, lock = 0, key = 0;     // chest: its lock (0-3), key item
     int items[3][2] = {};                 // chest: [id, count] x 3 (id 0: empty)
     std::map<std::pair<int, int>, int> cells; // paint: sub-cell (x/32, z/32) -> world y, or kWall
+    // chest equipment: slot name -> { zone, room, chest, catalogue slot index } (zone -1: empty)
+    std::map<std::string, std::vector<int>> equip;
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
     int turn = 0;                      // copy, model: degrees, 0/90/180/270
 };
 
 const int kWall = 1 << 30; // a painted wall sub-cell
+
+// Chest equipment slots (modbuild.py SLOTS; vs_Loot offsets, id at +4, id bytes).
+struct EquipSlot {
+    const char* name;
+    const char* label;
+    int offset, idBytes;
+};
+const EquipSlot kEquipSlots[] = { { "weapon", "Weapon", 0, 1 }, { "blade", "Blade", 172, 1 }, { "grip", "Grip", 220, 2 },
+    { "shield", "Shield", 240, 1 }, { "armor1", "Armour", 368, 1 }, { "armor2", "Armour", 412, 1 },
+    { "accessory", "Accessory", 456, 1 }, { "gem", "Gem", 500, 2 } };
+
+bool same_kind(const std::string& a, const std::string& b)
+{
+    return a == b || (a.rfind("armor", 0) == 0 && b.rfind("armor", 0) == 0);
+}
 
 const char* const kCollisionModes[] = { "surface", "solid", "none" };
 const char* const kCollisionLabels[] = { "Walk on its top, walls block", "Solid: a wall", "None: only seen" };
@@ -241,7 +258,24 @@ bool save_recipe()
                         first = false;
                     }
                 }
-                chests += "]}";
+                chests += "]";
+                if (!s.equip.empty()) {
+                    chests += ", \"equipment\": {";
+                    bool firstSlot = true;
+                    for (const auto& e : s.equip) {
+                        chests += (firstSlot ? "\"" : ", \"") + e.first + "\": ";
+                        firstSlot = false;
+                        if (e.second[0] < 0) {
+                            chests += "\"empty\"";
+                        } else {
+                            snprintf(b, sizeof b, "{\"from\": \"%d/%d\", \"chest\": %d, \"slot\": \"%s\"}", e.second[0],
+                                e.second[1], e.second[2], kEquipSlots[e.second[3]].name);
+                            chests += b;
+                        }
+                    }
+                    chests += "}";
+                }
+                chests += "}";
                 continue;
             }
             if (s.kind == "door") {
@@ -484,6 +518,27 @@ void load_recipe()
                 if (const Json* k = c.get("key")) {
                     s.key = (int)k->num;
                 }
+                if (const Json* eq = c.get("equipment")) {
+                    for (size_t k = 0; k < eq->keys.size(); ++k) {
+                        const Json& v = eq->items[k];
+                        if (v.type == Json::STR) {
+                            s.equip[eq->keys[k]] = { -1, 0, 0, 0 };
+                            continue;
+                        }
+                        int fz = 0, fr = 0, slot = -1;
+                        const Json* ch = v.get("chest");
+                        std::string from = eq->keys[k];
+                        if (const Json* sl = v.get("slot")) {
+                            from = sl->str;
+                        }
+                        for (int q = 0; q < 8; ++q) {
+                            slot = from == kEquipSlots[q].name ? q : slot;
+                        }
+                        if (room_of(v.get("from"), &fz, &fr) && slot >= 0) {
+                            s.equip[eq->keys[k]] = { fz, fr, ch ? (int)ch->num : 0, slot };
+                        }
+                    }
+                }
                 if (const Json* it = c.get("items")) {
                     for (size_t k = 0; k < it->items.size() && k < 3; ++k) {
                         const Json& pair = it->items[k];
@@ -661,6 +716,57 @@ void start_build(const PcEditorHost& host)
             jobLog += line;
         }
         jobState = pclose(p) == 0 ? 2 : 3;
+    }).detach();
+}
+
+// Equipment in the game's chests (modbuild.py equipment): loaded once, in
+// the background, the first time the Chests tab shows.
+struct EquipSource {
+    int slot; // kEquipSlots index
+    int zone, room, chest, id;
+};
+std::mutex equipLock;
+std::vector<EquipSource> equipCatalogue;
+std::atomic<int> equipState { 0 }; // 0 not asked, 1 loading, 2 ready, 3 failed
+
+void load_equipment(const PcEditorHost& host)
+{
+    if (equipState != 0) {
+        return;
+    }
+    std::string tool = tool_path();
+    if (tool.empty()) {
+        equipState = 3;
+        return;
+    }
+    std::string cmd = "python3 " + quoted(tool) + " equipment";
+    if (host.disc_path != nullptr) {
+        cmd += " --disc " + quoted(host.disc_path);
+    }
+    cmd += " 2>/dev/null";
+    equipState = 1;
+    std::thread([cmd]() {
+        FILE* p = popen(cmd.c_str(), "r");
+        if (p == nullptr) {
+            equipState = 3;
+            return;
+        }
+        std::vector<EquipSource> list;
+        char name[32];
+        int z, r, c, id;
+        while (fscanf(p, "%31s %d %d %d %d", name, &z, &r, &c, &id) == 5) {
+            for (int k = 0; k < 8; ++k) {
+                if (strcmp(name, kEquipSlots[k].name) == 0) {
+                    list.push_back({ k, z, r, c, id });
+                }
+            }
+        }
+        bool ok = pclose(p) == 0 && !list.empty();
+        {
+            std::lock_guard<std::mutex> g(equipLock);
+            equipCatalogue = list;
+        }
+        equipState = ok ? 2 : 3;
     }).detach();
 }
 
@@ -1031,7 +1137,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     wait:N;tab:NAME;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;tab:NAME;chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -1145,6 +1251,24 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
             brushSize = n >= 5 ? size : 1;
             paint_at(zone, room, sx, sz);
         }
+    } else if (t.rfind("chestequip:", 0) == 0) { // chestequip:I:SLOT:Z/R:CHEST:FROMSLOT or :empty
+        int i = 0, fz = 0, fr = 0, fc = 0;
+        char slot[16] = {}, from[16] = {};
+        int n = sscanf(t.c_str(), "chestequip:%d:%15[a-z0-9]:%d/%d:%d:%15[a-z0-9]", &i, slot, &fz, &fr, &fc, from);
+        for (Step& st : steps) {
+            if (st.kind == "chest" && st.zone == zone && st.room == room && st.chest == i) {
+                if (strstr(t.c_str(), ":empty") != nullptr) {
+                    st.equip[slot] = { -1, 0, 0, 0 };
+                } else if (n == 6) {
+                    for (int k = 0; k < 8; ++k) {
+                        if (strcmp(from, kEquipSlots[k].name) == 0) {
+                            st.equip[slot] = { fz, fr, fc, k };
+                        }
+                    }
+                }
+                dirty = true;
+            }
+        }
     } else if (t.rfind("tab:", 0) == 0) {
         selectTab = t.substr(4);
     } else if (t.rfind("chest:", 0) == 0) { // chest:I:LOCK:ID:COUNT
@@ -1226,6 +1350,79 @@ void floor_ui(long zone, long room, int ashleyY)
     if (const Step* st = paint_step(zone, room, false)) {
         ImGui::Text("%d sub-cells painted in this room.", (int)st->cells.size());
     }
+}
+
+// A chest's equipment slots: keep, empty, or a copy of one found in a chest
+// of the game (its stats come whole with it). c = the chest in memory.
+void equipment_ui(const PcEditorHost& host, const unsigned char* c, Step& mine)
+{
+    load_equipment(host);
+    if (!ImGui::TreeNodeEx("Weapons and armour", mine.equip.empty() ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    if (equipState == 1) {
+        ImGui::TextDisabled("Reading the chests of your disc...");
+    } else if (equipState == 3) {
+        ImGui::TextDisabled("The list of the game's equipment could not be read (modbuild.py).");
+    }
+    std::vector<EquipSource> list;
+    {
+        std::lock_guard<std::mutex> g(equipLock);
+        list = equipCatalogue;
+    }
+    for (int k = 0; k < 8; ++k) {
+        const EquipSlot& es = kEquipSlots[k];
+        const unsigned char* slot = c + 20 + es.offset;
+        int nowId = slot[0] == 0 ? 0 : es.idBytes == 1 ? slot[4] : (slot[4] | slot[5] << 8);
+        std::string current = nowId ? item_label(host, nowId) : "empty";
+        auto it = mine.equip.find(es.name);
+        std::string preview = "Keep: " + current;
+        if (it != mine.equip.end()) {
+            const std::vector<int>& v = it->second;
+            if (v[0] < 0) {
+                preview = "Empty";
+            } else {
+                int id = 0;
+                for (const EquipSource& e : list) {
+                    if (e.zone == v[0] && e.room == v[1] && e.chest == v[2] && e.slot == v[3]) {
+                        id = e.id;
+                    }
+                }
+                char from[48];
+                snprintf(from, sizeof from, " (chest of %d/%d)", v[0], v[1]);
+                preview = (id ? item_label(host, id) : std::string("?")) + from;
+            }
+        }
+        ImGui::PushID(k);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
+        if (ImGui::BeginCombo(es.label, preview.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable(("Keep: " + current).c_str(), it == mine.equip.end())) {
+                mine.equip.erase(es.name);
+                dirty = true;
+            }
+            if (ImGui::Selectable("Empty", it != mine.equip.end() && it->second[0] < 0)) {
+                mine.equip[es.name] = { -1, 0, 0, 0 };
+                dirty = true;
+            }
+            ImGui::Separator();
+            for (const EquipSource& e : list) {
+                if (!same_kind(kEquipSlots[e.slot].name, es.name)) {
+                    continue;
+                }
+                char label[128];
+                snprintf(label, sizeof label, "%s  (chest of %d/%d)##%d_%d_%d_%d", item_label(host, e.id).c_str(), e.zone,
+                    e.room, e.zone, e.room, e.chest, e.slot);
+                if (ImGui::Selectable(label)) {
+                    mine.equip[es.name] = { e.zone, e.room, e.chest, e.slot };
+                    dirty = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
+    }
+    ImGui::TextDisabled("Each piece comes from a chest of the game with its stats, gems and name.");
+    ImGui::TreePop();
 }
 
 // The room's chests (vs_battle_roomData.section13, 564 bytes each: lock
@@ -1324,6 +1521,7 @@ void chests_ui(const PcEditorHost& host, long zone, long room)
                 ImGui::TextDisabled("%s", item_label(host, mine->items[k][0]).c_str());
                 ImGui::PopID();
             }
+            equipment_ui(host, c, *mine);
         }
         ImGui::PopID();
     }

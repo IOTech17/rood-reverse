@@ -28,8 +28,9 @@ folder without its `game` subfolder.
      that room puts him.
    - **Chests**: press *Change in this mod*, then set the lock (none,
      key, bound by magic, locked), the key item and up to three items
-     (item number and count; the name shows next to it). The chest's
-     weapons and armour stay.
+     (item number and count; the name shows next to it). Under
+     *Weapons and armour*, each slot keeps its piece, is emptied, or takes
+     a piece found in a chest of the game, with its stats and gems.
    - **Floor**: the walk map, drawn over the Game panel (green at
      Ashley's height, blue lower, orange higher, red walls; your paint
      has a white edge). Pause (F2), pick Floor, Wall or Erase and a brush
@@ -83,7 +84,11 @@ To build a mod from a terminal:
 - `doors`: door `index` leads into room `to`. `via` picks which of the
   game's entrances into that room gives the arrival place.
 - `chests`: `lock` is `none`, `key`, `magic` or `locked`; `key` is the
-  key item; `items` lists up to three `[item, count]`.
+  key item; `items` lists up to three `[item, count]`. `equipment` maps
+  slots (`weapon`, `blade`, `grip`, `shield`, `armor1`, `armor2`,
+  `accessory`, `gem`) to `"empty"` or `{"from": "Z/R", "chest": i,
+  "slot": name}`, a piece from a chest of the game.
+  `modbuild.py equipment` lists them.
 - `zones`: `music` is a music number (0 is silence).
 
 ## Models

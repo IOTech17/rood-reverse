@@ -44,7 +44,11 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   and model.
 - "chests": [{"index": i, "lock": "none"|"key"|"magic"|"locked", "key":
   item, "items": [[id, count], ...]}]: up to 3 items (the misc slots; the
-  chest's equipment stays).
+  chest's equipment stays unless "equipment" is given).
+  "equipment": {"weapon": {"from": "Z/R", "chest": i, "slot": "weapon"},
+  "shield": "empty", ...}: slots weapon, blade, grip, shield, armor1,
+  armor2, accessory, gem, each copied whole from a chest of the game
+  ("slot" defaults to the same; armor1/armor2 take either) or emptied.
 A recipe may also hold "zones": [{"zone": 50, "music": 43}]: the music
 the zone plays (the number of a music of the game; 0 none). Objects from
   another zone bring their textures: the tool copies the texels and
@@ -538,16 +542,95 @@ def set_items(buf, at, items):
         struct.pack_into("<HBB", buf, at + 0x214 + 4 * k, item_id, 3 if item_id else 0, n)
 
 
-def edit_loot(data, edits):
-    """The loot part with chest 0's items, if the recipe sets them."""
+# Equipment slots of a vs_Loot (loot.h; offsets from the type database):
+# name -> (offset, size, id offset in the slot, id bytes). Each starts with
+# its difficulty flags (0: never given).
+SLOTS = {"weapon": (0, 172, 4, 1), "blade": (172, 48, 4, 1), "grip": (220, 20, 4, 2),
+         "shield": (240, 128, 4, 1), "armor1": (368, 44, 4, 1), "armor2": (412, 44, 4, 1),
+         "accessory": (456, 44, 4, 1), "gem": (500, 32, 4, 2)}
+
+
+def slot_kind(name):
+    return "armor" if name.startswith("armor") else name
+
+
+def chest_loots(disc, z, r):
+    """[(chest index, vs_Loot bytes as the game sees them)] of a room."""
+    name = zone_room_files(disc, z)[r]
+    mpd = disc.read(*disc.map[name])
+    try:
+        data = sections(room_body(mpd))[0][CHESTS]
+    except (ValueError, struct.error):
+        return []
+    out = []
+    for i in range(len(data) // CHEST):
+        loot = data[i * CHEST + 20:(i + 1) * CHEST]
+        if i == 0 and len(part(mpd, LOOT)) >= 544:
+            loot = part(mpd, LOOT)[:544]
+        out.append((i, loot))
+    return out
+
+
+def slot_id(loot, slot):
+    off, size, ido, n = SLOTS[slot]
+    if loot[off] == 0:
+        return 0
+    return loot[off + ido] if n == 1 else struct.unpack_from("<H", loot, off + ido)[0]
+
+
+def equipment_catalogue(disc):
+    """Every equipment slot filled in a chest of the game:
+    [(slot, zone, room, chest, id)]."""
+    out = []
+    for z in range(256):
+        for r, name in enumerate(zone_room_files(disc, z)):
+            if name is None:
+                continue
+            for i, loot in chest_loots(disc, z, r):
+                for slot in SLOTS:
+                    sid = slot_id(loot, slot)
+                    if sid:
+                        out.append((slot, z, r, i, sid))
+    return out
+
+
+def set_equipment(buf, at, equipment, disc, label):
+    for slot, src in equipment.items():
+        if slot not in SLOTS:
+            raise ValueError("room %s: no equipment slot %r (%s)" % (label, slot, ", ".join(SLOTS)))
+        off, size, _, _ = SLOTS[slot]
+        if src == "empty":
+            buf[at + off:at + off + size] = bytes(size)
+            continue
+        z, r = parse_room(src["from"])
+        from_slot = src.get("slot", slot)
+        if slot_kind(from_slot) != slot_kind(slot):
+            raise ValueError("room %s: a %s slot takes a %s, not a %s" % (label, slot, slot_kind(slot), from_slot))
+        loots = dict(chest_loots(disc, z, r))
+        if src.get("chest", 0) not in loots:
+            raise ValueError("room %s has no chest %d" % (src["from"], src.get("chest", 0)))
+        loot = loots[src.get("chest", 0)]
+        if not slot_id(loot, from_slot):
+            raise ValueError("chest %d of room %s has no %s" % (src.get("chest", 0), src["from"], from_slot))
+        foff = SLOTS[from_slot][0]
+        record = bytearray(loot[foff:foff + size])
+        record[0] = 3  # given on every difficulty
+        buf[at + off:at + off + size] = record
+
+
+def edit_loot(data, edits, disc, label):
+    """The loot part with chest 0's items and equipment, if the recipe sets them."""
     data = bytearray(data)
     for e in edits:
-        if e["index"] == 0 and "items" in e and len(data) >= 544:
-            set_items(data, 0, e["items"])
+        if e["index"] == 0 and len(data) >= 544:
+            if "items" in e:
+                set_items(data, 0, e["items"])
+            if "equipment" in e:
+                set_equipment(data, 0, e["equipment"], disc, label)
     return bytes(data)
 
 
-def edit_chests(data, edits, label):
+def edit_chests(data, edits, label, disc):
     data = bytearray(data)
     count = len(data) // CHEST
     for e in edits:
@@ -564,6 +647,8 @@ def edit_chests(data, edits, label):
             struct.pack_into("<h", data, at + 14, int(e["key"]))
         if "items" in e:
             set_items(data, at + 20, e["items"])
+        if "equipment" in e:
+            set_equipment(data, at + 20, e["equipment"], disc, label)
     return bytes(data)
 
 
@@ -960,9 +1045,9 @@ def build(recipe, out_dir, disc, base_dir="."):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if "chests" in entry:
             mpd = replace_sections(mpd, {CHESTS: edit_chests(sections(room_body(mpd))[0][CHESTS], entry["chests"],
-                                                             entry["room"])})
+                                                             entry["room"], disc)})
             if part(mpd, LOOT):
-                mpd = replace_part(mpd, LOOT, edit_loot(part(mpd, LOOT), entry["chests"]))
+                mpd = replace_part(mpd, LOOT, edit_loot(part(mpd, LOOT), entry["chests"], disc, entry["room"]))
         if "doors" in entry:
             mpd = replace_sections(mpd, {DOORS: edit_doors(sections(room_body(mpd))[0][DOORS], entry["doors"], disc,
                                                            entry["room"])})
@@ -1026,6 +1111,10 @@ def main(argv):
         recipe = json.load(open(argv[1]))
         for f in build(recipe, argv[2], mpdtool.Disc(disc_path), os.path.dirname(os.path.abspath(argv[1]))):
             print("wrote", f)
+    elif len(argv) == 1 and argv[0] == "equipment":
+        # one line per filled slot: slot zone room chest id
+        for slot, z, r, i, sid in equipment_catalogue(mpdtool.Disc(disc_path)):
+            print(slot, z, r, i, sid)
     elif len(argv) == 2 and argv[0] == "objects":
         list_objects(mpdtool.Disc(disc_path), *parse_room(argv[1]))
     else:
