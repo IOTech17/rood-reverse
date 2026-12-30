@@ -493,9 +493,32 @@ def edit_doors(data, edits, disc, label):
 # flags, count} at 20 + 0x214. Difficulty flags 3: given on every
 # difficulty (as the editor's Room window sets them).
 
+# The room file's "loot" part (a vs_Loot) is copied over chest 0's loot
+# when the room loads (146C.c loadMpdLootSection): chest 0's items go
+# there as well.
 CHESTS = mpdtool.SECTIONS.index("chests")
+LOOT = mpdtool.PARTS.index("loot")
 CHEST = 564
 LOCKS = {"none": 0, "key": 1, "magic": 2, "locked": 3}
+
+
+def set_items(buf, at, items):
+    if len(items) > 3:
+        raise ValueError("a chest holds 3 items (and its equipment) at most")
+    for k in range(3):
+        item_id, n = (list(items[k]) + [1])[:2] if k < len(items) else (0, 0)
+        if not (0 <= item_id < 65536 and 0 <= n < 128):
+            raise ValueError("an item is [id, count]: id 0-65535, count 0-127")
+        struct.pack_into("<HBB", buf, at + 0x214 + 4 * k, item_id, 3 if item_id else 0, n)
+
+
+def edit_loot(data, edits):
+    """The loot part with chest 0's items, if the recipe sets them."""
+    data = bytearray(data)
+    for e in edits:
+        if e["index"] == 0 and "items" in e and len(data) >= 544:
+            set_items(data, 0, e["items"])
+    return bytes(data)
 
 
 def edit_chests(data, edits, label):
@@ -514,14 +537,7 @@ def edit_chests(data, edits, label):
         if "key" in e:
             struct.pack_into("<h", data, at + 14, int(e["key"]))
         if "items" in e:
-            items = e["items"]
-            if len(items) > 3:
-                raise ValueError("a chest holds 3 items (and its equipment) at most")
-            for k in range(3):
-                item_id, n = (items[k] + [1])[:2] if k < len(items) else (0, 0)
-                if not (0 <= item_id < 65536 and 0 <= n < 128):
-                    raise ValueError("an item is [id, count]: id 0-65535, count 0-127")
-                struct.pack_into("<HBB", data, at + 20 + 0x214 + 4 * k, item_id, 3 if item_id else 0, n)
+            set_items(data, at + 20, e["items"])
     return bytes(data)
 
 
@@ -915,6 +931,8 @@ def build(recipe, out_dir, disc, base_dir="."):
         if "chests" in entry:
             mpd = replace_sections(mpd, {CHESTS: edit_chests(sections(room_body(mpd))[0][CHESTS], entry["chests"],
                                                              entry["room"])})
+            if part(mpd, LOOT):
+                mpd = replace_part(mpd, LOOT, edit_loot(part(mpd, LOOT), entry["chests"]))
         if "doors" in entry:
             mpd = replace_sections(mpd, {DOORS: edit_doors(sections(room_body(mpd))[0][DOORS], entry["doors"], disc,
                                                            entry["room"])})
