@@ -46,6 +46,12 @@ folder without its `game` subfolder.
    with it, with Ashley in the same place. *Play with this mod* restarts
    the game with the mod instead.
 
+The **Scripts** window (under the Game panel) lists the room's triggers
+and scripts: what starts each one, its conditions, and its commands with
+their settings as raw bytes. Trigger tiles are drawn over the Game panel;
+the selected one is yellow. It is read-only for now.
+`python3 port/tools/scripttool.py dump ZONE/ROOM` prints the same list.
+
 To play a mod without the editor: `vagrantstory --mod FOLDER/game`.
 To build a mod from a terminal:
 `python3 port/tools/modbuild.py build FOLDER/mod.json FOLDER/game [--disc DISC.bin]`.

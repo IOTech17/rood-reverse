@@ -1598,6 +1598,17 @@ void changes_ui(bool haveAshley, const int at[3])
 
 } // namespace
 
+std::string shell_quoted(const std::string& s) { return quoted(s); }
+std::string port_tool(const char* name)
+{
+    std::string t = tool_path();
+    size_t slash = t.rfind('/');
+    return t.empty() ? t : t.substr(0, slash + 1) + name;
+}
+// The spawn point reads 0/0 until a room loads; no room is in zone 0.
+bool room_now(long* zone, long* room) { return current_room(zone, room) && *zone != 0; }
+std::string builder_game_dir() { return modDir.empty() ? std::string() : modDir + "/game"; }
+
 void builder_window(bool* show, const PcEditorHost& host)
 {
     if (!*show) {

@@ -165,6 +165,21 @@ bool builder_picking();
 // (room.cpp).
 std::string item_label(const PcEditorHost& host, long id);
 extern const char* const kBuilder;
+// Shared with the other windows (builder.cpp): a shell-quoted string, the
+// path of a port/tools script next to modbuild.py ("" if not found), the
+// room Ashley is in, and the open mod's built files ("" if none).
+std::string shell_quoted(const std::string& s);
+std::string port_tool(const char* name);
+bool room_now(long* zone, long* room);
+std::string builder_game_dir();
+// A tile's floor height (markers.cpp), fallback when off the map.
+int floor_height(int tx, int tz, int fallback);
+
+// Scripts (scripts.cpp): the room's event triggers and scripts, decoded by
+// port/tools/scripttool.py; trigger tiles drawn over the Game panel.
+void scripts_window(bool* show, const PcEditorHost& host);
+void scripts_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
+extern const char* const kScripts;
 // QA: moves actor i to a game-picture point as a drag would.
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy);
 

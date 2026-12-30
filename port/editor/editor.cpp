@@ -44,6 +44,7 @@ bool resetLayout;
 bool showEdits = true;
 bool showRoom = true;
 bool showBuilder = true;
+bool showScripts = true;
 bool showOutliner = true;
 bool showDetails = true;
 bool showHelp;     // Help > Quick start
@@ -86,7 +87,9 @@ void default_layout(ImGuiID dock)
     right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.45f, nullptr, &centre);
     ImGuiID rightBottom;
     ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.36f, nullptr, &rightBottom);
+    ImGuiID bottom = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Down, 0.30f, nullptr, &centre);
     ImGui::DockBuilderDockWindow(kGame, centre);
+    ImGui::DockBuilderDockWindow(ed::kScripts, bottom);
     // Tabs in this order; the everyday ones (Outliner, Display, Details) are
     // brought forward once the windows exist (focusDefaults).
     ImGui::DockBuilderDockWindow(ed::kOutliner, left);
@@ -136,6 +139,7 @@ void menu_bar()
         ImGui::MenuItem(ed::kEdits, nullptr, &showEdits);
         ImGui::MenuItem(ed::kRoom, nullptr, &showRoom);
         ImGui::MenuItem(ed::kBuilder, nullptr, &showBuilder);
+        ImGui::MenuItem(ed::kScripts, nullptr, &showScripts);
         ImGui::MenuItem(ed::kOutliner, nullptr, &showOutliner);
         ImGui::MenuItem(ed::kDetails, nullptr, &showDetails);
         ImGui::Separator();
@@ -358,6 +362,7 @@ void game_panel(uintptr_t game, int w, int h)
                 ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
             }
             ed::builder_draw(host, origin, ImVec2(dw, dh), w, h);
+            ed::scripts_draw(host, origin, ImVec2(dw, dh), w, h);
             ed::camera_input(hovered);
         }
     }
@@ -620,7 +625,7 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     status_bar();
     ImGuiID dock = ImGui::GetID("EditorDock");
     if (ImGui::DockBuilderGetNode(dock) == nullptr || resetLayout) {
-        showGame = showFrame = showVram = showGlobals = showInspector = showEdits = showRoom = showBuilder = true;
+        showGame = showFrame = showVram = showGlobals = showInspector = showEdits = showRoom = showBuilder = showScripts = true;
         showOutliner = showDetails = true;
         default_layout(dock);
         resetLayout = false;
@@ -633,6 +638,7 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ed::edits_window(&showEdits);
     ed::room_window(&showRoom, host);
     ed::builder_window(&showBuilder, host);
+    ed::scripts_window(&showScripts, host);
     ed::outliner_window(&showOutliner);
     ed::details_window(&showDetails);
     help_window();

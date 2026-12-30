@@ -395,6 +395,8 @@ void draw_light(const PcEditorHost& host, ImDrawList* dl, ImVec2 origin, ImVec2 
 
 } // namespace
 
+int floor_height(int tx, int tz, int fallback) { return tile_height(tx, tz, fallback); }
+
 bool scene_project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy)
 {
     return project(host, x, y, z, sx, sy);
