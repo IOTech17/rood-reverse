@@ -890,6 +890,69 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
     SDL_Log("builder test: %s (%s)", t.c_str(), message.c_str());
 }
 
+// The mod's changes, in all rooms: each can be taken out; added pieces
+// open to be moved, turned or given another collision.
+void changes_ui(bool haveAshley, const int at[3])
+{
+    if (steps.empty()) {
+        empty_state("None yet. Use the room's tabs below: pieces, enemies, doors, music.");
+    }
+    int drop = -1;
+    for (size_t i = 0; i < steps.size(); ++i) {
+        ImGui::PushID((int)i);
+        if (ImGui::SmallButton("x")) {
+            drop = (int)i;
+        }
+        tooltip("Takes this change out of the mod.");
+        ImGui::SameLine();
+        Step& st = steps[i];
+        if (st.kind == "copy" || st.kind == "model") {
+            bool open = ImGui::TreeNodeEx("##piece", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", step_text(st).c_str());
+            tooltip("Open to move or turn this piece. Then Apply now shows it in the room.");
+            if (open) {
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                if (ImGui::DragInt3("Place", st.at, 2.0f, -32000, 32000)) {
+                    dirty = true;
+                }
+                tooltip("x, y, z of the piece's bottom centre (a tile is 128; y goes up as it gets\n"
+                        "more negative). Drag a field, or double-click it to type.\n"
+                        "Ctrl+click a field to type a value too.");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!haveAshley);
+                if (ImGui::SmallButton("To Ashley")) {
+                    for (int k = 0; k < 3; ++k) {
+                        st.at[k] = at[k];
+                    }
+                    dirty = true;
+                }
+                ImGui::EndDisabled();
+                tooltip("Puts the piece's bottom centre at Ashley's feet.");
+                static const char* const turns[] = { "0", "90", "180", "270" };
+                int t = st.turn / 90;
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+                if (ImGui::Combo("Turn (degrees)", &t, turns, 4)) {
+                    st.turn = t * 90;
+                    dirty = true;
+                }
+                int c = st.collision == "solid" ? 1 : st.collision == "none" ? 2 : 0;
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                if (ImGui::Combo("Collision##piece", &c, kCollisionLabels, 3)) {
+                    st.collision = kCollisionModes[c];
+                    dirty = true;
+                }
+                ImGui::TreePop();
+            }
+        } else {
+            ImGui::TextUnformatted(step_text(st).c_str());
+        }
+        ImGui::PopID();
+    }
+    if (drop >= 0) {
+        steps.erase(steps.begin() + drop);
+        dirty = true;
+    }
+}
+
 } // namespace
 
 void builder_window(bool* show, const PcEditorHost& host)
@@ -1019,6 +1082,18 @@ void builder_window(bool* show, const PcEditorHost& host)
         }
     }
 
+    // --- the recipe ---
+    {
+        int here[3];
+        bool ashley = ashley_at(here);
+        char changes[64];
+        snprintf(changes, sizeof changes, "Changes in this mod (%d)###changes", (int)steps.size());
+        if (ImGui::CollapsingHeader(changes, ImGuiTreeNodeFlags_DefaultOpen)) {
+            changes_ui(ashley, here);
+        }
+        tooltip("Everything this mod changes, in all rooms. Open an added piece to move or turn it.");
+    }
+
     // --- this room ---
     if (!inRoom || base == 0) {
         ImGui::SeparatorText("This room");
@@ -1034,399 +1109,367 @@ void builder_window(bool* show, const PcEditorHost& host)
     if (haveAshley) {
         test_steps(host, zone, room, at);
     }
-    if (ImGui::BeginTable("##objects", 3,
-            ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable,
-            ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 8))) {
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Object", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableSetupColumn("Polygons", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableSetupColumn("Size (tiles)");
-        ImGui::TableHeadersRow();
-        for (int i = 0; i < count; ++i) {
-            GeoObject g = describe(base, i);
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            char label[32];
-            snprintf(label, sizeof label, "%d", i);
-            bool removed = is_removed(zone, room, i);
-            if (removed) {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.55f, 0.58f, 1));
-            }
-            if (ImGui::Selectable(label, selected == i, ImGuiSelectableFlags_SpanAllColumns)) {
-                selected = selected == i ? -1 : i;
-            }
-            if (ImGui::IsItemHovered()) {
-                hovered = i;
-            }
-            ImGui::TableNextColumn();
-            ImGui::Text("%d", g.polys);
-            ImGui::TableNextColumn();
-            if (g.polys == 0) {
-                ImGui::TextUnformatted("empty");
-            } else {
-                ImGui::Text("%.1f x %.1f x %.1f%s", (g.hi[0] - g.lo[0]) / 128.0, (g.hi[1] - g.lo[1]) / 128.0,
-                    (g.hi[2] - g.lo[2]) / 128.0, removed ? "  (removed by the mod)" : "");
-            }
-            if (removed) {
-                ImGui::PopStyleColor();
-            }
-        }
-        ImGui::EndTable();
+    if (!ImGui::BeginTabBar("##builderTabs")) {
+        ImGui::End();
+        return;
     }
-    if (selected >= count) {
-        selected = -1;
-    }
-    if (selected < 0) {
-        ImGui::TextDisabled("Select an object: it is outlined on the Game panel.");
-    } else {
-        ImGui::BeginDisabled(is_removed(zone, room, selected));
-        if (ImGui::Button("Remove from room")) {
-            Step s;
-            s.zone = (int)zone;
-            s.room = (int)room;
-            s.kind = "remove";
-            s.object = selected;
-            add_step(s);
-            say("Object " + std::to_string(selected) + " will be removed (Build, then Play to see it).");
+    bool piecesTab = ImGui::BeginTabItem("Pieces");
+    tooltip("The room's objects (walls, floors, props): remove, copy, add from other rooms or your own models.");
+    if (piecesTab) {
+        if (ImGui::BeginTable("##objects", 3,
+                ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable,
+                ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 8))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Object", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("Polygons", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("Size (tiles)");
+            ImGui::TableHeadersRow();
+            for (int i = 0; i < count; ++i) {
+                GeoObject g = describe(base, i);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                char label[32];
+                snprintf(label, sizeof label, "%d", i);
+                bool removed = is_removed(zone, room, i);
+                if (removed) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.55f, 0.58f, 1));
+                }
+                if (ImGui::Selectable(label, selected == i, ImGuiSelectableFlags_SpanAllColumns)) {
+                    selected = selected == i ? -1 : i;
+                }
+                if (ImGui::IsItemHovered()) {
+                    hovered = i;
+                }
+                ImGui::TableNextColumn();
+                ImGui::Text("%d", g.polys);
+                ImGui::TableNextColumn();
+                if (g.polys == 0) {
+                    ImGui::TextUnformatted("empty");
+                } else {
+                    ImGui::Text("%.1f x %.1f x %.1f%s", (g.hi[0] - g.lo[0]) / 128.0, (g.hi[1] - g.lo[1]) / 128.0,
+                        (g.hi[2] - g.lo[2]) / 128.0, removed ? "  (removed by the mod)" : "");
+                }
+                if (removed) {
+                    ImGui::PopStyleColor();
+                }
+            }
+            ImGui::EndTable();
         }
-        ImGui::EndDisabled();
-        tooltip("The object is no longer drawn. Its collision (where Ashley can walk) stays:\n"
-                "the game cannot tell which floor heights it made.");
+        if (selected >= count) {
+            selected = -1;
+        }
+        if (selected < 0) {
+            ImGui::TextDisabled("Select an object: it is outlined on the Game panel.");
+        } else {
+            ImGui::BeginDisabled(is_removed(zone, room, selected));
+            if (ImGui::Button("Remove from room")) {
+                Step s;
+                s.zone = (int)zone;
+                s.room = (int)room;
+                s.kind = "remove";
+                s.object = selected;
+                add_step(s);
+                say("Object " + std::to_string(selected) + " will be removed (Build, then Play to see it).");
+            }
+            ImGui::EndDisabled();
+            tooltip("The object is no longer drawn. Its collision (where Ashley can walk) stays:\n"
+                    "the game cannot tell which floor heights it made.");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!haveAshley);
+            if (ImGui::Button("Copy to Ashley")) {
+                Step s;
+                s.zone = (int)zone;
+                s.room = (int)room;
+                s.kind = "copy";
+                s.fromZone = (int)zone;
+                s.fromRoom = (int)room;
+                s.objects = { selected };
+                memcpy(s.at, at, sizeof s.at);
+                add_step(s);
+                say("A copy of object " + std::to_string(selected) + " will stand where Ashley is now.");
+            }
+            ImGui::EndDisabled();
+            tooltip("Adds a copy of this object with its bottom centre at Ashley's feet,\nwith the collision chosen below.");
+        }
+
+        // --- add pieces ---
+        ImGui::SeparatorText("Add to this room");
+        if (!haveAshley) {
+            ImGui::TextDisabled("New pieces go where Ashley stands: walk into the room first.");
+        } else {
+            ImGui::TextDisabled("New pieces go where Ashley stands now (%d, %d, %d).", at[0], at[1], at[2]);
+        }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        ImGui::Combo("Collision", &collisionChoice, kCollisionLabels, 3);
+        tooltip("How new pieces stop Ashley (sub-tiles of 32 units):\n"
+                "- Walk on its top: he stands on its surfaces and climbs low ones; tall parts block him.\n"
+                "  Its floor over a blocked tile makes that tile walkable (inside the room's map).\n"
+                "- Solid: everything under it is wall.\n"
+                "- None: he walks through it.\n"
+                "Removed objects keep their collision.");
+        ImGui::TextUnformatted("From another room");
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+        ImGui::InputInt("Zone", &fromZone);
+        tooltip("The zone of the room to copy from (the status bar shows the current one).");
         ImGui::SameLine();
-        ImGui::BeginDisabled(!haveAshley);
-        if (ImGui::Button("Copy to Ashley")) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+        ImGui::InputInt("Room", &fromRoom);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+        ImGui::InputTextWithHint("Objects", "3, 4-6", fromObjects, sizeof fromObjects);
+        tooltip("Object numbers of that room, as this list shows them when you are there.\n"
+                "Pieces from another zone bring their textures along.");
+        ImGui::SameLine();
+        std::vector<int> list = parse_list(fromObjects);
+        ImGui::BeginDisabled(!haveAshley || list.empty() || fromZone < 0 || fromRoom < 0);
+        if (ImGui::Button("Add##copy")) {
             Step s;
             s.zone = (int)zone;
             s.room = (int)room;
             s.kind = "copy";
-            s.fromZone = (int)zone;
-            s.fromRoom = (int)room;
-            s.objects = { selected };
-            memcpy(s.at, at, sizeof s.at);
-            add_step(s);
-            say("A copy of object " + std::to_string(selected) + " will stand where Ashley is now.");
-        }
-        ImGui::EndDisabled();
-        tooltip("Adds a copy of this object with its bottom centre at Ashley's feet,\nwith the collision chosen below.");
-    }
-
-    // --- add pieces ---
-    ImGui::SeparatorText("Add to this room");
-    if (!haveAshley) {
-        ImGui::TextDisabled("New pieces go where Ashley stands: walk into the room first.");
-    } else {
-        ImGui::TextDisabled("New pieces go where Ashley stands now (%d, %d, %d).", at[0], at[1], at[2]);
-    }
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-    ImGui::Combo("Collision", &collisionChoice, kCollisionLabels, 3);
-    tooltip("How new pieces stop Ashley (sub-tiles of 32 units):\n"
-            "- Walk on its top: he stands on its surfaces and climbs low ones; tall parts block him.\n"
-            "  Its floor over a blocked tile makes that tile walkable (inside the room's map).\n"
-            "- Solid: everything under it is wall.\n"
-            "- None: he walks through it.\n"
-            "Removed objects keep their collision.");
-    ImGui::TextUnformatted("From another room");
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-    ImGui::InputInt("Zone", &fromZone);
-    tooltip("The zone of the room to copy from (the status bar shows the current one).");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-    ImGui::InputInt("Room", &fromRoom);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
-    ImGui::InputTextWithHint("Objects", "3, 4-6", fromObjects, sizeof fromObjects);
-    tooltip("Object numbers of that room, as this list shows them when you are there.\n"
-            "Pieces from another zone bring their textures along.");
-    ImGui::SameLine();
-    std::vector<int> list = parse_list(fromObjects);
-    ImGui::BeginDisabled(!haveAshley || list.empty() || fromZone < 0 || fromRoom < 0);
-    if (ImGui::Button("Add##copy")) {
-        Step s;
-        s.zone = (int)zone;
-        s.room = (int)room;
-        s.kind = "copy";
-        s.fromZone = fromZone;
-        s.fromRoom = fromRoom;
-        s.objects = list;
-        memcpy(s.at, at, sizeof s.at);
-        add_step(s);
-        say("Added: " + step_text(s));
-    }
-    ImGui::EndDisabled();
-    ImGui::TextUnformatted("Your own model");
-    ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4);
-    ImGui::InputTextWithHint("##model", "/path/to/model.glb", modelPath, sizeof modelPath);
-    tooltip("A glTF model (.glb, or .gltf with its files). 1.0 = one floor tile, y up.\n"
-            "Its base colour texture (PNG) is reduced to 15 colours.\n"
-            "A .glb is copied into the mod folder so the mod carries it.");
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!haveAshley || modelPath[0] == '\0');
-    if (ImGui::Button("Add##model")) {
-        if (access(modelPath, R_OK) != 0) {
-            say(std::string("Cannot read ") + modelPath, true);
-        } else {
-            Step s;
-            s.zone = (int)zone;
-            s.room = (int)room;
-            s.kind = "model";
-            s.model = adopt_model(modelPath);
+            s.fromZone = fromZone;
+            s.fromRoom = fromRoom;
+            s.objects = list;
             memcpy(s.at, at, sizeof s.at);
             add_step(s);
             say("Added: " + step_text(s));
         }
+        ImGui::EndDisabled();
+        ImGui::TextUnformatted("Your own model");
+        ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4);
+        ImGui::InputTextWithHint("##model", "/path/to/model.glb", modelPath, sizeof modelPath);
+        tooltip("A glTF model (.glb, or .gltf with its files). 1.0 = one floor tile, y up.\n"
+                "Its base colour texture (PNG) is reduced to 15 colours.\n"
+                "A .glb is copied into the mod folder so the mod carries it.");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!haveAshley || modelPath[0] == '\0');
+        if (ImGui::Button("Add##model")) {
+            if (access(modelPath, R_OK) != 0) {
+                say(std::string("Cannot read ") + modelPath, true);
+            } else {
+                Step s;
+                s.zone = (int)zone;
+                s.room = (int)room;
+                s.kind = "model";
+                s.model = adopt_model(modelPath);
+                memcpy(s.at, at, sizeof s.at);
+                add_step(s);
+                say("Added: " + step_text(s));
+            }
+        }
+        ImGui::EndDisabled();
+
+        ImGui::EndTabItem();
     }
-    ImGui::EndDisabled();
 
     // --- enemies and objects ---
-    ImGui::SeparatorText("Enemies and objects");
-    {
-        Location list;
-        long n = 0;
-        static int spawnSel = -1;
-        static long spawnZone = -1, spawnRoom = -1;
-        if (spawnZone != zone || spawnRoom != room) {
-            spawnSel = -1;
-            spawnZone = zone;
-            spawnRoom = room;
-        }
-        if (!read_num("zoneContext.mpdEnemyCount", &n) || !resolve_path("zoneContext.mpdEnemies*", &list)
-            || list.addr == 0 || n <= 0 || n > 64 || !readable(list.addr, (size_t)n * 40)) {
-            empty_state("This room creates no enemies or objects.");
-        } else {
-            const unsigned char* e = (const unsigned char*)list.addr;
-            for (int i = 0; i < n; ++i, e += 40) {
-                char label[96];
-                bool enemy = e[0] == 0;
-                if (enemy) {
-                    snprintf(label, sizeof label, "%d  Enemy (kind %d) at tile %d, %d%s%s", i, e[4], e[12], e[14],
-                        e[5] ? "  scene actor" : "", e[2] ? "  hidden" : "");
-                } else {
-                    snprintf(label, sizeof label, "%d  Object (model %04X) at tile %d, %d", i, e[14] | e[15] << 8,
-                        e[10], e[11]);
-                }
-                if (ImGui::Selectable(label, spawnSel == i)) {
-                    spawnSel = spawnSel == i ? -1 : i;
-                }
-            }
-            if (spawnSel >= n) {
+    bool enemiesTab = ImGui::BeginTabItem("Enemies");
+    tooltip("What the room creates when it loads: enemies, and objects such as crates.");
+    if (enemiesTab) {
+        {
+            Location list;
+            long n = 0;
+            static int spawnSel = -1;
+            static long spawnZone = -1, spawnRoom = -1;
+            if (spawnZone != zone || spawnRoom != room) {
                 spawnSel = -1;
+                spawnZone = zone;
+                spawnRoom = room;
             }
-            const unsigned char* sel = spawnSel >= 0 ? (const unsigned char*)list.addr + spawnSel * 40 : nullptr;
-            bool sceneActor = sel != nullptr && sel[0] == 0 && sel[5] != 0;
-            ImGui::BeginDisabled(sel == nullptr || sceneActor);
-            if (ImGui::Button("Remove##spawn")) {
-                Step s;
-                s.zone = (int)zone;
-                s.room = (int)room;
-                s.kind = "spawn-remove";
-                s.spawn = spawnSel;
-                add_step(s);
-                say("Spawn " + std::to_string(spawnSel) + " will be removed.");
-            }
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!haveAshley);
-            if (ImGui::Button("Copy to Ashley##spawn")) {
-                Step s;
-                s.zone = (int)zone;
-                s.room = (int)room;
-                s.kind = "spawn-copy";
-                s.fromZone = (int)zone;
-                s.fromRoom = (int)room;
-                s.spawn = spawnSel;
-                s.tileX = at[0] / 128;
-                s.tileZ = at[2] / 128;
-                add_step(s);
-                say("A copy of spawn " + std::to_string(spawnSel) + " will appear on Ashley's tile.");
-            }
-            ImGui::EndDisabled();
-            ImGui::EndDisabled();
-            if (sceneActor) {
-                ImGui::TextDisabled("A scene actor: the room's scenes use it, so it cannot be changed.");
+            if (!read_num("zoneContext.mpdEnemyCount", &n) || !resolve_path("zoneContext.mpdEnemies*", &list)
+                || list.addr == 0 || n <= 0 || n > 64 || !readable(list.addr, (size_t)n * 40)) {
+                empty_state("This room creates no enemies or objects.");
             } else {
-                tooltip("Copies are made by the game itself, so they behave as the original\n"
-                        "(a crate sets its floor heights). Spawns from another room of this zone\n"
-                        "can be copied in a recipe (\"from\").");
+                const unsigned char* e = (const unsigned char*)list.addr;
+                for (int i = 0; i < n; ++i, e += 40) {
+                    char label[96];
+                    bool enemy = e[0] == 0;
+                    if (enemy) {
+                        snprintf(label, sizeof label, "%d  Enemy (kind %d) at tile %d, %d%s%s", i, e[4], e[12], e[14],
+                            e[5] ? "  scene actor" : "", e[2] ? "  hidden" : "");
+                    } else {
+                        snprintf(label, sizeof label, "%d  Object (model %04X) at tile %d, %d", i, e[14] | e[15] << 8,
+                            e[10], e[11]);
+                    }
+                    if (ImGui::Selectable(label, spawnSel == i)) {
+                        spawnSel = spawnSel == i ? -1 : i;
+                    }
+                }
+                if (spawnSel >= n) {
+                    spawnSel = -1;
+                }
+                const unsigned char* sel = spawnSel >= 0 ? (const unsigned char*)list.addr + spawnSel * 40 : nullptr;
+                bool sceneActor = sel != nullptr && sel[0] == 0 && sel[5] != 0;
+                ImGui::BeginDisabled(sel == nullptr || sceneActor);
+                if (ImGui::Button("Remove##spawn")) {
+                    Step s;
+                    s.zone = (int)zone;
+                    s.room = (int)room;
+                    s.kind = "spawn-remove";
+                    s.spawn = spawnSel;
+                    add_step(s);
+                    say("Spawn " + std::to_string(spawnSel) + " will be removed.");
+                }
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!haveAshley);
+                if (ImGui::Button("Copy to Ashley##spawn")) {
+                    Step s;
+                    s.zone = (int)zone;
+                    s.room = (int)room;
+                    s.kind = "spawn-copy";
+                    s.fromZone = (int)zone;
+                    s.fromRoom = (int)room;
+                    s.spawn = spawnSel;
+                    s.tileX = at[0] / 128;
+                    s.tileZ = at[2] / 128;
+                    add_step(s);
+                    say("A copy of spawn " + std::to_string(spawnSel) + " will appear on Ashley's tile.");
+                }
+                ImGui::EndDisabled();
+                ImGui::EndDisabled();
+                if (sceneActor) {
+                    ImGui::TextDisabled("A scene actor: the room's scenes use it, so it cannot be changed.");
+                } else {
+                    tooltip("Copies are made by the game itself, so they behave as the original\n"
+                            "(a crate sets its floor heights). Spawns from another room of this zone\n"
+                            "can be copied in a recipe (\"from\").");
+                }
             }
         }
+
+        ImGui::EndTabItem();
     }
 
     // --- doors ---
-    ImGui::SeparatorText("Doors");
-    {
-        Location list;
-        long len = 0;
-        static int doorSel = -1, toZone = 0, toRoom = 0;
-        static long doorZone = -1, doorRoom = -1;
-        if (doorZone != zone || doorRoom != room) {
-            doorSel = -1;
-            doorZone = zone;
-            doorRoom = room;
-        }
-        int n = 0;
-        if (read_num("vs_battle_roomData.header.doorSectionLen", &len) && resolve_path("vs_battle_roomData.doorSection*", &list)
-            && list.addr != 0 && len > 0 && len < 12 * 64 && readable(list.addr, (size_t)len)) {
-            n = (int)(len / 12);
-        }
-        if (n == 0) {
-            empty_state("This room has no doors.");
-        } else {
-            const unsigned char* d = (const unsigned char*)list.addr;
-            for (int i = 0; i < n; ++i, d += 12) {
-                int tile = d[2] | d[3] << 8;
-                char label[96];
-                snprintf(label, sizeof label, "%d  To room %d/%d, at tile %d, %d", i, d[0], d[1], tile & 31,
-                    (tile >> 5) & 31);
-                for (const Step& st : steps) {
-                    if (st.kind == "door" && st.zone == zone && st.room == room && st.door == i) {
-                        snprintf(label, sizeof label, "%d  To room %d/%d (mod: %d/%d), at tile %d, %d", i, d[0], d[1],
-                            st.toZone, st.toRoom, tile & 31, (tile >> 5) & 31);
-                    }
-                }
-                if (ImGui::Selectable(label, doorSel == i)) {
-                    doorSel = doorSel == i ? -1 : i;
-                    if (doorSel >= 0) {
-                        toZone = d[0];
-                        toRoom = d[1];
-                    }
-                }
-            }
-            if (doorSel >= n) {
+    bool doorsTab = ImGui::BeginTabItem("Doors");
+    tooltip("Where the room's doors lead.");
+    if (doorsTab) {
+        {
+            Location list;
+            long len = 0;
+            static int doorSel = -1, toZone = 0, toRoom = 0;
+            static long doorZone = -1, doorRoom = -1;
+            if (doorZone != zone || doorRoom != room) {
                 doorSel = -1;
+                doorZone = zone;
+                doorRoom = room;
             }
-            ImGui::BeginDisabled(doorSel < 0);
-            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-            ImGui::InputInt("##tozone", &toZone, 0);
+            int n = 0;
+            if (read_num("vs_battle_roomData.header.doorSectionLen", &len) && resolve_path("vs_battle_roomData.doorSection*", &list)
+                && list.addr != 0 && len > 0 && len < 12 * 64 && readable(list.addr, (size_t)len)) {
+                n = (int)(len / 12);
+            }
+            if (n == 0) {
+                empty_state("This room has no doors.");
+            } else {
+                const unsigned char* d = (const unsigned char*)list.addr;
+                for (int i = 0; i < n; ++i, d += 12) {
+                    int tile = d[2] | d[3] << 8;
+                    char label[96];
+                    snprintf(label, sizeof label, "%d  To room %d/%d, at tile %d, %d", i, d[0], d[1], tile & 31,
+                        (tile >> 5) & 31);
+                    for (const Step& st : steps) {
+                        if (st.kind == "door" && st.zone == zone && st.room == room && st.door == i) {
+                            snprintf(label, sizeof label, "%d  To room %d/%d (mod: %d/%d), at tile %d, %d", i, d[0], d[1],
+                                st.toZone, st.toRoom, tile & 31, (tile >> 5) & 31);
+                        }
+                    }
+                    if (ImGui::Selectable(label, doorSel == i)) {
+                        doorSel = doorSel == i ? -1 : i;
+                        if (doorSel >= 0) {
+                            toZone = d[0];
+                            toRoom = d[1];
+                        }
+                    }
+                }
+                if (doorSel >= n) {
+                    doorSel = -1;
+                }
+                ImGui::BeginDisabled(doorSel < 0);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+                ImGui::InputInt("##tozone", &toZone, 0);
+                ImGui::SameLine();
+                ImGui::TextUnformatted("/");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+                ImGui::InputInt("##toroom", &toRoom, 0);
+                toZone = toZone < 0 ? 0 : toZone > 255 ? 255 : toZone;
+                toRoom = toRoom < 0 ? 0 : toRoom > 255 ? 255 : toRoom;
+                ImGui::SameLine();
+                if (ImGui::Button("Lead there")) {
+                    for (size_t i = 0; i < steps.size(); ++i) {
+                        if (steps[i].kind == "door" && steps[i].zone == zone && steps[i].room == room
+                            && steps[i].door == doorSel) {
+                            steps.erase(steps.begin() + i);
+                            break;
+                        }
+                    }
+                    Step s;
+                    s.zone = (int)zone;
+                    s.room = (int)room;
+                    s.kind = "door";
+                    s.door = doorSel;
+                    s.toZone = toZone;
+                    s.toRoom = toRoom;
+                    add_step(s);
+                    say("Door " + std::to_string(doorSel) + " will lead into room " + std::to_string(toZone) + "/"
+                        + std::to_string(toRoom) + ".");
+                }
+                ImGui::EndDisabled();
+                tooltip("Select a door, type a room (zone / room) and press Lead there.\n"
+                        "Ashley arrives where one of the game's own doors into that room puts him,\n"
+                        "so the room must have an entrance somewhere in the game. The door keeps its\n"
+                        "place, its lock and its look. Room numbers: the status bar shows the current one.");
+            }
+        }
+
+        ImGui::EndTabItem();
+    }
+
+    // --- music ---
+    bool musicTab = ImGui::BeginTabItem("Music");
+    tooltip("The music of the zone this room belongs to.");
+    if (musicTab) {
+        ImGui::SeparatorText("Zone music");
+        {
+            long current = 0;
+            read_num("zoneContext.musicId", &current);
+            static int music = -1;
+            static long musicZone = -1;
+            if (musicZone != zone) {
+                music = (int)current;
+                musicZone = zone;
+            }
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+            ImGui::InputInt("##music", &music);
+            music = music < 0 ? 0 : music > 255 ? 255 : music;
+            tooltip("The number of a music of the game (0: silence). The zone plays it in all its rooms.\n"
+                    "Another zone's number borrows that zone's music.");
             ImGui::SameLine();
-            ImGui::TextUnformatted("/");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-            ImGui::InputInt("##toroom", &toRoom, 0);
-            toZone = toZone < 0 ? 0 : toZone > 255 ? 255 : toZone;
-            toRoom = toRoom < 0 ? 0 : toRoom > 255 ? 255 : toRoom;
-            ImGui::SameLine();
-            if (ImGui::Button("Lead there")) {
+            ImGui::BeginDisabled(music == current);
+            if (ImGui::Button("Use for this zone")) {
                 for (size_t i = 0; i < steps.size(); ++i) {
-                    if (steps[i].kind == "door" && steps[i].zone == zone && steps[i].room == room
-                        && steps[i].door == doorSel) {
+                    if (steps[i].kind == "music" && steps[i].zone == zone) {
                         steps.erase(steps.begin() + i);
                         break;
                     }
                 }
                 Step s;
+                s.kind = "music";
                 s.zone = (int)zone;
-                s.room = (int)room;
-                s.kind = "door";
-                s.door = doorSel;
-                s.toZone = toZone;
-                s.toRoom = toRoom;
+                s.music = music;
                 add_step(s);
-                say("Door " + std::to_string(doorSel) + " will lead into room " + std::to_string(toZone) + "/"
-                    + std::to_string(toRoom) + ".");
+                say("Zone " + std::to_string(zone) + " will play music " + std::to_string(music) + ".");
             }
             ImGui::EndDisabled();
-            tooltip("Select a door, type a room (zone / room) and press Lead there.\n"
-                    "Ashley arrives where one of the game's own doors into that room puts him,\n"
-                    "so the room must have an entrance somewhere in the game. The door keeps its\n"
-                    "place, its lock and its look. Room numbers: the status bar shows the current one.");
+            ImGui::SameLine();
+            ImGui::TextDisabled("now %ld", current);
         }
+
+        ImGui::EndTabItem();
     }
 
-    // --- music ---
-    ImGui::SeparatorText("Zone music");
-    {
-        long current = 0;
-        read_num("zoneContext.musicId", &current);
-        static int music = -1;
-        static long musicZone = -1;
-        if (musicZone != zone) {
-            music = (int)current;
-            musicZone = zone;
-        }
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
-        ImGui::InputInt("##music", &music);
-        music = music < 0 ? 0 : music > 255 ? 255 : music;
-        tooltip("The number of a music of the game (0: silence). The zone plays it in all its rooms.\n"
-                "Another zone's number borrows that zone's music.");
-        ImGui::SameLine();
-        ImGui::BeginDisabled(music == current);
-        if (ImGui::Button("Use for this zone")) {
-            for (size_t i = 0; i < steps.size(); ++i) {
-                if (steps[i].kind == "music" && steps[i].zone == zone) {
-                    steps.erase(steps.begin() + i);
-                    break;
-                }
-            }
-            Step s;
-            s.kind = "music";
-            s.zone = (int)zone;
-            s.music = music;
-            add_step(s);
-            say("Zone " + std::to_string(zone) + " will play music " + std::to_string(music) + ".");
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::TextDisabled("now %ld", current);
-    }
-
-    // --- the recipe ---
-    ImGui::SeparatorText("Changes in this mod");
-    if (steps.empty()) {
-        empty_state("None yet. Remove or copy an object above, or add a model.");
-    }
-    int drop = -1;
-    for (size_t i = 0; i < steps.size(); ++i) {
-        ImGui::PushID((int)i);
-        if (ImGui::SmallButton("x")) {
-            drop = (int)i;
-        }
-        tooltip("Takes this change out of the mod.");
-        ImGui::SameLine();
-        Step& st = steps[i];
-        if (st.kind == "copy" || st.kind == "model") {
-            bool open = ImGui::TreeNodeEx("##piece", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", step_text(st).c_str());
-            tooltip("Open to move or turn this piece. Then Apply now shows it in the room.");
-            if (open) {
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-                if (ImGui::DragInt3("Place", st.at, 2.0f, -32000, 32000)) {
-                    dirty = true;
-                }
-                tooltip("x, y, z of the piece's bottom centre (a tile is 128; y goes up as it gets\n"
-                        "more negative). Drag a field, or double-click it to type.\n"
-                        "Ctrl+click a field to type a value too.");
-                ImGui::SameLine();
-                ImGui::BeginDisabled(!haveAshley);
-                if (ImGui::SmallButton("To Ashley")) {
-                    for (int k = 0; k < 3; ++k) {
-                        st.at[k] = at[k];
-                    }
-                    dirty = true;
-                }
-                ImGui::EndDisabled();
-                tooltip("Puts the piece's bottom centre at Ashley's feet.");
-                static const char* const turns[] = { "0", "90", "180", "270" };
-                int t = st.turn / 90;
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-                if (ImGui::Combo("Turn (degrees)", &t, turns, 4)) {
-                    st.turn = t * 90;
-                    dirty = true;
-                }
-                int c = st.collision == "solid" ? 1 : st.collision == "none" ? 2 : 0;
-                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-                if (ImGui::Combo("Collision##piece", &c, kCollisionLabels, 3)) {
-                    st.collision = kCollisionModes[c];
-                    dirty = true;
-                }
-                ImGui::TreePop();
-            }
-        } else {
-            ImGui::TextUnformatted(step_text(st).c_str());
-        }
-        ImGui::PopID();
-    }
-    if (drop >= 0) {
-        steps.erase(steps.begin() + drop);
-        dirty = true;
-    }
+    ImGui::EndTabBar();
     ImGui::End();
 }
 
