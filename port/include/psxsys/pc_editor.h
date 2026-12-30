@@ -54,6 +54,10 @@ typedef struct PcEditorHost {
      * picture pixels, kind 0 flat, 1 textured, 2 sprite). */
     void (*wire_enable)(int on);
     const int16_t* (*wire_edges)(int* count);
+    /* The disc image the game runs from, and its --mod folder (NULL: none):
+     * the Room builder builds mods from that disc. */
+    const char* disc_path;
+    const char* mod_dir;
 } PcEditorHost;
 
 /* Free camera: called by the game when it builds its view (146C.c

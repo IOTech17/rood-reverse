@@ -22,7 +22,8 @@ shared: whoever plays it builds it from their own disc. MOD.json:
 - "add": objects of any room ({"from": "9/0", "objects": [...]}) or a
   model of your own ({"gltf": "statue.glb"}, a path next to MOD.json; see
   gltfimport.py), placed after the room's own and moved by "offset"
-  (game units: 128 = one floor tile; y points down). Objects from
+  (game units: 128 = one floor tile; y points down), or with "at": [x, y, z]
+  put with their bottom centre at that point (plus "offset" if given). Objects from
   another zone bring their textures: the tool copies the texels and
   palettes they use into free space of this zone's textures and adds them
   to its zone file (MAP/ZONEnnn.ZND).
@@ -424,20 +425,30 @@ def build(recipe, out_dir, disc, base_dir="."):
                 p["verts"] = [p["verts"][0]] * len(p["verts"])
         for add in entry.get("add", []):
             if "gltf" in add:
-                path = os.path.join(base_dir, add["gltf"])
-                objects += gltfimport.build_objects(path, dst, add.get("offset", (0, 0, 0)))
-                continue
-            sz, sr = parse_room(add["from"])
-            src = zone(sz)
-            src_objects = mpdgeom.parse(geometry(src.room_file(sr)[1]))
-            for i in add["objects"]:
-                if not 0 <= i < len(src_objects):
-                    raise ValueError("room %s has objects 0-%d (object %d)" % (add["from"], len(src_objects) - 1, i))
-                obj = copy.deepcopy(src_objects[i])
-                shift(obj, add.get("offset", (0, 0, 0)))
-                if sz != z:
-                    move_textures(obj["polys"], src, dst)
-                objects.append(obj)
+                new = gltfimport.build_objects(os.path.join(base_dir, add["gltf"]), dst, (0, 0, 0))
+            else:
+                sz, sr = parse_room(add["from"])
+                src = zone(sz)
+                src_objects = mpdgeom.parse(geometry(src.room_file(sr)[1]))
+                new = []
+                for i in add["objects"]:
+                    if not 0 <= i < len(src_objects):
+                        raise ValueError("room %s has objects 0-%d (object %d)"
+                                         % (add["from"], len(src_objects) - 1, i))
+                    obj = copy.deepcopy(src_objects[i])
+                    if sz != z:
+                        move_textures(obj["polys"], src, dst)
+                    new.append(obj)
+            offset = list(add.get("offset", (0, 0, 0)))
+            if "at" in add:  # their bottom centre goes there
+                vs = [[a + b for a, b in zip(v, o["pos"])] for o in new for p in o["polys"] for v in p["verts"]]
+                if vs:
+                    centre = ((min(v[0] for v in vs) + max(v[0] for v in vs)) // 2, max(v[1] for v in vs),
+                              (min(v[2] for v in vs) + max(v[2] for v in vs)) // 2)
+                    offset = [a + o - c for a, o, c in zip(add["at"], offset, centre)]
+            for obj in new:
+                shift(obj, offset)
+            objects += new
         if len(objects) > 255:
             raise ValueError("room %s would have %d objects (255 at most)" % (entry["room"], len(objects)))
         total = sum(len(o["polys"]) for o in objects)
@@ -469,7 +480,7 @@ def list_objects(disc, z, r):
     name, mpd = space.room_file(r)
     print("room %d/%d (MAP/%s)" % (z, r, name))
     for i, o in enumerate(mpdgeom.parse(geometry(mpd))):
-        vs = [v for p in o["polys"] for v in p["verts"]]
+        vs = [[a + b for a, b in zip(v, o["pos"])] for p in o["polys"] for v in p["verts"]]
         if not vs:
             print("%3d  empty" % i)
             continue

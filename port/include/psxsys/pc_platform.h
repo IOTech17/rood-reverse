@@ -22,6 +22,10 @@
  * variable holding a host pointer or handle must be PC_HOST. */
 #define PC_HOST __attribute__((section("pc_host")))
 
+/* The disc image the game reads and the --mod folder (NULL: none). */
+extern const char* pc_disc_path;
+extern const char* pc_mod_dir;
+
 /* For port functions that can be live on the game stack while a save state
  * is written (the call chain game -> VSync -> present hook -> state.c, and
  * game_main below the game). The stack protector's canary is random per

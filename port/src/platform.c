@@ -308,6 +308,10 @@ static void usage(const char* argv0)
         argv0);
 }
 
+/* For the editor (pc_platform.h). */
+PC_HOST const char* pc_disc_path;
+PC_HOST const char* pc_mod_dir;
+
 static PC_HOST long maxFrames;   /* 0 = run until the game exits */
 
 /* --press / --press-file: scripted button presses for automated tests.
@@ -768,6 +772,8 @@ int main(int argc, char** argv)
     if (disc == NULL || *disc == '\0') {
         disc = DEFAULT_DISC;
     }
+    pc_disc_path = disc;
+    pc_mod_dir = modDir;
 
     install_crash_handler();
     pc_log("Vagrant Story PC: starting");

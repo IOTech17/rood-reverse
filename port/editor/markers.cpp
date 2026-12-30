@@ -395,6 +395,11 @@ void draw_light(const PcEditorHost& host, ImDrawList* dl, ImVec2 origin, ImVec2 
 
 } // namespace
 
+bool scene_project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy)
+{
+    return project(host, x, y, z, sx, sy);
+}
+
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy)
 {
     char p[48];

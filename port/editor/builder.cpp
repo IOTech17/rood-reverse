@@ -1,0 +1,1033 @@
+// Room builder: the current room's 3D objects and a mod recipe to change
+// rooms with (port/tools/modbuild.py): remove an object, copy objects from
+// any room, import a model of your own. The recipe (mod.json in the mod
+// folder) holds no game data; Build makes the game files from the player's
+// disc into the folder's "game" subfolder, and "Play with this mod" restarts
+// the game with --mod on it.
+//
+// The objects are read from the room the game loaded
+// (vs_battle_roomData.geometrySection: count, 64-byte objects, meshes; see
+// src/BATTLE/BATTLE.PRG/2EA3C.h) and the selected one is outlined on the
+// Game panel with the game's camera.
+
+#include "editor_internal.h"
+
+#include "imgui.h"
+
+#include <SDL3/SDL.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace ed {
+
+const char* const kBuilder = "Room builder";
+
+namespace {
+
+// --- the recipe ---------------------------------------------------------------
+
+struct Step {
+    int zone = 0, room = 0;    // the room it changes
+    std::string kind;          // "remove", "copy", "model"
+    int object = 0;            // remove
+    int fromZone = 0, fromRoom = 0;
+    std::vector<int> objects;  // copy
+    std::string model;         // model: path (relative to the mod folder, or absolute)
+    int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
+};
+
+std::vector<Step> steps;
+std::string modDir;
+char modDirEdit[512];
+bool loaded, dirty;
+std::string message;
+bool messageBad;
+
+void say(const std::string& text, bool bad = false)
+{
+    message = text;
+    messageBad = bad;
+}
+
+std::string default_mod_dir()
+{
+    char* pref = SDL_GetPrefPath("rood-reverse", "vagrantstory");
+    std::string d = pref != nullptr ? std::string(pref) + "mods/my-mod" : "my-mod";
+    SDL_free(pref);
+    return d;
+}
+
+bool make_dirs(const std::string& path)
+{
+    for (size_t i = 1; i <= path.size(); ++i) {
+        if (i == path.size() || path[i] == '/') {
+            std::string p = path.substr(0, i);
+            if (mkdir(p.c_str(), 0755) != 0 && errno != EEXIST) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::string json_string(const std::string& s)
+{
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') {
+            out += '\\';
+        }
+        out += c;
+    }
+    return out + "\"";
+}
+
+bool save_recipe()
+{
+    if (!make_dirs(modDir)) {
+        say("Cannot create the folder " + modDir, true);
+        return false;
+    }
+    std::vector<std::pair<int, int>> rooms;
+    for (const Step& s : steps) {
+        std::pair<int, int> r(s.zone, s.room);
+        bool seen = false;
+        for (auto& q : rooms) {
+            seen |= q == r;
+        }
+        if (!seen) {
+            rooms.push_back(r);
+        }
+    }
+    std::string j = "{\"name\": \"Made with the Room builder\",\n \"rooms\": [";
+    for (size_t ri = 0; ri < rooms.size(); ++ri) {
+        char head[64];
+        snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
+        j += head;
+        std::string removes, adds;
+        for (const Step& s : steps) {
+            if (s.zone != rooms[ri].first || s.room != rooms[ri].second) {
+                continue;
+            }
+            char b[160];
+            if (s.kind == "remove") {
+                snprintf(b, sizeof b, "%s%d", removes.empty() ? "" : ", ", s.object);
+                removes += b;
+                continue;
+            }
+            std::string a = adds.empty() ? "\n    {" : ",\n    {";
+            if (s.kind == "copy") {
+                snprintf(b, sizeof b, "\"from\": \"%d/%d\", \"objects\": [", s.fromZone, s.fromRoom);
+                a += b;
+                for (size_t k = 0; k < s.objects.size(); ++k) {
+                    a += (k ? ", " : "") + std::to_string(s.objects[k]);
+                }
+                a += "]";
+            } else {
+                a += "\"gltf\": " + json_string(s.model);
+            }
+            snprintf(b, sizeof b, ", \"at\": [%d, %d, %d]}", s.at[0], s.at[1], s.at[2]);
+            adds += a + b;
+        }
+        if (!removes.empty()) {
+            j += ", \"remove\": [" + removes + "]";
+        }
+        if (!adds.empty()) {
+            j += ", \"add\": [" + adds + "]";
+        }
+        j += "}";
+    }
+    j += "\n ]}\n";
+    std::string path = modDir + "/mod.json";
+    FILE* f = fopen(path.c_str(), "w");
+    if (f == nullptr) {
+        say("Cannot write " + path, true);
+        return false;
+    }
+    fputs(j.c_str(), f);
+    fclose(f);
+    dirty = false;
+    return true;
+}
+
+// A small JSON reader, enough for mod.json.
+struct Json {
+    enum { NUL, NUM, STR, ARR, OBJ } type = NUL;
+    double num = 0;
+    std::string str;
+    std::vector<Json> items;
+    std::vector<std::string> keys; // OBJ: items[i] is keys[i]'s value
+    const Json* get(const char* k) const
+    {
+        for (size_t i = 0; i < keys.size(); ++i) {
+            if (keys[i] == k) {
+                return &items[i];
+            }
+        }
+        return nullptr;
+    }
+};
+
+bool parse(const char*& p, Json& out)
+{
+    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') {
+        ++p;
+    }
+    if (*p == '{' || *p == '[') {
+        bool obj = *p++ == '{';
+        out.type = obj ? Json::OBJ : Json::ARR;
+        for (;;) {
+            while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',') {
+                ++p;
+            }
+            if (*p == (obj ? '}' : ']')) {
+                ++p;
+                return true;
+            }
+            if (obj) {
+                Json key;
+                if (!parse(p, key) || key.type != Json::STR) {
+                    return false;
+                }
+                while (*p == ' ' || *p == ':') {
+                    ++p;
+                }
+                out.keys.push_back(key.str);
+            }
+            out.items.emplace_back();
+            if (!parse(p, out.items.back())) {
+                return false;
+            }
+        }
+    }
+    if (*p == '"') {
+        out.type = Json::STR;
+        for (++p; *p && *p != '"'; ++p) {
+            if (*p == '\\' && p[1]) {
+                ++p;
+            }
+            out.str += *p;
+        }
+        if (*p != '"') {
+            return false;
+        }
+        ++p;
+        return true;
+    }
+    char* end;
+    out.num = strtod(p, &end);
+    if (end == p) {
+        return false;
+    }
+    out.type = Json::NUM;
+    p = end;
+    return true;
+}
+
+bool room_of(const Json* j, int* z, int* r) { return j != nullptr && sscanf(j->str.c_str(), "%d/%d", z, r) == 2; }
+
+void load_recipe()
+{
+    steps.clear();
+    dirty = false;
+    FILE* f = fopen((modDir + "/mod.json").c_str(), "r");
+    if (f == nullptr) {
+        return;
+    }
+    std::string text;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+        text.append(buf, n);
+    }
+    fclose(f);
+    Json root;
+    const char* p = text.c_str();
+    const Json* rooms;
+    if (!parse(p, root) || (rooms = root.get("rooms")) == nullptr) {
+        say("mod.json in this folder could not be read", true);
+        return;
+    }
+    for (const Json& room : rooms->items) {
+        Step base;
+        if (!room_of(room.get("room"), &base.zone, &base.room)) {
+            continue;
+        }
+        if (const Json* rm = room.get("remove")) {
+            for (const Json& i : rm->items) {
+                Step s = base;
+                s.kind = "remove";
+                s.object = (int)i.num;
+                steps.push_back(s);
+            }
+        }
+        if (const Json* add = room.get("add")) {
+            for (const Json& a : add->items) {
+                Step s = base;
+                if (const Json* g = a.get("gltf")) {
+                    s.kind = "model";
+                    s.model = g->str;
+                } else if (room_of(a.get("from"), &s.fromZone, &s.fromRoom) && a.get("objects")) {
+                    s.kind = "copy";
+                    for (const Json& o : a.get("objects")->items) {
+                        s.objects.push_back((int)o.num);
+                    }
+                } else {
+                    continue;
+                }
+                if (const Json* at = a.get("at")) {
+                    for (int k = 0; k < 3 && k < (int)at->items.size(); ++k) {
+                        s.at[k] = (int)at->items[k].num;
+                    }
+                }
+                steps.push_back(s);
+            }
+        }
+    }
+}
+
+void open_folder(const std::string& dir)
+{
+    modDir = dir;
+    snprintf(modDirEdit, sizeof modDirEdit, "%s", dir.c_str());
+    load_recipe();
+    loaded = true;
+}
+
+// --- building -----------------------------------------------------------------
+
+std::mutex jobLock;
+std::string jobLog;
+std::atomic<int> jobState { 0 }; // 0 none, 1 running, 2 done, 3 failed
+
+std::string quoted(const std::string& s)
+{
+    std::string out = "'";
+    for (char c : s) {
+        out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    }
+    return out + "'";
+}
+
+std::string tool_path()
+{
+    if (const char* env = SDL_getenv("VS_MODBUILD")) {
+        return env;
+    }
+    const char* base = SDL_GetBasePath();
+    std::string b = base != nullptr ? base : "./";
+    for (const char* rel : { "../port/tools/modbuild.py", "tools/modbuild.py", "../tools/modbuild.py" }) {
+        if (access((b + rel).c_str(), R_OK) == 0) {
+            return b + rel;
+        }
+    }
+    return "";
+}
+
+void start_build(const PcEditorHost& host)
+{
+    if (jobState == 1 || !save_recipe()) {
+        return;
+    }
+    std::string tool = tool_path();
+    if (tool.empty()) {
+        say("modbuild.py was not found next to the game (set VS_MODBUILD to its path)", true);
+        return;
+    }
+    std::string out = modDir + "/game";
+    for (const char* sub : { "/MAP" }) { // files of an earlier build: some may be gone now
+        std::string d = out + sub;
+        if (SDL_PathInfo info; SDL_GetPathInfo(d.c_str(), &info)) {
+            int count = 0;
+            char** names = SDL_GlobDirectory(d.c_str(), "*", 0, &count);
+            for (int i = 0; names != nullptr && i < count; ++i) {
+                remove((d + "/" + names[i]).c_str());
+            }
+            SDL_free(names);
+        }
+    }
+    std::string cmd = "python3 " + quoted(tool) + " build " + quoted(modDir + "/mod.json") + " " + quoted(out);
+    if (host.disc_path != nullptr) {
+        cmd += " --disc " + quoted(host.disc_path);
+    }
+    cmd += " 2>&1";
+    jobState = 1;
+    {
+        std::lock_guard<std::mutex> g(jobLock);
+        jobLog.clear();
+    }
+    // Detached: a std::thread still joinable when the library unloads at exit
+    // aborts the game (std::terminate).
+    std::thread([cmd]() {
+        FILE* p = popen(cmd.c_str(), "r");
+        if (p == nullptr) {
+            jobState = 3;
+            return;
+        }
+        char line[512];
+        while (fgets(line, sizeof line, p) != nullptr) {
+            std::lock_guard<std::mutex> g(jobLock);
+            jobLog += line;
+        }
+        jobState = pclose(p) == 0 ? 2 : 3;
+    }).detach();
+}
+
+// Restarts the game with --mod on the built files (and the editor open).
+void restart_with_mod()
+{
+    std::vector<std::string> args;
+    FILE* f = fopen("/proc/self/cmdline", "rb");
+    if (f != nullptr) {
+        std::string a;
+        int c;
+        while ((c = fgetc(f)) != EOF) {
+            if (c == 0) {
+                args.push_back(a);
+                a.clear();
+            } else {
+                a += (char)c;
+            }
+        }
+        fclose(f);
+    }
+    std::vector<std::string> keep;
+    bool editor = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        // A save state would bring the old room back: the mod's rooms load
+        // as the game enters them.
+        int skip = args[i] == "--mod" || args[i] == "--load-state" ? 1
+            : args[i] == "--load-state-at" || args[i] == "--save-state-at" ? 2 : 0;
+        if (skip > 0 && i + skip < args.size()) {
+            i += skip;
+            continue;
+        }
+        editor |= args[i] == "--editor";
+        keep.push_back(args[i]);
+    }
+    if (keep.empty()) {
+        keep.push_back("vagrantstory");
+    }
+    keep.push_back("--mod");
+    keep.push_back(modDir + "/game");
+    if (!editor) {
+        keep.push_back("--editor");
+    }
+    std::vector<char*> argv;
+    for (std::string& s : keep) {
+        argv.push_back(&s[0]);
+    }
+    argv.push_back(nullptr);
+    SDL_unsetenv_unsafe("VS_EDITOR_BUILDER_TEST"); // QA: the restarted game must not run it again
+    execv("/proc/self/exe", argv.data());
+    say(std::string("Could not restart the game: ") + strerror(errno), true);
+}
+
+// --- the room's objects ---------------------------------------------------------
+
+struct GeoObject {
+    int flags = 0, polys = 0;
+    int lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
+};
+
+uintptr_t geometry(int* count)
+{
+    Location loc;
+    if (!resolve_path("vs_battle_roomData.geometrySection*", &loc) || loc.addr == 0 || !readable(loc.addr, 4)) {
+        return 0;
+    }
+    int n = *(const int*)loc.addr;
+    if (n <= 0 || n > 255 || !readable(loc.addr, 4 + 64 * (size_t)n)) {
+        return 0;
+    }
+    *count = n;
+    return loc.addr;
+}
+
+// Calls f(corners, n) for each polygon of object i (world positions).
+template <class F> bool polygons(uintptr_t base, int i, F f)
+{
+    const unsigned char* o = (const unsigned char*)base + 4 + 64 * i;
+    int flags, pos[3];
+    uint32_t mesh;
+    memcpy(&flags, o, 2);
+    flags &= 0xFFFF;
+    memcpy(pos, o + 4, 12);
+    memcpy(&mesh, o + 28, 4);
+    uintptr_t m = base + mesh;
+    if (!readable(m, 8)) {
+        return false;
+    }
+    uint32_t tc = ((const uint32_t*)m)[0] & 0xFFFF, qc = ((const uint32_t*)m)[1] & 0xFFFF;
+    if (!readable(m, 8 + tc * 32 + qc * 40)) {
+        return false;
+    }
+    int scale = flags & 0x800 ? 1 : 8;
+    const unsigned char* p = (const unsigned char*)m + 8;
+    for (uint32_t k = 0; k < tc + qc; ++k) {
+        bool quad = k >= tc;
+        int16_t v0[3];
+        memcpy(v0, p, 6);
+        int c[4][3];
+        const signed char* d = (const signed char*)p + 6;
+        for (int a = 0; a < 3; ++a) {
+            c[0][a] = v0[a] + pos[a];
+            c[1][a] = v0[a] + d[a] * scale + pos[a];
+            c[2][a] = v0[a] + d[3 + a] * scale + pos[a];
+            c[3][a] = quad ? v0[a] + ((const signed char*)p)[0x20 + a] * scale + pos[a] : 0;
+        }
+        f(c, quad ? 4 : 3);
+        p += quad ? 40 : 32;
+    }
+    return true;
+}
+
+GeoObject describe(uintptr_t base, int i)
+{
+    GeoObject g;
+    memcpy(&g.flags, (const unsigned char*)base + 4 + 64 * i, 2);
+    g.flags &= 0xFFFF;
+    bool first = true;
+    polygons(base, i, [&](int c[4][3], int n) {
+        ++g.polys;
+        for (int v = 0; v < n; ++v) {
+            for (int a = 0; a < 3; ++a) {
+                if (first || c[v][a] < g.lo[a]) {
+                    g.lo[a] = c[v][a];
+                }
+                if (first || c[v][a] > g.hi[a]) {
+                    g.hi[a] = c[v][a];
+                }
+            }
+            first = false;
+        }
+    });
+    return g;
+}
+
+int selected = -1, hovered = -1; // QA: VS_EDITOR_BUILDER_SELECT=N selects object N
+long selZone = -1, selRoom = -1; // the room selected was picked in
+int fromZone = 9, fromRoom = 0;
+char fromObjects[64] = "";
+char modelPath[512] = "";
+
+bool ashley_at(int at[3])
+{
+    std::vector<SceneObject> s;
+    scene_collect(s);
+    for (const SceneObject& o : s) {
+        if (o.kind == SK_ACTOR && o.label == "Ashley") {
+            at[0] = o.x;
+            at[1] = o.y;
+            at[2] = o.z;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool current_room(long* z, long* r) { return read_num("vs_battle_spawnPoint.zndId", z) && read_num("vs_battle_spawnPoint.mpdId", r); }
+
+std::vector<int> parse_list(const char* s)
+{
+    std::vector<int> out;
+    const char* p = s;
+    while (*p) {
+        char* end;
+        long a = strtol(p, &end, 10);
+        if (end == p) {
+            ++p;
+            continue;
+        }
+        long b = a;
+        p = end;
+        if (*p == '-') {
+            b = strtol(p + 1, &end, 10);
+            p = end;
+        }
+        for (long i = a; i <= b && out.size() < 255; ++i) {
+            out.push_back((int)i);
+        }
+    }
+    return out;
+}
+
+bool is_removed(long z, long r, int i)
+{
+    for (const Step& s : steps) {
+        if (s.kind == "remove" && s.zone == z && s.room == r && s.object == i) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void add_step(const Step& s)
+{
+    steps.push_back(s);
+    dirty = true;
+}
+
+std::string step_text(const Step& s)
+{
+    char b[600];
+    if (s.kind == "remove") {
+        snprintf(b, sizeof b, "Room %d/%d: remove object %d", s.zone, s.room, s.object);
+    } else if (s.kind == "copy") {
+        std::string list;
+        for (size_t k = 0; k < s.objects.size(); ++k) {
+            list += (k ? ", " : "") + std::to_string(s.objects[k]);
+        }
+        snprintf(b, sizeof b, "Room %d/%d: copy object%s %s of room %d/%d to %d, %d, %d", s.zone, s.room,
+            s.objects.size() > 1 ? "s" : "", list.c_str(), s.fromZone, s.fromRoom, s.at[0], s.at[1], s.at[2]);
+    } else {
+        const char* name = strrchr(s.model.c_str(), '/');
+        snprintf(b, sizeof b, "Room %d/%d: model %s at %d, %d, %d", s.zone, s.room, name ? name + 1 : s.model.c_str(),
+            s.at[0], s.at[1], s.at[2]);
+    }
+    return b;
+}
+
+// A model from outside the mod folder: a .glb is copied in, so the mod
+// carries it; a .gltf (several files) is kept where it is.
+std::string adopt_model(const std::string& path)
+{
+    if (path.size() < 4 || path.compare(path.size() - 4, 4, ".glb") != 0 || path.rfind(modDir + "/", 0) == 0) {
+        return path;
+    }
+    const char* name = strrchr(path.c_str(), '/');
+    std::string rel = std::string("models/") + (name ? name + 1 : path.c_str());
+    FILE* in = fopen(path.c_str(), "rb");
+    if (in == nullptr || !make_dirs(modDir + "/models")) {
+        if (in != nullptr) {
+            fclose(in);
+        }
+        return path;
+    }
+    FILE* out = fopen((modDir + "/" + rel).c_str(), "wb");
+    char buf[65536];
+    size_t n;
+    while (out != nullptr && (n = fread(buf, 1, sizeof buf, in)) > 0) {
+        fwrite(buf, 1, n, out);
+    }
+    fclose(in);
+    if (out == nullptr) {
+        return path;
+    }
+    fclose(out);
+    return rel;
+}
+
+void status_line(const PcEditorHost& host)
+{
+    std::string built = modDir + "/game";
+    bool playing = host.mod_dir != nullptr && built == host.mod_dir;
+    int st = jobState;
+    const char* text;
+    ImVec4 colour(0.6f, 0.62f, 0.66f, 1);
+    if (st == 1) {
+        text = "Building...";
+    } else if (st == 3) {
+        text = "The build failed: see the messages below.";
+        colour = ImVec4(0.95f, 0.45f, 0.4f, 1);
+    } else if (dirty) {
+        text = "Changes not saved yet.";
+        colour = ImVec4(0.95f, 0.75f, 0.35f, 1);
+    } else if (st == 2) {
+        text = playing ? "Built. Restart to see the newest build." : "Built. Press Play to try it.";
+        colour = ImVec4(0.45f, 0.8f, 0.5f, 1);
+    } else if (playing) {
+        text = "The game runs with this mod.";
+        colour = ImVec4(0.45f, 0.8f, 0.5f, 1);
+    } else {
+        text = steps.empty() ? "No changes yet." : "Saved, not built yet.";
+    }
+    ImGui::TextColored(colour, "%s", text);
+}
+
+// QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;copy:Z/R:LIST;model:PATH;build;play"
+// runs those buttons once in the first room, in order (build waits for the
+// build to end before the next token).
+void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
+{
+    static const char* env = SDL_getenv("VS_EDITOR_BUILDER_TEST");
+    static std::vector<std::string> tokens;
+    static bool parsed;
+    if (env == nullptr || zone <= 0) {
+        return;
+    }
+    if (!parsed) {
+        std::string t;
+        for (const char* p = env;; ++p) {
+            if (*p == ';' || *p == '\0') {
+                if (!t.empty()) {
+                    tokens.push_back(t);
+                }
+                t.clear();
+                if (*p == '\0') {
+                    break;
+                }
+            } else {
+                t += *p;
+            }
+        }
+        parsed = true;
+    }
+    if (tokens.empty() || jobState == 1) {
+        return;
+    }
+    std::string t = tokens.front();
+    tokens.erase(tokens.begin());
+    Step s;
+    s.zone = (int)zone;
+    s.room = (int)room;
+    memcpy(s.at, at, sizeof s.at);
+    if (t.rfind("dir:", 0) == 0) {
+        open_folder(t.substr(4));
+    } else if (t.rfind("remove:", 0) == 0) {
+        s.kind = "remove";
+        s.object = atoi(t.c_str() + 7);
+        add_step(s);
+    } else if (t.rfind("copy:", 0) == 0 && sscanf(t.c_str() + 5, "%d/%d", &s.fromZone, &s.fromRoom) == 2) {
+        s.kind = "copy";
+        s.objects = parse_list(strchr(t.c_str() + 5, ':') ? strchr(t.c_str() + 5, ':') + 1 : "");
+        add_step(s);
+    } else if (t.rfind("model:", 0) == 0) {
+        s.kind = "model";
+        s.model = adopt_model(t.substr(6));
+        add_step(s);
+    } else if (t == "build") {
+        start_build(host);
+    } else if (t == "play" && jobState == 2) {
+        restart_with_mod();
+    }
+    SDL_Log("builder test: %s (%s)", t.c_str(), message.c_str());
+}
+
+} // namespace
+
+void builder_window(bool* show, const PcEditorHost& host)
+{
+    if (!*show) {
+        return;
+    }
+    if (!loaded) {
+        std::string d = default_mod_dir();
+        if (host.mod_dir != nullptr) { // playing a built mod: open its recipe
+            std::string m = host.mod_dir;
+            if (m.size() > 5 && m.compare(m.size() - 5, 5, "/game") == 0) {
+                d = m.substr(0, m.size() - 5);
+            }
+        }
+        open_folder(d);
+    }
+    if (!ImGui::Begin(kBuilder, show)) {
+        ImGui::End();
+        return;
+    }
+    long zone = -1, room = -1;
+    bool inRoom = current_room(&zone, &room);
+    int count = 0;
+    uintptr_t base = inRoom ? geometry(&count) : 0;
+    static bool testSelect = SDL_getenv("VS_EDITOR_BUILDER_SELECT") != nullptr;
+    if (selZone != zone || selRoom != room) {
+        selected = -1;
+        selZone = zone;
+        selRoom = room;
+    }
+    if (testSelect && base != 0 && zone > 0) { // QA: in the first real room
+        selected = atoi(SDL_getenv("VS_EDITOR_BUILDER_SELECT"));
+        testSelect = false;
+    }
+    hovered = -1;
+
+    // --- the mod ---
+    ImGui::SeparatorText("Mod");
+    ImGui::SetNextItemWidth(-90);
+    if (ImGui::InputText("##folder", modDirEdit, sizeof modDirEdit, ImGuiInputTextFlags_EnterReturnsTrue)) {
+        open_folder(modDirEdit);
+    }
+    tooltip("The mod's folder: its recipe (mod.json) and your models.\n"
+            "Share the folder without its \"game\" subfolder: whoever plays it builds it from their own disc.\n"
+            "Type another folder and press Enter to open it.");
+    ImGui::SameLine();
+    if (ImGui::Button("Open", ImVec2(-1, 0))) {
+        open_folder(modDirEdit);
+    }
+    tooltip("Opens the folder typed on the left (a new folder starts an empty mod).");
+    status_line(host);
+    bool running = jobState == 1;
+    ImGui::BeginDisabled(!dirty);
+    if (ImGui::Button("Save")) {
+        if (save_recipe()) {
+            say("Saved " + modDir + "/mod.json");
+        }
+    }
+    ImGui::EndDisabled();
+    tooltip("Writes the recipe (mod.json) into the mod folder.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(running || steps.empty());
+    if (ImGui::Button("Build")) {
+        start_build(host);
+    }
+    ImGui::EndDisabled();
+    tooltip("Saves, then makes the game files from your disc into the folder's \"game\" subfolder.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(jobState != 2);
+    if (ImGui::Button("Play with this mod")) {
+        ImGui::OpenPopup("Restart with the mod?");
+    }
+    ImGui::EndDisabled();
+    tooltip("Restarts the game with the built mod (the editor opens again).");
+    if (ImGui::BeginPopupModal("Restart with the mod?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("The game restarts at the title screen with this mod.\n"
+                               "Progress since your last save is lost. Load your save to go back.");
+        ImGui::Spacing();
+        if (ImGui::Button("Restart now")) {
+            restart_with_mod();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    if (!message.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(messageBad ? ImVec4(0.95f, 0.45f, 0.4f, 1) : ImVec4(0.6f, 0.62f, 0.66f, 1), "%s",
+            message.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    {
+        std::lock_guard<std::mutex> g(jobLock);
+        if (!jobLog.empty() && ImGui::TreeNodeEx("Build messages", jobState == 3 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+            if (ImFont* f = mono_font()) {
+                ImGui::PushFont(f, 0);
+            }
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextUnformatted(jobLog.c_str());
+            ImGui::PopTextWrapPos();
+            if (mono_font()) {
+                ImGui::PopFont();
+            }
+            ImGui::TreePop();
+        }
+    }
+
+    // --- this room ---
+    if (!inRoom || base == 0) {
+        ImGui::SeparatorText("This room");
+        empty_state("No room is loaded yet. Start or load a game: the room you are in shows here.");
+        ImGui::End();
+        return;
+    }
+    char title[64];
+    snprintf(title, sizeof title, "Room %ld/%ld: %d objects", zone, room, count);
+    ImGui::SeparatorText(title);
+    int at[3];
+    bool haveAshley = ashley_at(at);
+    if (haveAshley) {
+        test_steps(host, zone, room, at);
+    }
+    if (ImGui::BeginTable("##objects", 3,
+            ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable,
+            ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 8))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Object", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("Polygons", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("Size (tiles)");
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < count; ++i) {
+            GeoObject g = describe(base, i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            char label[32];
+            snprintf(label, sizeof label, "%d", i);
+            bool removed = is_removed(zone, room, i);
+            if (removed) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.55f, 0.58f, 1));
+            }
+            if (ImGui::Selectable(label, selected == i, ImGuiSelectableFlags_SpanAllColumns)) {
+                selected = selected == i ? -1 : i;
+            }
+            if (ImGui::IsItemHovered()) {
+                hovered = i;
+            }
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", g.polys);
+            ImGui::TableNextColumn();
+            if (g.polys == 0) {
+                ImGui::TextUnformatted("empty");
+            } else {
+                ImGui::Text("%.1f x %.1f x %.1f%s", (g.hi[0] - g.lo[0]) / 128.0, (g.hi[1] - g.lo[1]) / 128.0,
+                    (g.hi[2] - g.lo[2]) / 128.0, removed ? "  (removed by the mod)" : "");
+            }
+            if (removed) {
+                ImGui::PopStyleColor();
+            }
+        }
+        ImGui::EndTable();
+    }
+    if (selected >= count) {
+        selected = -1;
+    }
+    if (selected < 0) {
+        ImGui::TextDisabled("Select an object: it is outlined on the Game panel.");
+    } else {
+        ImGui::BeginDisabled(is_removed(zone, room, selected));
+        if (ImGui::Button("Remove from room")) {
+            Step s;
+            s.zone = (int)zone;
+            s.room = (int)room;
+            s.kind = "remove";
+            s.object = selected;
+            add_step(s);
+            say("Object " + std::to_string(selected) + " will be removed (Build, then Play to see it).");
+        }
+        ImGui::EndDisabled();
+        tooltip("The object is no longer drawn. Its collision (where Ashley can walk) stays.");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!haveAshley);
+        if (ImGui::Button("Copy to Ashley")) {
+            Step s;
+            s.zone = (int)zone;
+            s.room = (int)room;
+            s.kind = "copy";
+            s.fromZone = (int)zone;
+            s.fromRoom = (int)room;
+            s.objects = { selected };
+            memcpy(s.at, at, sizeof s.at);
+            add_step(s);
+            say("A copy of object " + std::to_string(selected) + " will stand where Ashley is now.");
+        }
+        ImGui::EndDisabled();
+        tooltip("Adds a copy of this object with its bottom centre at Ashley's feet.\nCopies are only seen: no collision yet.");
+    }
+
+    // --- add pieces ---
+    ImGui::SeparatorText("Add to this room");
+    if (!haveAshley) {
+        ImGui::TextDisabled("New pieces go where Ashley stands: walk into the room first.");
+    } else {
+        ImGui::TextDisabled("New pieces go where Ashley stands now (%d, %d, %d).", at[0], at[1], at[2]);
+    }
+    ImGui::TextUnformatted("From another room");
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+    ImGui::InputInt("Zone", &fromZone);
+    tooltip("The zone of the room to copy from (the status bar shows the current one).");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+    ImGui::InputInt("Room", &fromRoom);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+    ImGui::InputTextWithHint("Objects", "3, 4-6", fromObjects, sizeof fromObjects);
+    tooltip("Object numbers of that room, as this list shows them when you are there.\n"
+            "Pieces from another zone bring their textures along.");
+    ImGui::SameLine();
+    std::vector<int> list = parse_list(fromObjects);
+    ImGui::BeginDisabled(!haveAshley || list.empty() || fromZone < 0 || fromRoom < 0);
+    if (ImGui::Button("Add##copy")) {
+        Step s;
+        s.zone = (int)zone;
+        s.room = (int)room;
+        s.kind = "copy";
+        s.fromZone = fromZone;
+        s.fromRoom = fromRoom;
+        s.objects = list;
+        memcpy(s.at, at, sizeof s.at);
+        add_step(s);
+        say("Added: " + step_text(s));
+    }
+    ImGui::EndDisabled();
+    ImGui::TextUnformatted("Your own model");
+    ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 4);
+    ImGui::InputTextWithHint("##model", "/path/to/model.glb", modelPath, sizeof modelPath);
+    tooltip("A glTF model (.glb, or .gltf with its files). 1.0 = one floor tile, y up.\n"
+            "Its base colour texture (PNG) is reduced to 15 colours.\n"
+            "A .glb is copied into the mod folder so the mod carries it.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!haveAshley || modelPath[0] == '\0');
+    if (ImGui::Button("Add##model")) {
+        if (access(modelPath, R_OK) != 0) {
+            say(std::string("Cannot read ") + modelPath, true);
+        } else {
+            Step s;
+            s.zone = (int)zone;
+            s.room = (int)room;
+            s.kind = "model";
+            s.model = adopt_model(modelPath);
+            memcpy(s.at, at, sizeof s.at);
+            add_step(s);
+            say("Added: " + step_text(s));
+        }
+    }
+    ImGui::EndDisabled();
+
+    // --- the recipe ---
+    ImGui::SeparatorText("Changes in this mod");
+    if (steps.empty()) {
+        empty_state("None yet. Remove or copy an object above, or add a model.");
+    }
+    int drop = -1;
+    for (size_t i = 0; i < steps.size(); ++i) {
+        ImGui::PushID((int)i);
+        if (ImGui::SmallButton("x")) {
+            drop = (int)i;
+        }
+        tooltip("Takes this change out of the mod.");
+        ImGui::SameLine();
+        ImGui::TextUnformatted(step_text(steps[i]).c_str());
+        ImGui::PopID();
+    }
+    if (drop >= 0) {
+        steps.erase(steps.begin() + drop);
+        dirty = true;
+    }
+    ImGui::End();
+}
+
+void builder_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH)
+{
+    int i = hovered >= 0 ? hovered : selected;
+    int count = 0;
+    uintptr_t base = i >= 0 ? geometry(&count) : 0;
+    if (base == 0 || i >= count || gameW <= 0 || gameH <= 0) {
+        return;
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float kx = size.x / gameW, ky = size.y / gameH;
+    ImU32 colour = IM_COL32(255, 196, 64, 230);
+    dl->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    int drawn = 0;
+    polygons(base, i, [&](int c[4][3], int n) {
+        static const int tri[] = { 0, 1, 1, 2, 2, 0 }, quad[] = { 0, 1, 1, 3, 3, 2, 2, 0 };
+        const int* e = n == 4 ? quad : tri;
+        int edges = n == 4 ? 4 : 3;
+        if (++drawn > 4000) {
+            return;
+        }
+        for (int k = 0; k < edges; ++k) {
+            const int* a = c[e[k * 2]];
+            const int* b = c[e[k * 2 + 1]];
+            float ax, ay, bx, by;
+            if (scene_project(host, a[0], a[1], a[2], &ax, &ay) && scene_project(host, b[0], b[1], b[2], &bx, &by)) {
+                dl->AddLine(ImVec2(origin.x + ax * kx, origin.y + ay * ky), ImVec2(origin.x + bx * kx, origin.y + by * ky),
+                    colour, 1.5f);
+            }
+        }
+    });
+    dl->PopClipRect();
+}
+
+} // namespace ed

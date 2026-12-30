@@ -43,6 +43,7 @@ bool showInspector = true;
 bool resetLayout;
 bool showEdits = true;
 bool showRoom = true;
+bool showBuilder = true;
 bool showOutliner = true;
 bool showDetails = true;
 bool showHelp;     // Help > Quick start
@@ -84,19 +85,22 @@ void default_layout(ImGuiID dock)
     left = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Left, 0.18f, nullptr, &centre);
     right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.45f, nullptr, &centre);
     ImGuiID rightBottom;
-    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.42f, nullptr, &rightBottom);
+    ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.36f, nullptr, &rightBottom);
     ImGui::DockBuilderDockWindow(kGame, centre);
     // Tabs in this order; the everyday ones (Outliner, Display, Details) are
     // brought forward once the windows exist (focusDefaults).
     ImGui::DockBuilderDockWindow(ed::kOutliner, left);
 
+    // Top: view options, edits and the developer windows (memory); bottom:
+    // the everyday room windows, few enough for their tabs to fit.
     ImGui::DockBuilderDockWindow(kFrame, rightTop);
     ImGui::DockBuilderDockWindow(ed::kEdits, rightTop);
+    ImGui::DockBuilderDockWindow(ed::kInspector, rightTop);
+    ImGui::DockBuilderDockWindow(ed::kGlobals, rightTop);
+    ImGui::DockBuilderDockWindow(kVram, rightTop);
     ImGui::DockBuilderDockWindow(ed::kDetails, rightBottom);
+    ImGui::DockBuilderDockWindow(ed::kBuilder, rightBottom);
     ImGui::DockBuilderDockWindow(ed::kRoom, rightBottom);
-    ImGui::DockBuilderDockWindow(ed::kInspector, rightBottom);
-    ImGui::DockBuilderDockWindow(ed::kGlobals, rightBottom);
-    ImGui::DockBuilderDockWindow(kVram, rightBottom);
     ImGui::DockBuilderFinish(dock);
     focusDefaults = 8; // the windows must exist and be docked first
 }
@@ -131,6 +135,7 @@ void menu_bar()
         ImGui::MenuItem(ed::kInspector, nullptr, &showInspector);
         ImGui::MenuItem(ed::kEdits, nullptr, &showEdits);
         ImGui::MenuItem(ed::kRoom, nullptr, &showRoom);
+        ImGui::MenuItem(ed::kBuilder, nullptr, &showBuilder);
         ImGui::MenuItem(ed::kOutliner, nullptr, &showOutliner);
         ImGui::MenuItem(ed::kDetails, nullptr, &showDetails);
         ImGui::Separator();
@@ -352,6 +357,7 @@ void game_panel(uintptr_t game, int w, int h)
             if (!ed::pick_draw(host, origin, ImVec2(dw, dh), w, h)) {
                 ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
             }
+            ed::builder_draw(host, origin, ImVec2(dw, dh), w, h);
             ed::camera_input(hovered);
         }
     }
@@ -614,7 +620,7 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     status_bar();
     ImGuiID dock = ImGui::GetID("EditorDock");
     if (ImGui::DockBuilderGetNode(dock) == nullptr || resetLayout) {
-        showGame = showFrame = showVram = showGlobals = showInspector = showEdits = showRoom = true;
+        showGame = showFrame = showVram = showGlobals = showInspector = showEdits = showRoom = showBuilder = true;
         showOutliner = showDetails = true;
         default_layout(dock);
         resetLayout = false;
@@ -626,6 +632,7 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ed::inspector_windows(&showGlobals, &showInspector);
     ed::edits_window(&showEdits);
     ed::room_window(&showRoom, host);
+    ed::builder_window(&showBuilder, host);
     ed::outliner_window(&showOutliner);
     ed::details_window(&showDetails);
     help_window();

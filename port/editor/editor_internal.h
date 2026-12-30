@@ -149,6 +149,14 @@ extern const char* const kDetails;
 // Markers over the Game panel (markers.cpp).
 void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
 void markers_toggles();
+// World to game-picture pixels with the game's camera; false when behind it.
+bool scene_project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy);
+
+// Room builder (builder.cpp): the room's 3D objects, a mod recipe (remove,
+// copy from any room, import a model), build it and play it.
+void builder_window(bool* show, const PcEditorHost& host);
+void builder_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
+extern const char* const kBuilder;
 // QA: moves actor i to a game-picture point as a drag would.
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy);
 
