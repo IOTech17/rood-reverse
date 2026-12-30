@@ -48,6 +48,7 @@ struct Step {
     int door = 0, toZone = 0, toRoom = 0; // door: door index leads into room toZone/toRoom
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
+    int turn = 0;                      // copy, model: degrees, 0/90/180/270
 };
 
 const char* const kCollisionModes[] = { "surface", "solid", "none" };
@@ -168,6 +169,9 @@ bool save_recipe()
             adds += a + b;
             if (s.collision != "surface") {
                 adds += ", \"collision\": " + json_string(s.collision);
+            }
+            if (s.turn != 0) {
+                adds += ", \"turn\": " + std::to_string(s.turn);
             }
             adds += "}";
         }
@@ -376,6 +380,9 @@ void load_recipe()
                 }
                 if (const Json* c = a.get("collision")) {
                     s.collision = c->str;
+                }
+                if (const Json* t = a.get("turn")) {
+                    s.turn = ((int)t->num / 90 % 4 + 4) % 4 * 90;
                 }
                 if (const Json* at = a.get("at")) {
                     for (int k = 0; k < 3 && k < (int)at->items.size(); ++k) {
@@ -782,7 +789,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     spawncopy:N;door:I:Z/R;music:N;build;apply;play"
+//     spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -845,6 +852,18 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.tileX = at[0] / 128;
         s.tileZ = at[2] / 128;
         add_step(s);
+    } else if (t.rfind("turn:", 0) == 0 || t.rfind("place:", 0) == 0) { // the last piece
+        for (size_t i = steps.size(); i-- > 0;) {
+            if (steps[i].kind == "copy" || steps[i].kind == "model") {
+                if (t[0] == 't') {
+                    steps[i].turn = atoi(t.c_str() + 5);
+                } else {
+                    sscanf(t.c_str(), "place:%d:%d:%d", &steps[i].at[0], &steps[i].at[1], &steps[i].at[2]);
+                }
+                dirty = true;
+                break;
+            }
+        }
     } else if (t.rfind("door:", 0) == 0) { // door:I:Z/R
         s.kind = "door";
         if (sscanf(t.c_str(), "door:%d:%d/%d", &s.door, &s.toZone, &s.toRoom) == 3) {
@@ -1362,7 +1381,46 @@ void builder_window(bool* show, const PcEditorHost& host)
         }
         tooltip("Takes this change out of the mod.");
         ImGui::SameLine();
-        ImGui::TextUnformatted(step_text(steps[i]).c_str());
+        Step& st = steps[i];
+        if (st.kind == "copy" || st.kind == "model") {
+            bool open = ImGui::TreeNodeEx("##piece", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", step_text(st).c_str());
+            tooltip("Open to move or turn this piece. Then Apply now shows it in the room.");
+            if (open) {
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                if (ImGui::DragInt3("Place", st.at, 2.0f, -32000, 32000)) {
+                    dirty = true;
+                }
+                tooltip("x, y, z of the piece's bottom centre (a tile is 128; y goes up as it gets\n"
+                        "more negative). Drag a field, or double-click it to type.\n"
+                        "Ctrl+click a field to type a value too.");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!haveAshley);
+                if (ImGui::SmallButton("To Ashley")) {
+                    for (int k = 0; k < 3; ++k) {
+                        st.at[k] = at[k];
+                    }
+                    dirty = true;
+                }
+                ImGui::EndDisabled();
+                tooltip("Puts the piece's bottom centre at Ashley's feet.");
+                static const char* const turns[] = { "0", "90", "180", "270" };
+                int t = st.turn / 90;
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+                if (ImGui::Combo("Turn (degrees)", &t, turns, 4)) {
+                    st.turn = t * 90;
+                    dirty = true;
+                }
+                int c = st.collision == "solid" ? 1 : st.collision == "none" ? 2 : 0;
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                if (ImGui::Combo("Collision##piece", &c, kCollisionLabels, 3)) {
+                    st.collision = kCollisionModes[c];
+                    dirty = true;
+                }
+                ImGui::TreePop();
+            }
+        } else {
+            ImGui::TextUnformatted(step_text(st).c_str());
+        }
         ImGui::PopID();
     }
     if (drop >= 0) {

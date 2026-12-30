@@ -27,7 +27,8 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   "collision": "surface" (default: Ashley stands on their tops, their
   walls block up to their height; a blocked tile fully covered by their
   floor becomes walkable), "solid" (their whole footprint is wall) or
-  "none" (only seen).
+  "none" (only seen). "turn": 90, 180 or 270 turns the piece (degrees,
+  about the vertical axis) before it is placed.
 - "spawns": {"remove": [i], "copy": [{"index": i, "x": tx, "z": tz,
   "from": "Z/R"}]}: enemies and objects (crates, ...) of the room's spawn
   list, removed or copied to tile tx, tz (from another room of the same
@@ -710,6 +711,19 @@ def shift(obj, offset):
                 raise ValueError("an object moved out of the room's range")
 
 
+def turn(obj, quarters):
+    """Turns an object by quarter turns about the vertical axis (positions
+    and vertices both: no room object uses the stored rotation)."""
+    def r(x, z):
+        for _ in range(quarters % 4):
+            x, z = -z, x
+        return x, z
+    x, z = r(obj["pos"][0], obj["pos"][2])
+    obj["pos"] = (x, obj["pos"][1], z)
+    for p in obj["polys"]:
+        p["verts"] = [(lambda a: (a[0], y, a[1]))(r(vx, vz)) for vx, y, vz in p["verts"]]
+
+
 def build(recipe, out_dir, disc, base_dir="."):
     zones = {}
 
@@ -750,6 +764,10 @@ def build(recipe, out_dir, disc, base_dir="."):
                     if sz != z:
                         move_textures(obj["polys"], src, dst)
                     new.append(obj)
+            if add.get("turn", 0) % 90:
+                raise ValueError("turn is a multiple of 90 degrees")
+            for obj in new:
+                turn(obj, add.get("turn", 0) // 90)
             offset = list(add.get("offset", (0, 0, 0)))
             if "at" in add:  # their bottom centre goes there
                 vs = [[a + b for a, b in zip(v, o["pos"])] for o in new for p in o["polys"] for v in p["verts"]]
