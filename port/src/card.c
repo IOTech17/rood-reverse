@@ -298,12 +298,26 @@ static int wildcard_match(const char* pattern, const char* name)
     return 1;
 }
 
-static void fill_direntry(Card* c, int block, struct DIRENTRY* d)
+/* struct DIRENTRY as the game lays it out (kernel.h, 40 bytes): its next
+ * is a 4-byte game pointer. In the 64-bit build the host's own struct
+ * DIRENTRY has an 8-byte next (48 bytes): filling that overwrote the game's
+ * stack past its DIRENTRY (the title screen's save check crashed). */
+typedef struct {
+    char name[20];
+    int32_t attr;
+    int32_t size;
+    uint32_t next;
+    int32_t head;
+    char system[4];
+} PsxDirEntry;
+_Static_assert(sizeof(PsxDirEntry) == 40, "the PS1's struct DIRENTRY");
+
+static void fill_direntry(Card* c, int block, PsxDirEntry* d)
 {
     memset(d, 0, sizeof *d);
     strncpy(d->name, dir_name(c, block), sizeof d->name - 1);
     d->attr = STATE_FIRST;
-    d->size = (long)get32(dir_frame(c, block) + 4);
+    d->size = (int32_t)get32(dir_frame(c, block) + 4);
     d->head = block;
 }
 
@@ -317,7 +331,7 @@ static struct DIRENTRY* search_next(struct DIRENTRY* dir)
     for (; searchBlock <= BLOCK_COUNT; ++searchBlock) {
         if (dir_state(c, searchBlock) == STATE_FIRST
             && wildcard_match(searchPattern, dir_name(c, searchBlock))) {
-            fill_direntry(c, searchBlock++, dir);
+            fill_direntry(c, searchBlock++, (PsxDirEntry*)dir);
             return dir;
         }
     }
