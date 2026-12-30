@@ -56,6 +56,11 @@ const char* const kCollisionModes[] = { "surface", "solid", "none" };
 const char* const kCollisionLabels[] = { "Walk on its top, walls block", "Solid: a wall", "None: only seen" };
 int collisionChoice; // the mode new pieces get
 bool clearOnRemove;  // removals also clear the object's floor and walls
+// Where new pieces go: Ashley's feet, or a spot picked on the Game panel.
+bool spotOn;
+int spot[3];
+int pickTarget = -2; // waiting for a click: -1 the spot, >= 0 that change's place; -2 not
+int lastAshleyY;     // the height a pick starts from
 
 std::vector<Step> steps;
 std::string modDir;
@@ -799,7 +804,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     clear:N;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -832,10 +837,17 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
     }
     std::string t = tokens.front();
     tokens.erase(tokens.begin());
+    if (t.rfind("wait:", 0) == 0) { // wait:N frames
+        int n = atoi(t.c_str() + 5);
+        if (n > 1) {
+            tokens.insert(tokens.begin(), "wait:" + std::to_string(n - 1));
+        }
+        return;
+    }
     Step s;
     s.zone = (int)zone;
     s.room = (int)room;
-    memcpy(s.at, at, sizeof s.at);
+    memcpy(s.at, spotOn ? spot : at, sizeof s.at);
     if (t.rfind("dir:", 0) == 0) {
         open_folder(t.substr(4));
     } else if (t.rfind("remove:", 0) == 0) {
@@ -862,6 +874,22 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.tileX = at[0] / 128;
         s.tileZ = at[2] / 128;
         add_step(s);
+    } else if (t == "picktest") { // Ashley's feet -> picture -> floor: should come back
+        float sx, sy;
+        int p[3] = { 0, 0, 0 };
+        bool ok = scene_project(host, at[0], at[1], at[2], &sx, &sy) && scene_floor_at(host, sx, sy, at[1], p);
+        SDL_Log("builder test: picktest feet %d,%d,%d -> pixel %.1f,%.1f -> floor %d,%d,%d (%s)", at[0], at[1], at[2], sx,
+            sy, p[0], p[1], p[2], ok ? "ok" : "missed");
+        // and a point two tiles further along +x, through its pixel
+        int q[3] = { at[0] + 256, at[1], at[2] };
+        if (scene_project(host, q[0], q[1], q[2], &sx, &sy) && scene_floor_at(host, sx, sy, at[1], p)) {
+            SDL_Log("builder test: picktest +2 tiles %d,%d,%d -> floor %d,%d,%d", q[0], q[1], q[2], p[0], p[1], p[2]);
+        }
+    } else if (t.rfind("spotpixel:", 0) == 0) { // spotpixel:SX:SY (game-picture pixels)
+        float sx = 0, sy = 0;
+        if (sscanf(t.c_str(), "spotpixel:%f:%f", &sx, &sy) == 2 && scene_floor_at(host, sx, sy, at[1], spot)) {
+            spotOn = true;
+        }
     } else if (t.rfind("clear:", 0) == 0) {
         s.kind = "remove";
         s.object = atoi(t.c_str() + 6);
@@ -943,6 +971,12 @@ void changes_ui(bool haveAshley, const int at[3])
                 }
                 ImGui::EndDisabled();
                 tooltip("Puts the piece's bottom centre at Ashley's feet.");
+                ImGui::SameLine();
+                if (ImGui::SmallButton(pickTarget == (int)i ? "Click the Game panel..." : "Pick")) {
+                    pickTarget = pickTarget == (int)i ? -2 : (int)i;
+                }
+                tooltip("Click a floor point on the Game panel to put the piece there\n"
+                        "(Esc or right click cancels). Apply now shows it.");
                 static const char* const turns[] = { "0", "90", "180", "270" };
                 int t = st.turn / 90;
                 ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
@@ -1123,8 +1157,14 @@ void builder_window(bool* show, const PcEditorHost& host)
     int at[3];
     bool haveAshley = ashley_at(at);
     if (haveAshley) {
+        lastAshleyY = at[1];
         test_steps(host, zone, room, at);
     }
+    int place[3] = { at[0], at[1], at[2] }; // where new pieces go
+    if (spotOn) {
+        memcpy(place, spot, sizeof place);
+    }
+    bool havePlace = spotOn || haveAshley;
     if (!ImGui::BeginTabBar("##builderTabs")) {
         ImGui::End();
         return;
@@ -1196,8 +1236,8 @@ void builder_window(bool* show, const PcEditorHost& host)
                     "On: the heights it most likely made (equal to its top) take the height of the\n"
                     "floor around it. Walls of other pieces or of the room stay.");
             ImGui::SameLine();
-            ImGui::BeginDisabled(!haveAshley);
-            if (ImGui::Button("Copy to Ashley")) {
+            ImGui::BeginDisabled(!havePlace);
+            if (ImGui::Button("Copy here")) {
                 Step s;
                 s.zone = (int)zone;
                 s.room = (int)room;
@@ -1205,20 +1245,46 @@ void builder_window(bool* show, const PcEditorHost& host)
                 s.fromZone = (int)zone;
                 s.fromRoom = (int)room;
                 s.objects = { selected };
-                memcpy(s.at, at, sizeof s.at);
+                memcpy(s.at, place, sizeof s.at);
                 add_step(s);
-                say("A copy of object " + std::to_string(selected) + " will stand where Ashley is now.");
+                say("A copy of object " + std::to_string(selected) + " will stand at the place for new pieces.");
             }
             ImGui::EndDisabled();
-            tooltip("Adds a copy of this object with its bottom centre at Ashley's feet,\nwith the collision chosen below.");
+            tooltip("Adds a copy of this object with its bottom centre at the place for new pieces\n"
+                    "(Ashley's feet, or the spot you picked), with the collision chosen below.");
         }
 
         // --- add pieces ---
         ImGui::SeparatorText("Add to this room");
-        if (!haveAshley) {
-            ImGui::TextDisabled("New pieces go where Ashley stands: walk into the room first.");
-        } else {
-            ImGui::TextDisabled("New pieces go where Ashley stands now (%d, %d, %d).", at[0], at[1], at[2]);
+        {
+            int where = spotOn ? 1 : 0;
+            ImGui::TextUnformatted("New pieces go");
+            ImGui::SameLine();
+            ImGui::RadioButton("at Ashley's feet", &where, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("on a spot", &where, 1);
+            if (where == 1 && !spotOn) {
+                if (haveAshley) {
+                    memcpy(spot, at, sizeof spot);
+                }
+                pickTarget = -1;
+            }
+            spotOn = where == 1;
+            if (spotOn) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(pickTarget == -1 ? "Click the Game panel..." : "Pick")) {
+                    pickTarget = pickTarget == -1 ? -2 : -1;
+                }
+                tooltip("Click a floor point on the Game panel (Esc or right click cancels).\n"
+                        "Pause the game first (F2) if Ashley keeps moving the camera.");
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                ImGui::DragInt3("Spot", spot, 2.0f, -32000, 32000);
+                tooltip("x, y, z of the spot (a tile is 128; y goes up as it gets more negative).");
+            } else if (!haveAshley) {
+                ImGui::TextDisabled("Walk into the room first.");
+            } else {
+                ImGui::TextDisabled("(%d, %d, %d)", at[0], at[1], at[2]);
+            }
         }
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
         ImGui::Combo("Collision", &collisionChoice, kCollisionLabels, 3);
@@ -1242,7 +1308,7 @@ void builder_window(bool* show, const PcEditorHost& host)
                 "Pieces from another zone bring their textures along.");
         ImGui::SameLine();
         std::vector<int> list = parse_list(fromObjects);
-        ImGui::BeginDisabled(!haveAshley || list.empty() || fromZone < 0 || fromRoom < 0);
+        ImGui::BeginDisabled(!havePlace || list.empty() || fromZone < 0 || fromRoom < 0);
         if (ImGui::Button("Add##copy")) {
             Step s;
             s.zone = (int)zone;
@@ -1251,7 +1317,7 @@ void builder_window(bool* show, const PcEditorHost& host)
             s.fromZone = fromZone;
             s.fromRoom = fromRoom;
             s.objects = list;
-            memcpy(s.at, at, sizeof s.at);
+            memcpy(s.at, place, sizeof s.at);
             add_step(s);
             say("Added: " + step_text(s));
         }
@@ -1263,7 +1329,7 @@ void builder_window(bool* show, const PcEditorHost& host)
                 "Its base colour texture (PNG) is reduced to 15 colours.\n"
                 "A .glb is copied into the mod folder so the mod carries it.");
         ImGui::SameLine();
-        ImGui::BeginDisabled(!haveAshley || modelPath[0] == '\0');
+        ImGui::BeginDisabled(!havePlace || modelPath[0] == '\0');
         if (ImGui::Button("Add##model")) {
             if (access(modelPath, R_OK) != 0) {
                 say(std::string("Cannot read ") + modelPath, true);
@@ -1273,7 +1339,7 @@ void builder_window(bool* show, const PcEditorHost& host)
                 s.room = (int)room;
                 s.kind = "model";
                 s.model = adopt_model(modelPath);
-                memcpy(s.at, at, sizeof s.at);
+                memcpy(s.at, place, sizeof s.at);
                 add_step(s);
                 say("Added: " + step_text(s));
             }
@@ -1494,8 +1560,53 @@ void builder_window(bool* show, const PcEditorHost& host)
     ImGui::End();
 }
 
+bool builder_picking() { return pickTarget != -2; }
+
 void builder_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH)
 {
+    if (gameW > 0 && gameH > 0) {
+        ImDrawList* pdl = ImGui::GetWindowDrawList();
+        float px = size.x / gameW, py = size.y / gameH;
+        auto cross = [&](const int p[3], ImU32 c) {
+            float sx, sy;
+            if (scene_project(host, p[0], p[1], p[2], &sx, &sy)) {
+                ImVec2 m(origin.x + sx * px, origin.y + sy * py);
+                pdl->AddLine(ImVec2(m.x - 8, m.y), ImVec2(m.x + 8, m.y), c, 2.0f);
+                pdl->AddLine(ImVec2(m.x, m.y - 8), ImVec2(m.x, m.y + 8), c, 2.0f);
+                pdl->AddCircle(m, 5, c, 12, 1.5f);
+            }
+        };
+        if (spotOn && pickTarget == -2) {
+            cross(spot, IM_COL32(120, 220, 255, 220));
+        }
+        if (pickTarget != -2) {
+            if (pickTarget >= (int)steps.size()) {
+                pickTarget = -2;
+            } else if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsMouseClicked(1)) {
+                pickTarget = -2;
+            } else {
+                ImVec2 m = ImGui::GetMousePos();
+                bool inside = m.x >= origin.x && m.y >= origin.y && m.x < origin.x + size.x && m.y < origin.y + size.y;
+                int p[3];
+                if (inside && ImGui::IsWindowHovered()
+                    && scene_floor_at(host, (m.x - origin.x) / px, (m.y - origin.y) / py, lastAshleyY, p)) {
+                    cross(p, IM_COL32(255, 230, 90, 255));
+                    char label[48];
+                    snprintf(label, sizeof label, "%d, %d, %d", p[0], p[1], p[2]);
+                    pdl->AddText(ImVec2(m.x + 12, m.y + 6), IM_COL32(255, 230, 90, 255), label);
+                    if (ImGui::IsMouseClicked(0)) {
+                        if (pickTarget == -1) {
+                            memcpy(spot, p, sizeof spot);
+                        } else {
+                            memcpy(steps[pickTarget].at, p, sizeof p);
+                            dirty = true;
+                        }
+                        pickTarget = -2;
+                    }
+                }
+            }
+        }
+    }
     int i = hovered >= 0 ? hovered : selected;
     int count = 0;
     uintptr_t base = i >= 0 ? geometry(&count) : 0;

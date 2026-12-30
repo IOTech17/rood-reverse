@@ -400,6 +400,27 @@ bool scene_project(const PcEditorHost& host, int x, int y, int z, float* sx, flo
     return project(host, x, y, z, sx, sy);
 }
 
+bool scene_floor_at(const PcEditorHost& host, float sx, float sy, int yHint, int out[3])
+{
+    // The ray meets the plane at the floor's height: a few rounds, as the
+    // floor under the first guess gives the height for the next one.
+    int y = yHint, wx = 0, wz = 0;
+    for (int round = 0; round < 4; ++round) {
+        if (!unproject(host, sx, sy, y, &wx, &wz)) {
+            return false;
+        }
+        int floor = tile_height(wx >> 7, wz >> 7, y);
+        if (floor == y) {
+            break;
+        }
+        y = floor;
+    }
+    out[0] = wx;
+    out[1] = y;
+    out[2] = wz;
+    return true;
+}
+
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy)
 {
     char p[48];

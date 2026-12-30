@@ -151,11 +151,16 @@ void markers_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
 void markers_toggles();
 // World to game-picture pixels with the game's camera; false when behind it.
 bool scene_project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy);
+// Game-picture pixel to the room's floor point there (x, y, z); yHint is the
+// height to start from (Ashley's). False when the ray misses the floor.
+bool scene_floor_at(const PcEditorHost& host, float sx, float sy, int yHint, int out[3]);
 
 // Room builder (builder.cpp): the room's 3D objects, a mod recipe (remove,
 // copy from any room, import a model), build it and play it.
 void builder_window(bool* show, const PcEditorHost& host);
 void builder_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH);
+// True while the builder waits for a click on the Game panel (markers hide).
+bool builder_picking();
 extern const char* const kBuilder;
 // QA: moves actor i to a game-picture point as a drag would.
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy);

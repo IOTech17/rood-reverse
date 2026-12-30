@@ -354,7 +354,7 @@ void game_panel(uintptr_t game, int w, int h)
                 }
                 dl->PopClipRect();
             }
-            if (!ed::pick_draw(host, origin, ImVec2(dw, dh), w, h)) {
+            if (!ed::pick_draw(host, origin, ImVec2(dw, dh), w, h) && !ed::builder_picking()) {
                 ed::markers_draw(host, origin, ImVec2(dw, dh), w, h);
             }
             ed::builder_draw(host, origin, ImVec2(dw, dh), w, h);

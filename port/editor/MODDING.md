@@ -14,8 +14,9 @@ folder without its `game` subfolder.
 3. Change the room with the tabs:
    - **Pieces**: the room's objects. Select one to see it outlined.
      *Remove from room* hides it. Tick *Clear its floor and walls* to
-     also undo its collision. *Copy to Ashley* adds a copy at his
-     feet. *Add to this room* copies objects of another room (zone,
+     also undo its collision. *Copy here* adds a copy at the place
+     for new pieces: Ashley's feet, or a spot you click on the Game
+     panel (*New pieces go: on a spot*, then *Pick*). *Add to this room* copies objects of another room (zone,
      room, a list like `3, 4-6`) or imports your own model. The
      *Collision* choice says how new pieces stop Ashley: walk on top,
      solid, or none.
@@ -28,7 +29,8 @@ folder without its `game` subfolder.
    - **Music**: the music number for the whole zone.
 4. **Changes in this mod** lists everything. Take a change out with x.
    Open an added piece to move it (x, y, z of its bottom centre; a tile
-   is 128 units, y is negative upwards), turn it or change its collision.
+   is 128 units, y is negative upwards), or press *Pick* and click the
+   floor on the Game panel. Turn it or change its collision there too.
 5. Press **Apply now**. The mod is saved and built, and the room reloads
    with it, with Ashley in the same place. *Play with this mod* restarts
    the game with the mod instead.
