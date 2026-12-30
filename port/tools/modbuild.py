@@ -31,6 +31,9 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   about the vertical axis) before it is placed.
 - "clear": [i]: as remove, and the floor and walls the object most likely
   made (heights equal to its top) take the height of the floor around it.
+- "paint": {"walls": [[sx, sz]], "floors": [[sx, sz, y]]}: the walk map
+  by hand, per sub-cell of 32 units (sx = x // 32): walls, or floor at
+  world height y. Applied after the pieces' collision.
 - "spawns": {"remove": [i], "copy": [{"index": i, "x": tx, "z": tz,
   "from": "Z/R"}]}: enemies and objects (crates, ...) of the room's spawn
   list, removed or copied to tile tx, tz (from another room of the same
@@ -280,6 +283,29 @@ class Collision:
             if self.shape(tx, tz) == 5:  # the walls left keep blocking by their height
                 self.set_shape(tx, tz, 0)
         return len(fill)
+
+    def paint(self, walls, floors):
+        """Sets sub-cells (32 units, room coordinates / 32) by hand: walls,
+        and floors [sx, sz, world y]. A blocked tile with a floor painted in
+        it becomes open (its walls keep blocking by height); a tile painted
+        all wall becomes blocked."""
+        touched = {}
+        for item, wall in [(w, True) for w in walls] + [(f, False) for f in floors]:
+            sx, sz = int(item[0]), int(item[1])
+            tx, tz = sx // 4, sz // 4
+            if not (0 <= tx < self.w and 0 <= tz < self.h):
+                raise ValueError("painted sub-cell %d, %d is outside the room's map (%d x %d tiles)"
+                                 % (sx, sz, self.w, self.h))
+            hs = touched.setdefault((tx, tz), list(self.sub(tx, tz)))
+            k = (sx & 3) + 4 * (sz & 3)
+            hs[k] = (127 if wall else self.h_of(int(item[2]))) | (hs[k] & 0x80)
+        for (tx, tz), hs in touched.items():
+            self.changed[(tx, tz)] = hs
+            walled = sum(1 for h in hs if (h & 0x7F) == 127)
+            if walled == 16:
+                self.set_shape(tx, tz, 5)
+            elif self.shape(tx, tz) == 5:
+                self.set_shape(tx, tz, 0)
 
     def encode(self):
         cells = list(self.cells)
@@ -921,6 +947,10 @@ def build(recipe, out_dir, disc, base_dir="."):
                 if coll.add(new, mode):
                     print("note: room %s: part of an added piece is outside the room's floor map: "
                           "no collision there" % entry["room"])
+        if "paint" in entry:
+            if coll is None:
+                raise ValueError("room %s has no walk map to paint" % entry["room"])
+            coll.paint(entry["paint"].get("walls", []), entry["paint"].get("floors", []))
         if len(objects) > 255:
             raise ValueError("room %s would have %d objects (255 at most)" % (entry["room"], len(objects)))
         total = sum(len(o["polys"]) for o in objects)

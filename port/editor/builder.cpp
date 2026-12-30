@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -49,10 +50,13 @@ struct Step {
     int door = 0, toZone = 0, toRoom = 0; // door: door index leads into room toZone/toRoom
     int chest = 0, lock = 0, key = 0;     // chest: its lock (0-3), key item
     int items[3][2] = {};                 // chest: [id, count] x 3 (id 0: empty)
+    std::map<std::pair<int, int>, int> cells; // paint: sub-cell (x/32, z/32) -> world y, or kWall
     int at[3] = { 0, 0, 0 };   // copy, model: bottom centre
     std::string collision = "surface"; // copy, model: "surface", "solid", "none"
     int turn = 0;                      // copy, model: degrees, 0/90/180/270
 };
+
+const int kWall = 1 << 30; // a painted wall sub-cell
 
 const char* const kCollisionModes[] = { "surface", "solid", "none" };
 const char* const kCollisionLabels[] = { "Walk on its top, walls block", "Solid: a wall", "None: only seen" };
@@ -64,6 +68,59 @@ int spot[3];
 int pickTarget = -2; // waiting for a click: -1 the spot, >= 0 that change's place; -2 not
 int lastAshleyY;     // the height a pick starts from
 std::string selectTab; // QA tab:NAME: the room tab to show next frame
+
+// Floor tab: the walk map drawn over the Game panel, painted with a brush.
+bool floorTabOpen;     // the tab was drawn this frame
+bool brushOn = true;   // clicks on the Game panel paint (markers hide)
+int brushMode;         // 0 floor, 1 wall, 2 erase (back to the room's own)
+int brushY;            // floor height painted (world y)
+int brushSize = 1;     // sub-cells per side: 1, 2 or 4
+long floorZone = -1, floorRoom = -1;
+
+// The room's walk map in memory (vs_battle_roomData.collisionMapSection:
+// header, 2 layers of u16 cells, 16-byte blocks of 4x4 heights; layer 0).
+struct WalkMap {
+    long w = 0, h = 0, unk4 = 0, unk6 = 0;
+    uintptr_t cells = 0, blocks = 0;
+    bool ok = false;
+};
+
+WalkMap walk_map()
+{
+    WalkMap m;
+    const std::string path = "vs_battle_roomData.collisionMapSection*";
+    Location loc;
+    if (!resolve_path(path, &loc) || loc.addr == 0 || !read_num((path + ".width").c_str(), &m.w)
+        || !read_num((path + ".height").c_str(), &m.h) || !read_num((path + ".unk4").c_str(), &m.unk4)
+        || !read_num((path + ".unk6").c_str(), &m.unk6) || m.w <= 0 || m.h <= 0 || m.w > 128 || m.h > 128) {
+        return m;
+    }
+    m.cells = loc.addr + loc.size;
+    m.blocks = m.cells + (uintptr_t)m.unk6 * 4;
+    m.ok = readable(m.cells, (size_t)(m.w * m.h * 2));
+    return m;
+}
+
+// World y of a sub-cell of layer 0 (kWall for a wall); false outside.
+bool sub_y(const WalkMap& m, int sx, int sz, int* y)
+{
+    int tx = sx >> 2, tz = sz >> 2;
+    if (!m.ok || sx < 0 || sz < 0 || tx >= m.w || tz >= m.h) {
+        return false;
+    }
+    uint16_t cell;
+    memcpy(&cell, (const void*)(m.cells + (uintptr_t)(tz * m.w + tx) * 2), 2);
+    uintptr_t at = m.blocks + (uintptr_t)(cell & 0x7FF) * 16 + (sz & 3) * 4 + (sx & 3);
+    if (!readable(at, 1)) {
+        return false;
+    }
+    int sub = *(const signed char*)at;
+    int h = (sub + ((cell & 0xF800) >> 9)) & 0x7F;
+    *y = h == 127 ? kWall : ((int)m.unk4 - h * 2) * 8;
+    return true;
+}
+
+
 
 ImGuiTabItemFlags tab_flags(const char* name)
 {
@@ -145,7 +202,7 @@ bool save_recipe()
         char head[64];
         snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
         j += head;
-        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors, chests;
+        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors, chests, paint;
         for (const Step& s : steps) {
             if (s.kind == "music" || s.zone != rooms[ri].first || s.room != rooms[ri].second) {
                 continue;
@@ -154,6 +211,21 @@ bool save_recipe()
             if (s.kind == "spawn-remove") {
                 snprintf(b, sizeof b, "%s%d", spawnRemoves.empty() ? "" : ", ", s.spawn);
                 spawnRemoves += b;
+                continue;
+            }
+            if (s.kind == "paint") {
+                std::string walls, floors;
+                for (const auto& c : s.cells) {
+                    if (c.second == kWall) {
+                        snprintf(b, sizeof b, "%s[%d, %d]", walls.empty() ? "" : ", ", c.first.first, c.first.second);
+                        walls += b;
+                    } else {
+                        snprintf(b, sizeof b, "%s[%d, %d, %d]", floors.empty() ? "" : ", ", c.first.first,
+                            c.first.second, c.second);
+                        floors += b;
+                    }
+                }
+                paint = "{\"walls\": [" + walls + "], \"floors\": [" + floors + "]}";
                 continue;
             }
             if (s.kind == "chest") {
@@ -225,6 +297,9 @@ bool save_recipe()
         }
         if (!chests.empty()) {
             j += ",\n   \"chests\": [" + chests + "]";
+        }
+        if (!paint.empty()) {
+            j += ",\n   \"paint\": " + paint;
         }
         if (!spawnRemoves.empty() || !spawnCopies.empty()) {
             j += ",\n   \"spawns\": {\"remove\": [" + spawnRemoves + "], \"copy\": [" + spawnCopies + "]}";
@@ -368,6 +443,27 @@ void load_recipe()
                     s.collision = key[0] == 'c' ? "clear" : "keep";
                     steps.push_back(s);
                 }
+            }
+        }
+        if (const Json* pt = room.get("paint")) {
+            Step s = base;
+            s.kind = "paint";
+            if (const Json* w = pt->get("walls")) {
+                for (const Json& c : w->items) {
+                    if (c.items.size() >= 2) {
+                        s.cells[{ (int)c.items[0].num, (int)c.items[1].num }] = kWall;
+                    }
+                }
+            }
+            if (const Json* f = pt->get("floors")) {
+                for (const Json& c : f->items) {
+                    if (c.items.size() >= 3) {
+                        s.cells[{ (int)c.items[0].num, (int)c.items[1].num }] = (int)c.items[2].num;
+                    }
+                }
+            }
+            if (!s.cells.empty()) {
+                steps.push_back(s);
             }
         }
         if (const Json* cs = room.get("chests")) {
@@ -778,11 +874,63 @@ void add_step(const Step& in)
     dirty = true;
 }
 
+Step* paint_step(long zone, long room, bool create)
+{
+    for (Step& st : steps) {
+        if (st.kind == "paint" && st.zone == zone && st.room == room) {
+            return &st;
+        }
+    }
+    if (!create) {
+        return nullptr;
+    }
+    Step s;
+    s.kind = "paint";
+    s.zone = (int)zone;
+    s.room = (int)room;
+    steps.push_back(s);
+    return &steps.back();
+}
+
+void paint_at(long zone, long room, int sx, int sz)
+{
+    Step* st = paint_step(zone, room, brushMode != 2);
+    if (st == nullptr) {
+        return;
+    }
+    int x0 = brushSize == 1 ? sx : sx - brushSize / 2, z0 = brushSize == 1 ? sz : sz - brushSize / 2;
+    for (int dz = 0; dz < brushSize; ++dz) {
+        for (int dx = 0; dx < brushSize; ++dx) {
+            std::pair<int, int> k(x0 + dx, z0 + dz);
+            if (k.first < 0 || k.second < 0) {
+                continue;
+            }
+            if (brushMode == 2) {
+                st->cells.erase(k);
+            } else {
+                st->cells[k] = brushMode == 1 ? kWall : brushY;
+            }
+        }
+    }
+    if (st->cells.empty()) {
+        for (size_t i = 0; i < steps.size(); ++i) {
+            if (&steps[i] == st) {
+                steps.erase(steps.begin() + i);
+                break;
+            }
+        }
+    }
+    dirty = true;
+}
+
 std::string step_text(const Step& s)
 {
     char b[600];
     if (s.kind == "music") {
         snprintf(b, sizeof b, "Zone %d: music %d", s.zone, s.music);
+        return b;
+    } else if (s.kind == "paint") {
+        snprintf(b, sizeof b, "Room %d/%d: walk map painted, %d sub-cells", s.zone, s.room, (int)s.cells.size());
         return b;
     } else if (s.kind == "chest") {
         int n = 0;
@@ -883,7 +1031,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     wait:N;tab:NAME;chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;tab:NAME;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -987,6 +1135,16 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
                 break;
             }
         }
+    } else if (t.rfind("paint:", 0) == 0) { // paint:wall|floor|erase:SX:SZ[:Y][:SIZE]
+        char mode[8] = {};
+        int sx = 0, sz = 0, y = 0, size = 1;
+        int n = sscanf(t.c_str(), "paint:%7[a-z]:%d:%d:%d:%d", mode, &sx, &sz, &y, &size);
+        if (n >= 3) {
+            brushMode = mode[0] == 'w' ? 1 : mode[0] == 'e' ? 2 : 0;
+            brushY = y;
+            brushSize = n >= 5 ? size : 1;
+            paint_at(zone, room, sx, sz);
+        }
     } else if (t.rfind("tab:", 0) == 0) {
         selectTab = t.substr(4);
     } else if (t.rfind("chest:", 0) == 0) { // chest:I:LOCK:ID:COUNT
@@ -1018,6 +1176,56 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         restart_with_mod();
     }
     SDL_Log("builder test: %s (%s)", t.c_str(), message.c_str());
+}
+
+// The Floor tab: brush settings; the painting itself is done in builder_draw.
+void floor_ui(long zone, long room, int ashleyY)
+{
+    if (floorZone != zone || floorRoom != room) {
+        floorZone = zone;
+        floorRoom = room;
+        brushY = ashleyY;
+    }
+    if (!walk_map().ok) {
+        empty_state("This room has no walk map.");
+        return;
+    }
+    ImGui::Checkbox("Paint on the Game panel", &brushOn);
+    tooltip("On: the walk map shows over the Game panel and clicks paint it (markers hide).\n"
+            "Pause the game first (F2) so the camera stays still.");
+    static const char* const modes[] = { "Floor", "Wall", "Erase" };
+    for (int k = 0; k < 3; ++k) {
+        if (k) {
+            ImGui::SameLine();
+        }
+        ImGui::RadioButton(modes[k], &brushMode, k);
+    }
+    tooltip("Floor: Ashley can stand there, at the height below.\n"
+            "Wall: he cannot go there.\n"
+            "Erase: takes your paint away (back to the room's own map).");
+    ImGui::BeginDisabled(brushMode != 0);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+    ImGui::DragInt("Height", &brushY, 4.0f, -2000, 2000);
+    tooltip("World y of the floor you paint (more negative is higher; one step is 16,\n"
+            "Ashley climbs about 64 without jumping). Alt+click a cell on the Game panel\n"
+            "to take its height.");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Ashley's")) {
+        brushY = ashleyY;
+    }
+    tooltip("The height Ashley stands at.");
+    ImGui::EndDisabled();
+    int size = brushSize == 4 ? 2 : brushSize == 2 ? 1 : 0;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9);
+    static const char* const sizes[] = { "1 sub-cell (32)", "2 x 2 (64)", "4 x 4 (a tile)" };
+    if (ImGui::Combo("Brush", &size, sizes, 3)) {
+        brushSize = size == 2 ? 4 : size == 1 ? 2 : 1;
+    }
+    ImGui::TextDisabled("Colours: green = Ashley's height, blue lower, orange higher, red wall;\n"
+                        "a white edge marks your paint. Apply now makes it real.");
+    if (const Step* st = paint_step(zone, room, false)) {
+        ImGui::Text("%d sub-cells painted in this room.", (int)st->cells.size());
+    }
 }
 
 // The room's chests (vs_battle_roomData.section13, 564 bytes each: lock
@@ -1352,10 +1560,12 @@ void builder_window(bool* show, const PcEditorHost& host)
         memcpy(place, spot, sizeof place);
     }
     bool havePlace = spotOn || haveAshley;
-    // Five tabs in the default panel: a little less padding than elsewhere.
+    // Six tabs in a narrow panel: a little less padding than elsewhere.
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5, ImGui::GetStyle().FramePadding.y));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(2, ImGui::GetStyle().ItemInnerSpacing.y));
-    bool tabs = ImGui::BeginTabBar("##builderTabs");
+    // Scroll rather than squeeze, with a list button: labels stay whole.
+    bool tabs = ImGui::BeginTabBar("##builderTabs",
+        ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_TabListPopupButton);
     ImGui::PopStyleVar(2);
     if (!tabs) {
         ImGui::End();
@@ -1713,6 +1923,14 @@ void builder_window(bool* show, const PcEditorHost& host)
         ImGui::EndTabItem();
     }
 
+    bool floorTab = ImGui::BeginTabItem("Floor", nullptr, tab_flags("Floor"));
+    tooltip("The walk map: where Ashley can walk and how high. Paint it on the Game panel.");
+    floorTabOpen = floorTab;
+    if (floorTab) {
+        floor_ui(zone, room, haveAshley ? at[1] : 0);
+        ImGui::EndTabItem();
+    }
+
     bool musicTab = ImGui::BeginTabItem("Music", nullptr, tab_flags("Music"));
     tooltip("The music of the zone this room belongs to.");
     if (musicTab) {
@@ -1759,7 +1977,7 @@ void builder_window(bool* show, const PcEditorHost& host)
     ImGui::End();
 }
 
-bool builder_picking() { return pickTarget != -2; }
+bool builder_picking() { return pickTarget != -2 || (floorTabOpen && brushOn); }
 
 void builder_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int gameW, int gameH)
 {
@@ -1777,6 +1995,96 @@ void builder_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
         };
         if (spotOn && pickTarget == -2) {
             cross(spot, IM_COL32(120, 220, 255, 220));
+        }
+        long zone = -1, room = -1;
+        WalkMap wm;
+        if (floorTabOpen && brushOn && current_room(&zone, &room) && (wm = walk_map()).ok) {
+            const Step* st = paint_step(zone, room, false);
+            pdl->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+            for (int sz = 0; sz < wm.h * 4; ++sz) {
+                for (int sx = 0; sx < wm.w * 4; ++sx) {
+                    int y;
+                    if (!sub_y(wm, sx, sz, &y)) {
+                        continue;
+                    }
+                    bool painted = false;
+                    if (st != nullptr) {
+                        auto it = st->cells.find({ sx, sz });
+                        if (it != st->cells.end()) {
+                            y = it->second;
+                            painted = true;
+                        }
+                    }
+                    bool wall = y == kWall;
+                    int drawY = wall ? lastAshleyY : y;
+                    float qx[4], qy[4];
+                    static const int cx[4] = { 0, 32, 32, 0 }, cz[4] = { 0, 0, 32, 32 };
+                    bool ok = true;
+                    for (int k = 0; k < 4 && ok; ++k) {
+                        ok = scene_project(host, sx * 32 + cx[k], drawY, sz * 32 + cz[k], &qx[k], &qy[k]);
+                    }
+                    if (!ok) {
+                        continue;
+                    }
+                    ImVec2 q[4];
+                    for (int k = 0; k < 4; ++k) {
+                        q[k] = ImVec2(origin.x + qx[k] * px, origin.y + qy[k] * py);
+                    }
+                    ImU32 c;
+                    if (wall) {
+                        // only walls next to floor: the rest is the room's outside
+                        int n;
+                        bool edge = painted;
+                        for (int d = 0; d < 4 && !edge; ++d) {
+                            static const int ddx[4] = { 1, -1, 0, 0 }, ddz[4] = { 0, 0, 1, -1 };
+                            edge = sub_y(wm, sx + ddx[d], sz + ddz[d], &n) && n != kWall;
+                        }
+                        if (!edge) {
+                            continue;
+                        }
+                        c = IM_COL32(230, 60, 50, 110);
+                    } else {
+                        int d = y - lastAshleyY; // > 0 lower than Ashley
+                        c = d > 8 ? IM_COL32(60, 120, 255, 90) : d < -8 ? IM_COL32(255, 160, 40, 100)
+                                                                       : IM_COL32(80, 220, 110, 70);
+                    }
+                    pdl->AddQuadFilled(q[0], q[1], q[2], q[3], c);
+                    if (painted) {
+                        pdl->AddQuad(q[0], q[1], q[2], q[3], IM_COL32(255, 255, 255, 200), 1.0f);
+                    }
+                }
+            }
+            // the brush under the mouse, and painting
+            ImVec2 m = ImGui::GetMousePos();
+            bool inside = m.x >= origin.x && m.y >= origin.y && m.x < origin.x + size.x && m.y < origin.y + size.y;
+            int p[3];
+            if (inside && ImGui::IsWindowHovered()
+                && scene_floor_at(host, (m.x - origin.x) / px, (m.y - origin.y) / py, lastAshleyY, p)) {
+                int sx = p[0] >> 5, sz = p[2] >> 5;
+                int x0 = brushSize == 1 ? sx : sx - brushSize / 2, z0 = brushSize == 1 ? sz : sz - brushSize / 2;
+                float bx[4], by[4];
+                int xs[4] = { x0, x0 + brushSize, x0 + brushSize, x0 }, zs[4] = { z0, z0, z0 + brushSize, z0 + brushSize };
+                bool ok = true;
+                for (int k = 0; k < 4 && ok; ++k) {
+                    ok = scene_project(host, xs[k] * 32, p[1], zs[k] * 32, &bx[k], &by[k]);
+                }
+                if (ok) {
+                    ImVec2 q[4];
+                    for (int k = 0; k < 4; ++k) {
+                        q[k] = ImVec2(origin.x + bx[k] * px, origin.y + by[k] * py);
+                    }
+                    pdl->AddQuad(q[0], q[1], q[2], q[3], IM_COL32(255, 240, 120, 255), 2.0f);
+                }
+                int y;
+                if (ImGui::GetIO().KeyAlt && ImGui::IsMouseClicked(0)) {
+                    if (sub_y(wm, sx, sz, &y) && y != kWall) {
+                        brushY = y;
+                    }
+                } else if (ImGui::IsMouseDown(0) && !ImGui::GetIO().KeyAlt) {
+                    paint_at(zone, room, sx, sz);
+                }
+            }
+            pdl->PopClipRect();
         }
         if (pickTarget != -2) {
             if (pickTarget >= (int)steps.size()) {

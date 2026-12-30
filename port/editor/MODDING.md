@@ -30,6 +30,12 @@ folder without its `game` subfolder.
      key, bound by magic, locked), the key item and up to three items
      (item number and count; the name shows next to it). The chest's
      weapons and armour stay.
+   - **Floor**: the walk map, drawn over the Game panel (green at
+     Ashley's height, blue lower, orange higher, red walls; your paint
+     has a white edge). Pause (F2), pick Floor, Wall or Erase and a brush
+     size, then click or drag on the Game panel. Alt+click takes a
+     cell's height. One sub-cell is 32 units; Ashley climbs about 64
+     without jumping.
    - **Music**: the music number for the whole zone.
 4. **Changes in this mod** lists everything. Take a change out with x.
    Open an added piece to move it (x, y, z of its bottom centre; a tile
@@ -69,6 +75,9 @@ To build a mod from a terminal:
 - `add`: copies (`from` and `objects`) or models (`gltf`). `at` is the
   bottom centre, `offset` moves the piece by that much instead, `turn` is
   90, 180 or 270. `collision` is `surface` (default), `solid` or `none`.
+- `paint`: `walls` lists sub-cells `[x / 32, z / 32]` Ashley cannot
+  enter; `floors` lists `[x / 32, z / 32, y]` with the floor's world
+  height. It is applied after the pieces' own collision.
 - `spawns`: `remove` takes spawn numbers. `copy` puts a spawn on a tile
   (`x`, `z`); `from` must be a room of the same zone.
 - `doors`: door `index` leads into room `to`. `via` picks which of the
@@ -87,7 +96,7 @@ build stops with a message if the zone has no room left.
 
 ## Limits
 
-- `clear` guesses which heights a piece made. A piece standing in the
-  same place as a wall of the room clears nothing there.
+- `clear` guesses which heights a piece made. Where it guesses wrong,
+  paint the walk map by hand (Floor tab).
 - Copies between zones take texture space in the target zone.
 - Effects and sounds started by scripts cannot be changed yet.
