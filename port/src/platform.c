@@ -11,6 +11,7 @@
 #include "pc_gte.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_mods.h"
 #include "pc_texpack.h"
 #include "pc_state.h"
 #include "pc_timing.h"
@@ -255,6 +256,10 @@ static void usage(const char* argv0)
         "  --texture-dump DIR save each texture the game draws with as DIR/<name>.png (with --gl)\n"
         "  --texture-pack DIR draw with DIR/<name>.png where present, at any size (with --gl)\n"
         "  --edits FILE       apply saved editor edits (room edits each time their room loads)\n"
+        "  --mod DIR          files of DIR replace the disc's files of the same path\n"
+        "                     (DIR/MAP/MAP009.MPD for MAP/MAP009.MPD): new or edited rooms\n"
+        "  --disc-extract PATH OUT\n"
+        "                     copy a file of the disc (e.g. MAP/MAP009.MPD) and exit\n"
         "  --window-shot F FILE  save the whole window (editor included) at frame F (PPM)\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
         "                     on its input (reproducible tests), at full CPU speed\n"
@@ -619,6 +624,8 @@ static PC_NO_CANARY void game_main(void)
 int main(int argc, char** argv)
 {
     const char* disc = getenv("VS_DISC");
+    const char* modDir = NULL; /* --mod */
+    const char* extractPath = NULL, *extractOut = NULL; /* --disc-extract */
     const char* dumpDir = NULL;
     long dumpEvery = 1;
     long dumpFrom = 0;
@@ -660,6 +667,11 @@ int main(int argc, char** argv)
             return 0;
         } else if (strcmp(argv[i], "--headless") == 0) {
             headless = 1;
+        } else if (strcmp(argv[i], "--mod") == 0 && i + 1 < argc) {
+            modDir = argv[++i];
+        } else if (strcmp(argv[i], "--disc-extract") == 0 && i + 2 < argc) {
+            extractPath = argv[++i];
+            extractOut = argv[++i];
         } else if (strcmp(argv[i], "--edits") == 0 && i + 1 < argc) {
             if (!pc_editor_load_edits(argv[++i])) {
                 fprintf(stderr, "--edits: cannot read %s\n", argv[i]);
@@ -767,6 +779,14 @@ int main(int argc, char** argv)
         pc_log("this does not look like an SLUS-01040 (Vagrant Story, USA) disc");
         pc_cd_close();
         return 1;
+    }
+    if (extractPath != NULL) {
+        int ok = pc_disc_extract(extractPath, extractOut);
+        pc_cd_close();
+        return ok ? 0 : 2;
+    }
+    if (modDir != NULL && !pc_mods_open(modDir)) {
+        return 2;
     }
     pc_overlay_data_init(); /* before any game code changes overlay data */
     if (dumpDir != NULL && !pc_frame_dump_init(dumpDir, (int)dumpEvery, dumpFrom)) {

@@ -317,6 +317,10 @@ D_800F19CC_t* D_800F19CC;
 #ifdef PLATFORM_PC
 int pc_editor_camera(int* position, int* lookAt); /* port/include/psxsys/pc_editor.h */
 int pc_editor_spawns(int zone, int room, const void* list, int count, void* out);
+int pc_mod_size(unsigned int lba);                           /* port/include/psxsys/pc_mods.h */
+int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
+static unsigned int pcModLba; /* the room file loadMpd queued */
+static int pcModSize = -1;
 
 /* Port test bot (port/game/bot_state.c): the chain/defense ability timing
  * of the current attack. valid() checks the pointer is in game RAM. Fills
@@ -15395,6 +15399,17 @@ void loadMpd(int id)
     if (zoneContext.mpd.data != NULL) {
         vs_main_nop9(0x8A, 0);
     }
+#ifdef PLATFORM_PC
+    /* A mod's room file (port/src/mods.c): the buffer takes the larger
+     * size; the disc's file is read as usual, then replaced. */
+    pcModLba = file.lba;
+    pcModSize = pc_mod_size(file.lba);
+    if (pcModSize > (int)file.size) {
+        zoneContext.mpd.data = vs_main_allocHeapR(pcModSize);
+        vs_main_cdEnqueuePriority(zoneContext.mpd.cdFile, zoneContext.mpd.data);
+        return;
+    }
+#endif
     zoneContext.mpd.data = vs_main_allocHeapR(file.size);
     vs_main_cdEnqueuePriority(zoneContext.mpd.cdFile, zoneContext.mpd.data);
 }
@@ -15419,6 +15434,12 @@ void func_80089DC0(int arg0)
 
     vs_main_freeCdQueueSlot(zoneContext.mpd.cdFile);
     zoneContext.mpd.cdFile = NULL;
+#ifdef PLATFORM_PC
+    if (pcModSize >= 0) {
+        int capacity = pcModSize; /* loadMpd allocated at least this much */
+        pc_mod_read(pcModLba, zoneContext.mpd.data, capacity);
+    }
+#endif
 
     vs_main_prims[0] = vs_main_allocHeap(0x20000);
     vs_main_prims[1] = vs_main_allocHeap(0x20000);
