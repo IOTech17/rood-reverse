@@ -85,6 +85,34 @@ int pc_mods_open(const char* dir)
     return 1;
 }
 
+int pc_mods_reopen(const char* dir)
+{
+    fileCount = 0;
+    return dir == NULL || pc_mods_open(dir);
+}
+
+static PC_HOST int reloadWanted;
+static PC_HOST char reloadDir[1024];
+static PC_HOST int reloadHasDir;
+
+void pc_room_reload_request(const char* modDir)
+{
+    reloadHasDir = modDir != NULL;
+    snprintf(reloadDir, sizeof reloadDir, "%s", modDir != NULL ? modDir : "");
+    reloadWanted = 1;
+}
+
+int pc_room_reload_take(void)
+{
+    if (!reloadWanted) {
+        return 0;
+    }
+    reloadWanted = 0;
+    pc_mods_reopen(reloadHasDir ? reloadDir : NULL);
+    pc_log("mod: reloading the room with %s", reloadHasDir ? reloadDir : "no mod");
+    return 1;
+}
+
 static const ModFile* find(uint32_t lba)
 {
     int i;

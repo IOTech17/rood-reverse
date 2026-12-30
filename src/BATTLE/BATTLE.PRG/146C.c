@@ -319,6 +319,8 @@ int pc_editor_camera(int* position, int* lookAt); /* port/include/psxsys/pc_edit
 int pc_editor_spawns(int zone, int room, const void* list, int count, void* out);
 int pc_mod_size(unsigned int lba);                           /* port/include/psxsys/pc_mods.h */
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
+int pc_room_reload_take(void);
+static void pcReloadRoom(ActorLocation* at);
 static unsigned int pcModLba; /* the room file loadMpd queued */
 static int pcModSize = -1;
 static unsigned int pcModZndLba; /* the zone file loadZnd queued */
@@ -7587,6 +7589,12 @@ void vs_battle_exec(void)
                                 break;
                             }
 
+#ifdef PLATFORM_PC
+                            if (pc_room_reload_take()) {
+                                pcReloadRoom(&position.unk0);
+                                break;
+                            }
+#endif
                             if (func_80074BAC(0, &position.unk0)) {
                                 break;
                             }
@@ -9004,6 +9012,26 @@ int func_8007C694(int arg0, int arg1, int arg2, int effect, int speed)
 
     return 1;
 }
+
+#ifdef PLATFORM_PC
+/* The editor's "Apply now": warps Ashley to his own tile and facing in
+ * the same zone, as the map-change code of func_80074BAC builds its
+ * destination, through warpToZone so the zone file is read again too. */
+static void pcReloadRoom(ActorLocation* at)
+{
+    vs_Warp destination = { 0 };
+    destination.zndId = zoneContext.zndId;
+    destination.mpdId = zoneContext.mapId;
+    destination.x = destination.triggerTile.x = at->unk0.x;
+    destination.z = destination.triggerTile.z = at->unk0.z;
+    destination.triggerTile.surface = at->unk0.surface;
+    destination.triggerTile.arrivalSurface = 7;
+    destination.facing = at->unk0.extra >> 6;
+    warpToZone(&destination, 0, 8);
+    func_800A0ABC(0);
+    func_8008B8F8(NULL);
+}
+#endif
 
 int getRoomId(int zoneId, int mapId)
 {

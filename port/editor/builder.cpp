@@ -391,6 +391,7 @@ void open_folder(const std::string& dir)
 std::mutex jobLock;
 std::string jobLog;
 std::atomic<int> jobState { 0 }; // 0 none, 1 running, 2 done, 3 failed
+bool applyAfterBuild;              // "Apply now": reload the room once built
 
 std::string quoted(const std::string& s)
 {
@@ -755,7 +756,8 @@ void status_line(const PcEditorHost& host)
     ImGui::TextColored(colour, "%s", text);
 }
 
-// QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;build;play"
+// QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
+//     spawncopy:N;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -830,6 +832,9 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         }
     } else if (t == "build") {
         start_build(host);
+    } else if (t == "apply") {
+        applyAfterBuild = true;
+        start_build(host);
     } else if (t == "play" && jobState == 2) {
         restart_with_mod();
     }
@@ -889,6 +894,24 @@ void builder_window(bool* show, const PcEditorHost& host)
     tooltip("Opens the folder typed on the left (a new folder starts an empty mod).");
     status_line(host);
     bool running = jobState == 1;
+    if (applyAfterBuild && !running) {
+        applyAfterBuild = false;
+        if (jobState == 2 && host.reload_room != nullptr) {
+            static std::string gameDir;
+            gameDir = modDir + "/game";
+            host.reload_room(gameDir.c_str());
+            say("Built. The room reloads as soon as Ashley is free to move (unpause the game if needed).");
+        }
+    }
+    ImGui::BeginDisabled(running || steps.empty() || host.reload_room == nullptr);
+    if (ImGui::Button("Apply now")) {
+        applyAfterBuild = true;
+        start_build(host);
+    }
+    ImGui::EndDisabled();
+    tooltip("Saves, builds, and reloads the room Ashley is in with the mod: no restart.\n"
+            "Ashley stays where he is. Enemies of the room come back as on any room entry.");
+    ImGui::SameLine();
     ImGui::BeginDisabled(!dirty);
     if (ImGui::Button("Save")) {
         if (save_recipe()) {

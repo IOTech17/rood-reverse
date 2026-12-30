@@ -58,6 +58,9 @@ typedef struct PcEditorHost {
      * the Room builder builds mods from that disc. */
     const char* disc_path;
     const char* mod_dir;
+    /* Uses the mod folder mod_dir (NULL: none) from now on and reloads the
+     * room Ashley is in, at his place (pc_mods.h pc_room_reload_request). */
+    void (*reload_room)(const char* mod_dir);
 } PcEditorHost;
 
 /* Free camera: called by the game when it builds its view (146C.c
