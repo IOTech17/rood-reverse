@@ -29,6 +29,8 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   floor becomes walkable), "solid" (their whole footprint is wall) or
   "none" (only seen). "turn": 90, 180 or 270 turns the piece (degrees,
   about the vertical axis) before it is placed.
+- "clear": [i]: as remove, and the floor and walls the object most likely
+  made (heights equal to its top) take the height of the floor around it.
 - "spawns": {"remove": [i], "copy": [{"index": i, "x": tx, "z": tz,
   "from": "Z/R"}]}: enemies and objects (crates, ...) of the room's spawn
   list, removed or copied to tile tx, tz (from another room of the same
@@ -205,6 +207,76 @@ class Collision:
                     self.set_shape(tx, tz, 0)
             self.changed[(tx, tz)] = hs
         return out
+
+    def clear(self, objects):
+        """Undoes what objects (being removed) most likely made: each
+        sub-cell under them whose height is their top there (within one
+        step of 16 units) takes the height of the nearest sub-cell outside
+        their footprint; a blocked tile freed whole becomes floor. Returns
+        the number of sub-cells changed."""
+        tops, walls = {}, {}
+        for o in objects:
+            ox, oy, oz = o["pos"]
+            for p in o["polys"]:
+                vs = [(x + ox, y + oy, z + oz) for x, y, z in p["verts"]]
+                for t in [vs[:3]] + ([[vs[1], vs[3], vs[2]]] if p["quad"] else []):
+                    rasterize(t, tops, walls)
+        made = {}
+        for key in set(tops) | set(walls):
+            sx, sz = key
+            tx, tz = sx // 4, sz // 4
+            if not (0 <= tx < self.w and 0 <= tz < self.h):
+                continue
+            y = min(tops.get(key, 99999), walls.get(key, 99999))
+            h = self.sub(tx, tz)[(sx & 3) + 4 * (sz & 3)] & 0x7F
+            if abs(h - self.h_of(y)) <= 1 or (h == 127 and key in walls):
+                made[key] = h
+        if not made:
+            return 0
+
+        def height(key):
+            sx, sz = key
+            tx, tz = sx // 4, sz // 4
+            if not (0 <= tx < self.w and 0 <= tz < self.h):
+                return None
+            return self.sub(tx, tz)[(sx & 3) + 4 * (sz & 3)]
+
+        # breadth-first from the floor around the footprint
+        floor = {}
+        frontier = []
+        for sx, sz in made:
+            for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                n = (sx + d[0], sz + d[1])
+                if n not in made and n not in floor:
+                    v = height(n)
+                    if v is not None and (v & 0x7F) != 127:
+                        floor[n] = v & 0x7F
+                        frontier.append(n)
+        if not frontier:
+            return 0
+        fill = {}
+        while frontier:
+            nxt = []
+            for sx, sz in frontier:
+                v = floor.get((sx, sz), fill.get((sx, sz)))
+                for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    n = (sx + d[0], sz + d[1])
+                    if n in made and n not in fill:
+                        fill[n] = v
+                        nxt.append(n)
+            frontier = nxt
+        fill = {k: v for k, v in fill.items() if v != made[k]}
+        tiles = {}
+        for (sx, sz), v in fill.items():
+            tx, tz = sx // 4, sz // 4
+            hs = tiles.setdefault((tx, tz), list(self.sub(tx, tz)))
+            k = (sx & 3) + 4 * (sz & 3)
+            hs[k] = v | (hs[k] & 0x80)
+        for (tx, tz), hs in tiles.items():
+            self.changed[(tx, tz)] = hs
+            if self.shape(tx, tz) == 5:  # the walls left keep blocking by their height
+                self.set_shape(tx, tz, 0)
+        return len(fill)
 
     def encode(self):
         cells = list(self.cells)
@@ -741,7 +813,12 @@ def build(recipe, out_dir, disc, base_dir="."):
         secs0 = sections(room_body(mpd))[0]
         coll = Collision(secs0[COLLISION], secs0[TILE_MAP]) if secs0[COLLISION] else None
         own = len(objects)
-        for i in entry.get("remove", []):
+        for i in entry.get("clear", []):  # removed, and their collision undone
+            if not 0 <= i < len(objects):
+                raise ValueError("room %s has objects 0-%d (clear %d)" % (entry["room"], len(objects) - 1, i))
+            if coll is not None and not coll.clear([objects[i]]):
+                print("note: room %s: object %d made no floor or wall that could be cleared" % (entry["room"], i))
+        for i in list(entry.get("remove", [])) + [i for i in entry.get("clear", []) if i not in entry.get("remove", [])]:
             if not 0 <= i < len(objects):
                 raise ValueError("room %s has objects 0-%d (remove %d)" % (entry["room"], len(objects) - 1, i))
             # Folded to a point, not deleted: the room's texture animations

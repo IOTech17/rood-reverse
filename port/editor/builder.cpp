@@ -55,6 +55,7 @@ struct Step {
 const char* const kCollisionModes[] = { "surface", "solid", "none" };
 const char* const kCollisionLabels[] = { "Walk on its top, walls block", "Solid: a wall", "None: only seen" };
 int collisionChoice; // the mode new pieces get
+bool clearOnRemove;  // removals also clear the object's floor and walls
 
 std::vector<Step> steps;
 std::string modDir;
@@ -127,7 +128,7 @@ bool save_recipe()
         char head[64];
         snprintf(head, sizeof head, "%s\n  {\"room\": \"%d/%d\"", ri ? "," : "", rooms[ri].first, rooms[ri].second);
         j += head;
-        std::string removes, adds, spawnRemoves, spawnCopies, doors;
+        std::string removes, clears, adds, spawnRemoves, spawnCopies, doors;
         for (const Step& s : steps) {
             if (s.kind == "music" || s.zone != rooms[ri].first || s.room != rooms[ri].second) {
                 continue;
@@ -151,8 +152,9 @@ bool save_recipe()
                 continue;
             }
             if (s.kind == "remove") {
-                snprintf(b, sizeof b, "%s%d", removes.empty() ? "" : ", ", s.object);
-                removes += b;
+                std::string& list = s.collision == "clear" ? clears : removes;
+                snprintf(b, sizeof b, "%s%d", list.empty() ? "" : ", ", s.object);
+                list += b;
                 continue;
             }
             std::string a = adds.empty() ? "\n    {" : ",\n    {";
@@ -178,6 +180,9 @@ bool save_recipe()
         }
         if (!removes.empty()) {
             j += ", \"remove\": [" + removes + "]";
+        }
+        if (!clears.empty()) {
+            j += ", \"clear\": [" + clears + "]";
         }
         if (!adds.empty()) {
             j += ", \"add\": [" + adds + "]";
@@ -318,12 +323,15 @@ void load_recipe()
         if (!room_of(room.get("room"), &base.zone, &base.room)) {
             continue;
         }
-        if (const Json* rm = room.get("remove")) {
-            for (const Json& i : rm->items) {
-                Step s = base;
-                s.kind = "remove";
-                s.object = (int)i.num;
-                steps.push_back(s);
+        for (const char* key : { "remove", "clear" }) {
+            if (const Json* rm = room.get(key)) {
+                for (const Json& i : rm->items) {
+                    Step s = base;
+                    s.kind = "remove";
+                    s.object = (int)i.num;
+                    s.collision = key[0] == 'c' ? "clear" : "keep";
+                    steps.push_back(s);
+                }
             }
         }
         if (const Json* ds = room.get("doors")) {
@@ -712,7 +720,8 @@ std::string step_text(const Step& s)
             s.fromZone, s.fromRoom, s.tileX, s.tileZ);
         return b;
     } else if (s.kind == "remove") {
-        snprintf(b, sizeof b, "Room %d/%d: remove object %d", s.zone, s.room, s.object);
+        snprintf(b, sizeof b, "Room %d/%d: remove object %d%s", s.zone, s.room, s.object,
+            s.collision == "clear" ? " and its floor and walls" : "");
     } else if (s.kind == "copy") {
         std::string list;
         for (size_t k = 0; k < s.objects.size(); ++k) {
@@ -790,7 +799,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     clear:N;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -853,6 +862,12 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.tileX = at[0] / 128;
         s.tileZ = at[2] / 128;
         add_step(s);
+    } else if (t.rfind("clear:", 0) == 0) {
+        s.kind = "remove";
+        s.object = atoi(t.c_str() + 6);
+        s.collision = "clear";
+        steps.push_back(s);
+        dirty = true;
     } else if (t.rfind("turn:", 0) == 0 || t.rfind("place:", 0) == 0) { // the last piece
         for (size_t i = steps.size(); i-- > 0;) {
             if (steps[i].kind == "copy" || steps[i].kind == "model") {
@@ -1169,12 +1184,17 @@ void builder_window(bool* show, const PcEditorHost& host)
                 s.room = (int)room;
                 s.kind = "remove";
                 s.object = selected;
+                s.collision = clearOnRemove ? "clear" : "keep";
                 add_step(s);
-                say("Object " + std::to_string(selected) + " will be removed (Build, then Play to see it).");
+                say("Object " + std::to_string(selected) + " will be removed (Apply now shows it).");
             }
             ImGui::EndDisabled();
-            tooltip("The object is no longer drawn. Its collision (where Ashley can walk) stays:\n"
-                    "the game cannot tell which floor heights it made.");
+            tooltip("The object is no longer drawn.");
+            ImGui::SameLine();
+            ImGui::Checkbox("Clear its floor and walls", &clearOnRemove);
+            tooltip("Off: Ashley still bumps into it or stands on it where it was.\n"
+                    "On: the heights it most likely made (equal to its top) take the height of the\n"
+                    "floor around it. Walls of other pieces or of the room stay.");
             ImGui::SameLine();
             ImGui::BeginDisabled(!haveAshley);
             if (ImGui::Button("Copy to Ashley")) {

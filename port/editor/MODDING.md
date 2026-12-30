@@ -13,7 +13,8 @@ folder without its `game` subfolder.
    Choose a mod folder and press Open. A new folder starts an empty mod.
 3. Change the room with the tabs:
    - **Pieces**: the room's objects. Select one to see it outlined.
-     *Remove from room* hides it. *Copy to Ashley* adds a copy at his
+     *Remove from room* hides it. Tick *Clear its floor and walls* to
+     also undo its collision. *Copy to Ashley* adds a copy at his
      feet. *Add to this room* copies objects of another room (zone,
      room, a list like `3, 4-6`) or imports your own model. The
      *Collision* choice says how new pieces stop Ashley: walk on top,
@@ -54,6 +55,9 @@ To build a mod from a terminal:
 ```
 
 - `remove`: object numbers to hide. They keep their collision.
+- `clear`: as `remove`, and the floor and walls the object most likely
+  made (heights equal to its top) take the height of the floor around
+  it.
 - `add`: copies (`from` and `objects`) or models (`gltf`). `at` is the
   bottom centre, `offset` moves the piece by that much instead, `turn` is
   90, 180 or 270. `collision` is `surface` (default), `solid` or `none`.
@@ -73,6 +77,7 @@ build stops with a message if the zone has no room left.
 
 ## Limits
 
-- A removed piece still blocks or holds Ashley where it was.
+- `clear` guesses which heights a piece made. A piece standing in the
+  same place as a wall of the room clears nothing there.
 - Copies between zones take texture space in the target zone.
 - Effects and sounds started by scripts cannot be changed yet.
