@@ -19,8 +19,10 @@ shared: whoever plays it builds it from their own disc. MOD.json:
 
 - "remove": objects of the room to empty (they keep their number, which the
   room's culling lists and scripts use);
-- "add": objects of any room, copied after the room's own, moved by
-  "offset" (game units: 128 = one floor tile; y points down). Objects from
+- "add": objects of any room ({"from": "9/0", "objects": [...]}) or a
+  model of your own ({"gltf": "statue.glb"}, a path next to MOD.json; see
+  gltfimport.py), placed after the room's own and moved by "offset"
+  (game units: 128 = one floor tile; y points down). Objects from
   another zone bring their textures: the tool copies the texels and
   palettes they use into free space of this zone's textures and adds them
   to its zone file (MAP/ZONEnnn.ZND).
@@ -35,6 +37,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mpdgeom  # noqa: E402
 import mpdtool  # noqa: E402
+import gltfimport  # noqa: E402
 
 GEOMETRY = mpdtool.SECTIONS.index("geometry")
 TEXTURE_EFFECTS = mpdtool.SECTIONS.index("textureEffects")
@@ -293,6 +296,18 @@ class ZoneSpace:
             self.added.append((768 + slot * 16, row, 16, 1, words))
         return row * 64 + 48 + slot
 
+    def put_texels(self, w, h, words):
+        """Places new texels (w x h words) in free space: their VRAM place."""
+        found = self.find(w, h)
+        if found is None:
+            raise ValueError("zone %d has no free %dx%d texture space left" % (self.zone, w * 4, h))
+        dx, dy = found
+        self.use(dx, dy, w, h)
+        for row in range(h):
+            self.vram[(dy + row) * 1024 + dx:(dy + row) * 1024 + dx + w] = words[row * w:(row + 1) * w]
+        self.added.append((dx, dy, w, h, list(words)))
+        return dx, dy
+
     def take_texels(self, src, x, y, w, h):
         key = (src.zone, x, y, w, h)
         if key in self.copies:  # the same texels copied again
@@ -385,7 +400,7 @@ def shift(obj, offset):
                 raise ValueError("an object moved out of the room's range")
 
 
-def build(recipe, out_dir, disc):
+def build(recipe, out_dir, disc, base_dir="."):
     zones = {}
 
     def zone(z):
@@ -408,6 +423,10 @@ def build(recipe, out_dir, disc):
             for p in objects[i]["polys"]:
                 p["verts"] = [p["verts"][0]] * len(p["verts"])
         for add in entry.get("add", []):
+            if "gltf" in add:
+                path = os.path.join(base_dir, add["gltf"])
+                objects += gltfimport.build_objects(path, dst, add.get("offset", (0, 0, 0)))
+                continue
             sz, sr = parse_room(add["from"])
             src = zone(sz)
             src_objects = mpdgeom.parse(geometry(src.room_file(sr)[1]))
@@ -468,7 +487,7 @@ def main(argv):
         del argv[i:i + 2]
     if len(argv) == 3 and argv[0] == "build":
         recipe = json.load(open(argv[1]))
-        for f in build(recipe, argv[2], mpdtool.Disc(disc_path)):
+        for f in build(recipe, argv[2], mpdtool.Disc(disc_path), os.path.dirname(os.path.abspath(argv[1]))):
             print("wrote", f)
     elif len(argv) == 2 and argv[0] == "objects":
         list_objects(mpdtool.Disc(disc_path), *parse_room(argv[1]))
