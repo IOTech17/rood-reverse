@@ -1453,7 +1453,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     wait:N;tab:NAME;scriptset:S:AT:KEY:VALUE;scripttext:S:I:TEXT;scriptadd:S:AT:COMMAND;scriptremove:S:AT;scriptmessage:S:AT:TEXT;scriptnew;triggerremove:I;triggeradd:JSON;triggerform:KIND:X:Z:FLAG:OP (S: number or entry; Scripts window open);chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;spawnfrom:Z/R:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;tab:NAME;scriptset:S:AT:KEY:VALUE;scripttext:S:I:TEXT;scriptadd:S:AT:COMMAND;scriptremove:S:AT;scriptmessage:S:AT:TEXT;scriptnew;triggerremove:I;triggeradd:JSON;triggerform:KIND:X:Z:FLAG:OP (S: number or entry; Scripts window open);chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;spawnfrom:Z/R:N;click:X:Y;scriptselect:S:AT;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -1606,6 +1606,11 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.kind = "music";
         s.music = atoi(t.c_str() + 6);
         add_step(s);
+    } else if (float cx, cy; sscanf(t.c_str(), "click:%f:%f", &cx, &cy) == 2) { // window pixels
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(cx, cy);
+        io.AddMouseButtonEvent(0, true); // ImGui spreads these over the next frames
+        io.AddMouseButtonEvent(0, false);
     } else if (t.rfind("script", 0) == 0 || t.rfind("trigger", 0) == 0) {
         if (!scripts_test_edit(t.c_str())) { // the Scripts window still reads the room
             tokens.insert(tokens.begin(), t);

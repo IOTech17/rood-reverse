@@ -9,6 +9,7 @@
 // from the disc with the command table of the decompilation; this window
 // shows the result with the mod's changes over it, and draws the trigger
 // tiles over the Game panel.
+#define IMGUI_DEFINE_MATH_OPERATORS
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -49,6 +51,8 @@ struct Command {
     std::string editName, group; // empty: its settings cannot be changed
     std::vector<Setting> settings;
     bool locked = false; // steers the script: cannot be removed
+    std::string steer;   // that, in words (empty: only a jump, or a plain command)
+    std::vector<std::pair<int, std::string>> ways; // where it can go on: offset (-1: nowhere), label
 };
 struct Script {
     std::string label;
@@ -174,6 +178,13 @@ void load(const PcEditorHost& host, long zone, long room)
                 c.group = group;
                 rs.addable.push_back(c);
                 last = &rs.addable.back();
+            } else if (line[0] == 'Q' && last != nullptr) {
+                last->steer = line + 2;
+            } else if (line[0] == 'W' && last != nullptr) {
+                int to = -1, n = 0;
+                if (sscanf(line + 2, "%d %n", &to, &n) == 1) {
+                    last->ways.push_back({ to, line + 2 + n });
+                }
             } else if (line[0] == 'L' && last != nullptr) {
                 last->locked = true;
             } else if (line[0] == 'F' && last != nullptr) {
@@ -692,6 +703,350 @@ void commands_ui(const Script& sc)
     }
 }
 
+// --- the chart ---------------------------------------------------------------
+
+struct ChartRow {
+    Command c;
+    int added; // its change's number; -1: the game's own
+};
+struct ChartBox {
+    int offset; // of its first command; -1: what starts the script
+    std::vector<ChartRow> rows;
+    std::vector<std::pair<int, std::string>> ways;
+};
+
+float chartZoom = 1;
+std::set<int> chartOpen; // boxes shown in full, by offset
+const int kChartRows = 8;
+
+// The script cut at every place it jumps from or to. Boxes that only jump
+// on, and those nothing leads to, are left out (lost: how many commands
+// that hides).
+std::vector<ChartBox> chart_boxes(const Script& sc, int* lost)
+{
+    std::set<int> starts;
+    for (size_t i = 0; i < sc.commands.size(); ++i) {
+        const Command& c = sc.commands[i];
+        if (i == 0 || !sc.commands[i - 1].ways.empty()) {
+            starts.insert(c.offset);
+        }
+        for (const auto& w : c.ways) {
+            if (w.first >= 0) {
+                starts.insert(w.first);
+            }
+        }
+    }
+    std::vector<ChartBox> all;
+    std::map<int, int> at; // offset -> box
+    for (const Command& c : sc.commands) {
+        if (starts.count(c.offset) != 0) {
+            if (!all.empty() && all.back().ways.empty()) {
+                all.back().ways.push_back({ c.offset, "" });
+            }
+            at[c.offset] = (int)all.size();
+            all.push_back({ c.offset, {}, {} });
+        }
+        for (const ScriptAdded& a : script_added({ loadedZone, loadedRoom, sc.number, c.offset })) {
+            all.back().rows.push_back({ added_command(a, c.offset), a.step });
+        }
+        if (c.name != "nop" && (c.ways.empty() || !c.steer.empty())) {
+            all.back().rows.push_back({ c, -1 });
+        }
+        if (!c.ways.empty()) {
+            all.back().ways = c.ways;
+        }
+    }
+    auto through = [&](int offset) { // past the boxes that only jump on
+        for (size_t n = 0; n < all.size() && offset >= 0; ++n) {
+            auto it = at.find(offset);
+            if (it == at.end()) {
+                return -1;
+            }
+            const ChartBox& b = all[it->second];
+            if (!b.rows.empty() || b.ways.size() != 1) {
+                break;
+            }
+            offset = b.ways[0].first;
+        }
+        return offset;
+    };
+    std::set<int> reached;
+    std::vector<int> todo;
+    if (!all.empty()) {
+        todo.push_back(through(all[0].offset));
+    }
+    while (!todo.empty()) {
+        int offset = todo.back();
+        todo.pop_back();
+        if (offset < 0 || !reached.insert(offset).second) {
+            continue;
+        }
+        for (auto& w : all[at[offset]].ways) {
+            w.first = through(w.first);
+            todo.push_back(w.first);
+        }
+    }
+    std::vector<ChartBox> out;
+    out.push_back({ -1, {}, {} });
+    if (!all.empty()) {
+        out[0].ways.push_back({ through(all[0].offset), "" });
+    }
+    *lost = 0;
+    for (ChartBox& b : all) {
+        if (reached.count(b.offset) != 0) {
+            out.push_back(std::move(b));
+        } else {
+            *lost += (int)b.rows.size();
+        }
+    }
+    return out;
+}
+
+// What starts the script: its triggers, the game's and the mod's.
+std::vector<std::string> chart_start(const Script& sc)
+{
+    std::vector<std::string> out;
+    if (sc.number < 0) {
+        out.push_back("When the room loads");
+    }
+    for (size_t i = 0; i < loaded.triggers.size() && sc.number >= 0; ++i) {
+        const Trigger& t = loaded.triggers[i];
+        if (t.script == sc.number && !trigger_removed(loadedZone, loadedRoom, (int)i)) {
+            out.push_back("Trigger " + std::to_string(i) + ": when " + kinds_text(t.kinds));
+            for (const Condition& c : t.conditions) {
+                out.push_back("  if " + condition_text(c));
+            }
+        }
+    }
+    for (const TriggerAdded& t : triggers_added(loadedZone, loadedRoom)) {
+        if (sc.number >= 0 && t.script == sc.number) {
+            out.push_back("New trigger: when " + t.text);
+        }
+    }
+    if (out.empty()) {
+        out.push_back("No trigger of this room starts it");
+    }
+    return out;
+}
+
+void chart_ui(const Script& sc)
+{
+    int lost = 0;
+    std::vector<ChartBox> chart = chart_boxes(sc, &lost);
+    std::vector<std::string> start = chart_start(sc);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+    int percent = (int)(chartZoom * 100 + 0.5f);
+    if (ImGui::SliderInt("Zoom", &percent, 40, 150, "%d%%")) {
+        chartZoom = percent / 100.0f;
+    }
+    tooltip("Ctrl + wheel over the chart does the same. Drag with the right or middle\n"
+            "button to move the chart. Click a command to see and change its settings.");
+    if (lost > 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d commands nothing leads to are only in the Commands list.", lost);
+    }
+
+    const Command* selected = nullptr;
+    Command selectedAdded {};
+    for (const ChartBox& b : chart) {
+        for (const ChartRow& r : b.rows) {
+            if (r.c.offset == selCommand && r.added == selAdded) {
+                selectedAdded = r.c;
+                selected = &selectedAdded;
+            }
+        }
+    }
+    ImVec2 room = ImGui::GetContentRegionAvail(), area(0, 0);
+    bool beside = room.x > ImGui::GetFontSize() * 45;
+    if (selected != nullptr && beside) {
+        area.x = room.x - ImGui::GetFontSize() * 20;
+    } else if (selected != nullptr) {
+        area.y = -room.y * 0.4f;
+    }
+    ImGui::BeginChild("##chart", area, 0, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoMove);
+    ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::IsWindowHovered() && io.KeyCtrl && io.MouseWheel != 0) {
+        float was = chartZoom;
+        chartZoom = SDL_clamp(chartZoom * (io.MouseWheel > 0 ? 1.1f : 1 / 1.1f), 0.4f, 1.5f);
+        ImVec2 p = ImGui::GetMousePos() - ImGui::GetWindowPos(); // the place under the mouse stays there
+        ImGui::SetScrollX((ImGui::GetScrollX() + p.x) * chartZoom / was - p.x);
+        ImGui::SetScrollY((ImGui::GetScrollY() + p.y) * chartZoom / was - p.y);
+    }
+    static bool dragging;
+    bool held = ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+    if (ImGui::IsWindowHovered()
+        && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseClicked(ImGuiMouseButton_Middle))) {
+        dragging = true;
+    }
+    dragging = dragging && held;
+    if (dragging) {
+        ImGui::SetScrollX(ImGui::GetScrollX() - io.MouseDelta.x);
+        ImGui::SetScrollY(ImGui::GetScrollY() - io.MouseDelta.y);
+    }
+
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * chartZoom);
+    float line = ImGui::GetTextLineHeight() * 1.2f, pad = line * 0.4f, widest = line * 20;
+    struct Text {
+        std::string text;
+        ImU32 colour;
+        const ChartRow* row; // nullptr: not a command
+        bool more;
+    };
+    std::vector<std::vector<Text>> texts(chart.size());
+    std::vector<FlowBox> boxes(chart.size());
+    std::map<int, int> at;
+    ImU32 plain = ImGui::GetColorU32(ImGuiCol_Text), dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    ImU32 blue = ImGui::GetColorU32(ImVec4(0.45f, 0.75f, 1.0f, 1));
+    for (size_t i = 0; i < chart.size(); ++i) {
+        const ChartBox& b = chart[i];
+        at[b.offset] = (int)i;
+        if (b.offset < 0) {
+            for (const std::string& t : start) {
+                texts[i].push_back({ t, plain, nullptr, false });
+            }
+        }
+        bool open = chartOpen.count(b.offset) != 0 || (int)b.rows.size() <= kChartRows;
+        for (size_t k = 0; k < b.rows.size(); ++k) {
+            const ChartRow& r = b.rows[k];
+            bool steers = r.added < 0 && !r.c.steer.empty();
+            // A long box shows its start, its changes and how it ends.
+            bool removed = r.added < 0 && script_removed({ loadedZone, loadedRoom, sc.number, r.c.offset });
+            bool changed = r.added >= 0 || (!removed && command_changed(sc, r.c));
+            bool picked = r.c.offset == selCommand && r.added == selAdded;
+            if (!open && (int)k >= kChartRows - 2 && r.c.ways.empty() && !removed && !changed && !picked) {
+                continue;
+            }
+            std::string words = steers ? r.c.steer : r.c.name;
+            if (!steers) {
+                std::string more = command_text(sc, r.c, r.added >= 0);
+                words += more.empty() || r.c.settings.empty() ? "" : "  " + more;
+            }
+            words = (r.added >= 0 ? "+ " : "") + words + (removed ? " (removed)" : "");
+            texts[i].push_back({ words,
+                removed          ? ImGui::GetColorU32(kRemoved)
+                    : changed    ? ImGui::GetColorU32(kChanged)
+                    : steers     ? blue
+                    : r.c.settings.empty() ? dim
+                                           : plain,
+                &r, false });
+        }
+        if ((int)b.rows.size() > kChartRows) {
+            int hidden = (int)b.rows.size() - (int)texts[i].size();
+            texts[i].push_back({ open ? "show less" : "... " + std::to_string(hidden) + " more", dim, nullptr, true });
+        }
+        float w = line * 6;
+        for (const Text& t : texts[i]) {
+            w = SDL_max(w, ImGui::CalcTextSize(t.text.c_str()).x);
+        }
+        boxes[i].size = ImVec2(SDL_min(w, widest) + pad * 2, line * SDL_max((int)texts[i].size(), 1) + pad * 2);
+    }
+    std::vector<FlowEdge> edges;
+    std::vector<const std::string*> labels;
+    for (size_t i = 0; i < chart.size(); ++i) {
+        for (const auto& w : chart[i].ways) {
+            if (w.first >= 0 && at.count(w.first) != 0) {
+                edges.push_back({ (int)i, at[w.first], {} });
+                labels.push_back(&w.second);
+            }
+        }
+    }
+    ImVec2 size = flow_layout(boxes, edges, line * 1.5f);
+    ImVec2 origin = ImGui::GetCursorScreenPos() + ImVec2(pad, pad), clipFrom = ImGui::GetWindowPos(),
+           clipTo = clipFrom + ImGui::GetWindowSize();
+    if (size.x + pad * 2 < ImGui::GetContentRegionAvail().x) { // a small chart stands in the middle
+        origin.x += (ImGui::GetContentRegionAvail().x - size.x) / 2 - pad;
+    }
+    static long shown[3] = { -1, -1, -1 };
+    if (shown[0] != loadedZone || shown[1] != loadedRoom || shown[2] != sc.number) { // another script: from its start
+        shown[0] = loadedZone;
+        shown[1] = loadedRoom;
+        shown[2] = sc.number;
+        ImGui::SetScrollX(SDL_max(0.0f, boxes[0].at.x + boxes[0].size.x / 2 - ImGui::GetWindowWidth() / 2));
+        ImGui::SetScrollY(0);
+    }
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    int hovered = -1;
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        ImVec2 a = origin + boxes[i].at;
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, a + boxes[i].size)) {
+            hovered = (int)i;
+        }
+    }
+    ImU32 lineColour = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    for (int pass = 0; pass < 2; ++pass) { // those of the box under the mouse on top
+        for (size_t k = 0; k < edges.size(); ++k) {
+            const FlowEdge& e = edges[k];
+            bool lit = hovered >= 0 && (e.from == hovered || e.to == hovered);
+            if (lit != (pass == 1)) {
+                continue;
+            }
+            ImU32 colour = lit ? blue : lineColour;
+            for (size_t i = 0; i < e.line.size(); ++i) {
+                draw->PathLineTo(origin + e.line[i]);
+            }
+            draw->PathStroke(colour, lit ? 2.5f : 1.5f);
+            ImVec2 tip = origin + e.line.back();
+            float h = line * 0.3f;
+            draw->AddTriangleFilled(tip, tip + ImVec2(-h * 0.7f, -h), tip + ImVec2(h * 0.7f, -h), colour);
+            if (!labels[k]->empty()) {
+                ImVec2 p = origin + e.line[0] + ImVec2(pad * 0.5f, 0);
+                draw->AddRectFilled(p, p + ImGui::CalcTextSize(labels[k]->c_str()), ImGui::GetColorU32(ImGuiCol_WindowBg, 0.8f));
+                draw->AddText(p, colour, labels[k]->c_str());
+            }
+        }
+    }
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        ImVec2 a = origin + boxes[i].at, b = a + boxes[i].size;
+        if (b.x < clipFrom.x || b.y < clipFrom.y || a.x > clipTo.x || a.y > clipTo.y) {
+            continue;
+        }
+        bool first = chart[i].offset < 0;
+        draw->AddRectFilled(a, b, ImGui::GetColorU32(first ? ImGuiCol_Header : ImGuiCol_FrameBg), pad);
+        draw->AddRect(a, b, (int)i == hovered ? blue : ImGui::GetColorU32(ImGuiCol_Border), pad);
+        ImGui::PushID((int)i);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0)); // rows end where the next one starts
+        for (size_t k = 0; k < texts[i].size(); ++k) {
+            const Text& t = texts[i][k];
+            ImVec2 p(a.x + pad, a.y + pad + line * k);
+            ImVec4 clip(a.x, a.y, b.x - pad * 0.5f, b.y);
+            if (t.row != nullptr || t.more) {
+                ImGui::SetCursorScreenPos(ImVec2(a.x, p.y));
+                ImGui::PushID((int)k);
+                bool isSelected = t.row != nullptr && t.row->c.offset == selCommand && t.row->added == selAdded;
+                if (ImGui::Selectable("##row", isSelected, 0, ImVec2(boxes[i].size.x, line))) {
+                    if (t.more) {
+                        if (!chartOpen.insert(chart[i].offset).second) {
+                            chartOpen.erase(chart[i].offset);
+                        }
+                    } else {
+                        selCommand = isSelected ? -1 : t.row->c.offset;
+                        selAdded = isSelected ? -1 : t.row->added;
+                    }
+                }
+                if (t.row != nullptr && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+                    ImGui::SetTooltip("%04x  %s", t.row->c.offset, t.text.c_str());
+                }
+                ImGui::PopID();
+            }
+            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), p, t.colour, t.text.c_str(), nullptr, 0, &clip);
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopID();
+    }
+    ImGui::SetCursorScreenPos(ImGui::GetWindowPos() - ImVec2(ImGui::GetScrollX(), ImGui::GetScrollY()));
+    ImGui::Dummy(size + ImVec2(pad * 4, pad * 4));
+    ImGui::PopFont();
+    ImGui::EndChild();
+    if (selected != nullptr) {
+        if (beside) {
+            ImGui::SameLine();
+        }
+        ImGui::BeginChild("##settings");
+        settings_ui(sc, *selected, selAdded);
+        ImGui::EndChild();
+    }
+}
+
 int free_script()
 {
     std::vector<int> used = script_numbers();
@@ -822,6 +1177,15 @@ bool scripts_test_edit(const char* token)
         add_form_trigger();
         return true;
     }
+    if (sscanf(token, "scriptselect:%d:%d", &v, &at) == 2) { // the script's number (-1: entry), a command
+        std::vector<int> numbers = script_numbers();
+        for (size_t k = 0; k < numbers.size(); ++k) {
+            selScript = numbers[k] == v ? (int)k : selScript;
+        }
+        selCommand = at;
+        selAdded = -1;
+        return true;
+    }
     if (strcmp(token, "scriptnew") == 0) {
         new_script();
         return true;
@@ -899,6 +1263,12 @@ void scripts_window(bool* show, const PcEditorHost& host)
     if (!*show) {
         return;
     }
+    if (SDL_getenv("VS_EDITOR_SCRIPT_CHART") != nullptr) { // QA: the chart in a window of its own, large
+        const ImGuiViewport* v = ImGui::GetMainViewport();
+        ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
+        ImGui::SetNextWindowPos(v->WorkPos);
+        ImGui::SetNextWindowSize(ImVec2(v->WorkSize.x * 0.78f, v->WorkSize.y));
+    }
     if (!ImGui::Begin(kScripts, show)) {
         ImGui::End();
         return;
@@ -909,6 +1279,9 @@ void scripts_window(bool* show, const PcEditorHost& host)
         empty_state("Start the game and enter a room to see its scripts.");
         ImGui::End();
         return;
+    }
+    if (const char* e = SDL_getenv("VS_EDITOR_SCRIPT_ROOM")) { // QA: another room's scripts
+        sscanf(e, "%ld/%ld", &zone, &room);
     }
     if (state != 1 && (zone != loadedZone || room != loadedRoom)) {
         load(host, zone, room);
@@ -1071,6 +1444,11 @@ void scripts_window(bool* show, const PcEditorHost& host)
         if (ImGui::BeginTabBar("##script")) {
             if (ImGui::BeginTabItem("Commands")) {
                 commands_ui(sc);
+                ImGui::EndTabItem();
+            }
+            static bool openChart = SDL_getenv("VS_EDITOR_SCRIPT_CHART") != nullptr; // QA
+            if (ImGui::BeginTabItem("Chart", nullptr, openChart ? ImGuiTabItemFlags_SetSelected : 0)) {
+                chart_ui(sc);
                 ImGui::EndTabItem();
             }
             char texts[32];

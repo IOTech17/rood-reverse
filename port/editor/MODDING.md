@@ -53,6 +53,12 @@ Trigger tiles are drawn over the Game panel; the selected one is yellow.
 You can change the settings of commands for sounds, music, effects and
 animations, the size and place of text boxes, and the texts:
 
+- **Chart** tab: the script as a flow chart, from what starts it to its
+  end, with a box for each run of commands and a line for each way it can
+  go on (*yes* / *no* after a test, *part* for what runs at the same
+  time). Click a command to change it, as in the Commands tab; the mod's
+  changes are in yellow. Drag with the right or middle button to move the
+  chart, Ctrl + wheel to zoom.
 - **Commands** tab: pick a kind in the list (sound, music, ...), click a
   command and change its settings. Orange means changed; *Undo* brings the
   game's own value back.

@@ -216,6 +216,19 @@ bool room_now(long* zone, long* room);
 // A tile's floor height (markers.cpp), fallback when off the map.
 int floor_height(int tx, int tz, int fallback);
 
+// Lays out a flow chart (flow.cpp): boxes in rows from top to bottom, each
+// below all that lead to it; an edge to an earlier box (a loop) goes around
+// on the right. In: the boxes' sizes, in the script's order, and the edges.
+// Out: the boxes' places, the edges' lines and the chart's size.
+struct FlowBox {
+    ImVec2 size, at;
+};
+struct FlowEdge {
+    int from, to;
+    std::vector<ImVec2> line; // from the box's bottom to the other's top
+};
+ImVec2 flow_layout(std::vector<FlowBox>& boxes, std::vector<FlowEdge>& edges, float gap);
+
 // Scripts (scripts.cpp): the room's event triggers and scripts, decoded by
 // port/tools/scripttool.py, their settings and texts changed in the open
 // mod; trigger tiles drawn over the Game panel.

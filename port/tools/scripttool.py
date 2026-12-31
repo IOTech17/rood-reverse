@@ -13,6 +13,8 @@
         C offset op name args      its commands (op -1: not a command)
         E name group               an editable command: its name in recipes
         F key value min max label  its settings
+        Q text                     a command that steers the script, in words
+        W target label             where it can go on (-1: nowhere)
         X index text               the script's texts (JSON strings)
         A name group               a command that can be added, then its settings (F)
 
@@ -836,6 +838,46 @@ def setting_lines(cmd):
     return ["F %s %d %d %d %s" % (s[0], get_setting(cmd, s), s[3], s[4], s[5]) for s in editable(cmd)[2]]
 
 
+def ways(at, op, args, after):
+    """What a command that steers the script does, for the editor's chart:
+    (words, [(where it can go on: an offset, or -1 for the end, label)]), the
+    straight way first (none: just on); None for other commands. after: the offset of the
+    command that follows."""
+    if op in END:
+        return "end of the script", [(-1, "")]
+    if op == 0xF6:
+        return "end of this part", [(-1, "")]
+    if op == 0x48:
+        return "back to where the reset was asked", [(-1, "")]
+    plain = {0x0D: lambda: "Start skips the scene from here on", 0x0F: lambda: "end of the skipped scene's part",
+             0x46: lambda: "the switch flag is flag %d" % struct.unpack("<H", args),
+             0x49: lambda: "counter %d = %d" % (args[0], args[1]),
+             0xF4: lambda: ("stop part %d" if args[0] & 0x80 else "wait for part %d") % (args[0] & 3),
+             0xF7: lambda: "next: event file %d" % struct.unpack("<H", args)}
+    if op in plain:
+        return plain[op](), []
+    if op not in JUMPS:
+        return None
+    far = struct.unpack_from("<h", args, JUMPS[op] - 1)[0]
+    to = at - far if op == LOOP else at + far
+    if op in (0x40, 0x41):
+        flag, test = (args[0] & 0xF) << 6 | args[1] >> 2, args[0] >> 4
+        other = "%d" % args[2] if op == 0x40 else "flag %d" % ((args[1] & 3) << 8 | args[2])
+        tests = COMPARE + (["has a bit of"] if op == 0x40 else [])
+        return ("if flag %d %s %s" % (flag, tests[test], other) if test < len(tests) else "if (never true)",
+                [(after, "yes"), (to, "no")])
+    if op == 0x47:
+        return "if the switch flag = %d" % args[0], [(after, "no"), (to, "yes")]
+    if op == LOOP:
+        return ("again, for ever", [(to, "")]) if args[0] == 0xFF else \
+            ("again until counter %d is 0" % args[0], [(after, "done"), (to, "again")])
+    if op == 0xF5:
+        return "part %d starts beside this" % args[0], [(after, "part %d" % args[0]), (to, "goes on")]
+    if op == 0x0E:
+        return "if the scene was skipped", [(to, "no"), (after, "yes")]
+    return "", [(to, "")]
+
+
 def room_lines(mpd, table):
     parts = room_parts(mpd)
     out = []
@@ -846,11 +888,17 @@ def room_lines(mpd, table):
                                        a.hex() if a else "-"))
     for label, data, at, end in room_blobs(parts):
         out.append("S " + label)
-        for p, op, args in trim_padding(decode_script(data[:script_end(data, at, end)], at + 0x10, table)):
+        cmds = trim_padding(decode_script(data[:script_end(data, at, end)], at + 0x10, table))
+        for k, (p, op, args) in enumerate(cmds):
             out.append("C %d %d %s %s" % (p - at, -1 if op is None else op, "??" if op is None else table[op][1],
                                           args.hex() or "-"))
             if op is None or op in FLOW or op in END:
                 out.append("L")  # cannot be removed
+            after = cmds[k + 1][0] - at if k + 1 < len(cmds) else -1
+            way = ways(p - at, op, args, after) if op is not None else None
+            if way:
+                out.append("Q " + way[0])
+                out += ["W %d %s" % w for w in way[1]]
             if op in EDITABLE:
                 out.append("E %s %s" % editable(bytes([op]) + args)[:2])
                 out += setting_lines(bytes([op]) + args)
@@ -914,7 +962,13 @@ def verify(disc, table):
                 scripts += 1
                 cmds = decode_script(data[:script_end(data, at, end)], at + 0x10, table)
                 commands += len(cmds)
+                places = {p - at for p, _, _ in cmds}
                 for p, op, args in cmds:
+                    way = ways(p - at, op, args, p - at) if op is not None else None
+                    for to, _ in way[1] if way else []:
+                        if to != -1 and to not in places:
+                            bad += 1
+                            print("room %d/%d: at %d a jump to %d, not a command" % (z, r, p - at, to))
                     if op is None:
                         bad += 1
                         unknown[data[p]] = unknown.get(data[p], 0) + 1
