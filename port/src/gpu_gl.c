@@ -950,6 +950,23 @@ void pc_gpu_gl_fill(int x, int y, int w, int h, uint32_t rgb24)
     gl_Disable(GL_SCISSOR_TEST);
 }
 
+/* The native VRAM's pixels into the texture copy and the target. */
+static void copy_native(int x, int y, int w, int h)
+{
+    upload_rows(x, y, w, h);
+    bind_target();
+    gl_UseProgram(copyProgram);
+    gl_ActiveTexture(GL_TEXTURE0);
+    gl_BindTexture(GL_TEXTURE_2D, vramTex);
+    gl_Uniform1i(uCopyVram, 0);
+    gl_Uniform4i(uCopyRect, x, y, w, h);
+    gl_Uniform1i(uCopyScale, scale);
+    gl_Disable(GL_BLEND);
+    gl_BindVertexArray(emptyVao);
+    gl_DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    gl_BindVertexArray(0);
+}
+
 void pc_gpu_gl_load(int x, int y, int w, int h)
 {
     int x1 = x + w > PC_VRAM_W ? PC_VRAM_W : x + w, y1 = y + h > PC_VRAM_H ? PC_VRAM_H : y + h;
@@ -959,18 +976,24 @@ void pc_gpu_gl_load(int x, int y, int w, int h)
     flush();
     mark_blocks(x, y, x1 - 1, y1 - 1, 0);
     remember_upload(x, y, x1 - x, y1 - y);
-    upload_rows(x, y, x1 - x, y1 - y);
-    bind_target();
-    gl_UseProgram(copyProgram);
-    gl_ActiveTexture(GL_TEXTURE0);
-    gl_BindTexture(GL_TEXTURE_2D, vramTex);
-    gl_Uniform1i(uCopyVram, 0);
-    gl_Uniform4i(uCopyRect, x, y, x1 - x, y1 - y);
-    gl_Uniform1i(uCopyScale, scale);
-    gl_Disable(GL_BLEND);
-    gl_BindVertexArray(emptyVao);
-    gl_DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    gl_BindVertexArray(0);
+    copy_native(x, y, x1 - x, y1 - y);
+}
+
+void pc_gpu_gl_reload(void)
+{
+    if (!pc_gpu_gl_on) {
+        return;
+    }
+    flush();
+    memset(drawnBlocks, 0, sizeof drawnBlocks);
+    for (int i = 0; i < UPLOADS; ++i) { /* those the loaded VRAM still holds stay known */
+        const Upload* u = &uploads[i];
+        if (u->used && pc_texpack_hash(u->x, u->y, u->w, u->h) != u->hash) {
+            forget_upload(i);
+        }
+    }
+    dirtyTiles = 0;
+    copy_native(0, 0, PC_VRAM_W, PC_VRAM_H);
 }
 
 void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h)

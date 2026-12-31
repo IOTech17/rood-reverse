@@ -30,6 +30,7 @@
  * executable.
  */
 #define _GNU_SOURCE
+#include "pc_gpu_gl.h"
 #include "pc_state.h"
 #include "pc_audio.h"
 #include "pc_clock.h"
@@ -493,6 +494,7 @@ void pc_state_load_at(long frame, const char* path)
 static void after_load(void)
 {
     pc_clock_resume(loadedClockNs);
+    pc_gpu_gl_reload();
     pc_audio_flush();
 }
 

@@ -41,6 +41,8 @@ void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h);
 void pc_gpu_gl_fill(int x, int y, int w, int h, uint32_t rgb24);
 /* After the native VRAM received an upload: the same pixels into the target. */
 void pc_gpu_gl_load(int x, int y, int w, int h);
+/* The whole native VRAM was replaced (a save state was loaded). */
+void pc_gpu_gl_reload(void);
 void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h);
 /* The native VRAM changed in [x0..x1] x [y0..y1] (textures to refresh). */
 void pc_gpu_gl_dirty(int x0, int y0, int x1, int y1);
