@@ -28,7 +28,7 @@ namespace {
 enum Phase { IDLE, SAVING, RUNNING, DONE };
 Phase phase = IDLE;
 SDL_Process* process;
-std::string dir, statePath, editsPath, logPath, botPath;
+std::string dir, statePath, editsPath, logPath, botPath, discPath;
 long zone, room;
 int waitFrames;
 long startFrame; // the state continues the frame count: --frames is absolute
@@ -55,10 +55,12 @@ void start_bot()
     std::string nav = out + "/nav.json";
     SDL_CreateDirectory(out.c_str());
     remove(nav.c_str());
+    std::string exe = exe_dir() + "/vagrantstory"; // the state loads only in the build that wrote it
     std::string fr = std::to_string(startFrame + frames);
     std::vector<const char*> args = { "python3", "-u", botPath.c_str(), "--fast", "--rest-risk", "0", "--qa-hp", "999",
         "--qa-mp", "999", "--qa-one-hit", "--frames", fr.c_str(), "--out", out.c_str(), "--nav-memory",
-        nav.c_str(), "--", "--load-state", statePath.c_str(), "--edits", editsPath.c_str(), nullptr };
+        nav.c_str(), "--exe", exe.c_str(), "--", "--load-state", statePath.c_str(), "--edits", editsPath.c_str(),
+        "--disc", discPath.c_str(), nullptr };
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)args.data());
     logPath = out + "/bot.log";
@@ -168,6 +170,7 @@ void botcheck_ui(const PcEditorHost& host, long z, long r)
             zone = z;
             room = r;
             startFrame = host.frame ? host.frame() : 0;
+            discPath = host.disc_path;
             host.save_state(statePath.c_str());
             request_step(); // if paused: the state is written at the next frame
             waitFrames = 600;
