@@ -32,6 +32,12 @@ bool ready;
 bool open;
 bool paused;
 bool stepPending;
+bool liveView = true;  // View > Live view while paused
+bool viewDirty;        // a value changed since the last preview
+bool viewShown;        // the picture is a preview: seen with the view below
+int16_t viewM[9];
+int32_t viewT[3];
+uint32_t viewCtrl[3];
 std::string iniPath;
 
 // Windows (View menu).
@@ -52,6 +58,7 @@ int focusDefaults; // frames until the default tabs are brought forward
 // VS_EDITOR_TEST_EDITS="FRAME:path=value;undo;..." (QA): applied at that frame.
 std::string testEdits;
 long testEditsFrame = -1;
+int testEditsWait;
 
 // VRAM viewer.
 SDL_Texture* vramTex;
@@ -143,6 +150,7 @@ void menu_bar()
         ImGui::MenuItem(ed::kOutliner, nullptr, &showOutliner);
         ImGui::MenuItem(ed::kDetails, nullptr, &showDetails);
         ImGui::Separator();
+        ImGui::MenuItem("Live view while paused", nullptr, &liveView);
         if (ImGui::MenuItem("Reset the layout")) {
             resetLayout = true;
         }
@@ -595,13 +603,51 @@ extern "C" void pc_editor_set_open(int o)
     }
 }
 
+void ed::preview_dirty() { viewDirty = true; }
+
+bool ed::preview_view(int16_t m[9], int32_t t[3], uint32_t ctrl[3])
+{
+    if (!viewShown) {
+        return false;
+    }
+    memcpy(m, viewM, sizeof viewM);
+    memcpy(t, viewT, sizeof viewT);
+    memcpy(ctrl, viewCtrl, sizeof viewCtrl);
+    return true;
+}
+
+// The pixel pick decodes the packets of the shown picture in the game's
+// memory: after an undo they would be other ones, so it keeps the picture.
+extern "C" int pc_editor_preview(void)
+{
+    bool moved = ed::camera_moved();
+    if (!liveView || !(moved || viewDirty) || ed::pick_enabled()) {
+        return 0;
+    }
+    viewDirty = false;
+    return 1;
+}
+
+extern "C" void pc_editor_preview_done(void)
+{
+    const uintptr_t view = 0x1F800014; // vs_scratch.viewMatrix
+    memcpy(viewM, (const void*)view, sizeof viewM);
+    memcpy(viewT, (const void*)(view + 20), sizeof viewT);
+    memcpy(viewCtrl, &host.gte_ctrl[24], sizeof viewCtrl);
+    viewShown = true;
+}
+
 extern "C" int pc_editor_hold(void)
 {
     if (!ready || !open || !paused) {
+        viewShown = false;
+        viewDirty = false; // the running game shows it all
+        ed::camera_moved();
         return 0;
     }
     if (stepPending) {
         stepPending = false;
+        viewShown = false;
         return 0;
     }
     return 1;
@@ -670,7 +716,9 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     if (focusNamed > 0 && --focusNamed == 0) {
         ImGui::SetWindowFocus(SDL_getenv("VS_EDITOR_FOCUS"));
     }
-    if (testEditsFrame >= 0 && host.frame && host.frame() >= testEditsFrame) {
+    if (testEditsWait > 0) {
+        --testEditsWait;
+    } else if (testEditsFrame >= 0 && host.frame && host.frame() >= testEditsFrame) {
         size_t start = 0;
         while (start < testEdits.size()) {
             size_t semi = testEdits.find(';', start);
@@ -689,6 +737,16 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
             } else if (one.rfind("spawn:", 0) == 0) { // spawn:remove:I, spawn:copy:I:X:Z
                 bool ok = ed::spawn_test(one.c_str() + 6);
                 SDL_Log("editor: test spawn %s: %s", one.c_str() + 6, ok ? "added" : "FAILED");
+            } else if (one == "pause" || one == "resume") {
+                paused = one == "pause";
+                SDL_Log("editor: test %s at frame %ld", one.c_str(), host.frame());
+            } else if (one.rfind("camera:", 0) == 0) { // camera:x,y,z,yaw,pitch or camera:off
+                ed::camera_test(one.c_str() + 7);
+                SDL_Log("editor: test camera %s", one.c_str() + 7);
+            } else if (one.rfind("later:", 0) == 0) { // the rest N window pictures later
+                testEditsWait = atoi(one.c_str() + 6);
+                testEdits = semi == std::string::npos ? "" : testEdits.substr(semi + 1);
+                break;
             } else if (one == "botcheck") {
                 ed::botcheck_request();
                 SDL_Log("editor: test bot check");
@@ -712,7 +770,9 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
             }
             start = semi + 1;
         }
-        testEditsFrame = -1;
+        if (testEditsWait == 0) {
+            testEditsFrame = -1;
+        }
     }
 
     ImGui::Render();

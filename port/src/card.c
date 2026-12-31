@@ -26,6 +26,7 @@
 #include "pc_card.h"
 #include "pc_events.h"
 #include "pc_platform.h"
+#include "pc_state.h"
 #include "psx_types.h"
 #include <kernel.h>
 #include <sys/file.h>
@@ -149,6 +150,9 @@ static int save_image(Card* c)
     FILE* f;
     int ok;
 
+    if (pc_state_trying) {
+        return 1;
+    }
     snprintf(tmp, sizeof tmp, "%s.tmp", c->path);
     f = fopen(tmp, "wb");
     if (f == NULL) {
@@ -163,6 +167,19 @@ static int save_image(Card* c)
         return 0;
     }
     return 1;
+}
+
+void pc_card_trial(int on)
+{
+    static PC_HOST Card cardsWere[2];
+    static PC_HOST OpenFile filesWere[MAX_FILES];
+    if (on) {
+        memcpy(cardsWere, cards, sizeof cards);
+        memcpy(filesWere, files, sizeof files);
+    } else {
+        memcpy(cards, cardsWere, sizeof cards);
+        memcpy(files, filesWere, sizeof files);
+    }
 }
 
 void pc_make_parent_dirs(const char* path)

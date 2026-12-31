@@ -64,6 +64,14 @@ bool edit_set(const std::string& path, uint64_t raw);
 // Edits between begin and end are one undo step (a move: x, y, z, tile).
 void edit_group_begin();
 void edit_group_end();
+// Live view while paused: tells the next pc_editor_preview that the picture
+// is out of date.
+void preview_dirty();
+// The view the shown picture was made with, when a preview made it: 1 fills
+// m, t (vs_scratch.viewMatrix) and ctrl (GTE 24..26).
+bool preview_view(int16_t m[9], int32_t t[3], uint32_t ctrl[3]);
+bool camera_moved(); // since the last call
+void camera_test(const char* xyzyp);
 void edits_undo();
 void edits_redo();
 void edits_window(bool* show);

@@ -215,15 +215,29 @@ double squeeze(const PcEditorHost& host)
     return host.aspectW > 0 && host.aspectH > 0 ? 4.0 * host.aspectH / (3.0 * host.aspectW) : 1.0;
 }
 
-bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy)
+// The view of the shown picture: the game's, or the paused live view's.
+bool view(const PcEditorHost& host, int16_t m[9], int32_t t[3], uint32_t ctrl[3])
 {
+    if (preview_view(m, t, ctrl)) {
+        return true;
+    }
     if (host.gte_ctrl == nullptr || !readable(kViewMatrix, 32)) {
         return false;
     }
+    memcpy(m, (const void*)kViewMatrix, 9 * sizeof m[0]);
+    memcpy(t, (const void*)(kViewMatrix + 20), 3 * sizeof t[0]);
+    memcpy(ctrl, &host.gte_ctrl[24], 3 * sizeof ctrl[0]);
+    return true;
+}
+
+bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy)
+{
     int16_t m[9];
     int32_t t[3];
-    memcpy(m, (const void*)kViewMatrix, sizeof m);
-    memcpy(t, (const void*)(kViewMatrix + 20), sizeof t);
+    uint32_t ctrl[3];
+    if (!view(host, m, t, ctrl)) {
+        return false;
+    }
     double v[3];
     for (int r = 0; r < 3; ++r) {
         v[r] = ((double)m[r * 3] * x + (double)m[r * 3 + 1] * y + (double)m[r * 3 + 2] * z) / 4096.0 + t[r];
@@ -231,8 +245,8 @@ bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy
     if (v[2] < 16) {
         return false;
     }
-    double ofx = (int32_t)host.gte_ctrl[24] / 65536.0, ofy = (int32_t)host.gte_ctrl[25] / 65536.0;
-    double h = (double)(uint16_t)host.gte_ctrl[26];
+    double ofx = (int32_t)ctrl[0] / 65536.0, ofy = (int32_t)ctrl[1] / 65536.0;
+    double h = (double)(uint16_t)ctrl[2];
     *sx = (float)(ofx + h * squeeze(host) * v[0] / v[2]);
     *sy = (float)(ofy + h * v[1] / v[2]);
     return true;
@@ -242,13 +256,12 @@ bool project(const PcEditorHost& host, int x, int y, int z, float* sx, float* sy
 // y (the inverse of project); false when the ray misses it.
 bool unproject(const PcEditorHost& host, float sx, float sy, int y, int* wx, int* wz)
 {
-    if (host.gte_ctrl == nullptr || !readable(kViewMatrix, 32)) {
-        return false;
-    }
     int16_t m[9];
     int32_t t[3];
-    memcpy(m, (const void*)kViewMatrix, sizeof m);
-    memcpy(t, (const void*)(kViewMatrix + 20), sizeof t);
+    uint32_t ctrl[3];
+    if (!view(host, m, t, ctrl)) {
+        return false;
+    }
     double a[9], inv[9];
     for (int i = 0; i < 9; ++i) {
         a[i] = m[i] / 4096.0;
@@ -267,9 +280,9 @@ bool unproject(const PcEditorHost& host, float sx, float sy, int y, int* wx, int
     inv[6] = (a[3] * a[7] - a[4] * a[6]) / det;
     inv[7] = (a[1] * a[6] - a[0] * a[7]) / det;
     inv[8] = (a[0] * a[4] - a[1] * a[3]) / det;
-    double h = (double)(uint16_t)host.gte_ctrl[26];
-    double d[3] = { (sx - (int32_t)host.gte_ctrl[24] / 65536.0) / (h * squeeze(host)),
-        (sy - (int32_t)host.gte_ctrl[25] / 65536.0) / h, 1 };
+    double h = (double)(uint16_t)ctrl[2];
+    double d[3] = { (sx - (int32_t)ctrl[0] / 65536.0) / (h * squeeze(host)),
+        (sy - (int32_t)ctrl[1] / 65536.0) / h, 1 };
     double id[3], it[3];
     for (int r = 0; r < 3; ++r) {
         id[r] = inv[r * 3] * d[0] + inv[r * 3 + 1] * d[1] + inv[r * 3 + 2] * d[2];

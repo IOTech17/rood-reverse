@@ -45,6 +45,11 @@ static PC_HOST SDL_Texture* upscaled;
 static PC_HOST int upW, upH;
 #define MAX_UPSCALED 4096 /* cap on the intermediate texture's width */
 static void draw_sharp(int w, int h);
+/* Live view of the paused editor: the trial run ends when the game has shown
+ * its other buffer twice (the first may have been drawn before the change),
+ * or after PREVIEW_MAX frames (screens drawn once). */
+#define PREVIEW_MAX 12
+static PC_HOST int previewFrames, previewFlips, previewY;
 static PC_HOST uint8_t* rgb; /* display snapshot, heap (see the 24-bit window check) */
 static PC_HOST uint16_t keyboardButtons;
 static PC_HOST SDL_Gamepad* gamepads[4];
@@ -94,6 +99,16 @@ static uintptr_t pick_at(int x, int y)
 static void wire_enable(int on) { pc_gpu_wire_on = on; }
 
 static void write_ppm(const char* path, const uint8_t* rgb, int w, int h);
+
+/* VS_WINDOW_SHOT_DELAY=N (QA): N window pictures later, for a paused editor. */
+static int shot_due(void)
+{
+    static PC_HOST int delay = -1;
+    if (delay < 0) {
+        delay = SDL_getenv("VS_WINDOW_SHOT_DELAY") ? atoi(SDL_getenv("VS_WINDOW_SHOT_DELAY")) : 0;
+    }
+    return shotPath != NULL && pc_frames_shown() == shotFrame && delay-- <= 0;
+}
 
 static void save_window_shot(void)
 {
@@ -394,6 +409,9 @@ void pc_window_poll_input(void)
 static void show_frame(int w, int h)
 {
     int editor = pc_editor_is_open();
+    if (pc_state_trying) {
+        return; /* the picture is ready: shown once the trial is undone */
+    }
     if (glContext != NULL) {
         int winW = 0, winH = 0;
         SDL_GetWindowSizeInPixels(window, &winW, &winH);
@@ -403,7 +421,7 @@ static void show_frame(int w, int h)
         } else {
             pc_present_gl_draw(winW, winH);
         }
-        if (shotPath != NULL && pc_frames_shown() == shotFrame) {
+        if (shot_due()) {
             save_window_shot();
             shotPath = NULL;
         }
@@ -420,7 +438,7 @@ static void show_frame(int w, int h)
     } else if (texture != NULL) {
         draw_sharp(w, h);
     }
-    if (shotPath != NULL && pc_frames_shown() == shotFrame) {
+    if (shot_due()) {
         save_window_shot();
         shotPath = NULL;
     }
@@ -495,7 +513,9 @@ void pc_window_present(void)
     if (window == NULL) {
         return;
     }
-    pc_window_poll_input();
+    if (!pc_state_trying) {
+        pc_window_poll_input();
+    }
     int fresh;
     if (pc_gpu_gl_on && pc_display.enabled && pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
         unsigned fbo;
@@ -549,12 +569,37 @@ void pc_window_present(void)
     }
     show_frame(w, h);
 held:
+    if (pc_state_trying) {
+        if (previewY != pc_display.y) {
+            previewY = pc_display.y;
+            ++previewFlips;
+        }
+        if (++previewFrames >= PREVIEW_MAX || previewFlips >= 2) {
+            pc_editor_preview_done();
+            pc_state_undo(); /* back in the loop below */
+        }
+        return;
+    }
     /* Pause in the editor: the game waits here, at a frame boundary, with
      * the host clock stopped so it resumes without catching up. */
     if (pc_editor_hold()) {
         int64_t heldAt = pc_clock_ns();
         while (pc_editor_hold()) {
             pc_window_poll_input();
+            if (pc_editor_preview()) {
+                int trial;
+                pc_clock_resume(heldAt);
+                trial = pc_state_try();
+                if (trial == 1) {
+                    previewFrames = previewFlips = 0;
+                    previewY = pc_display.y;
+                    pc_clock_trial(1);
+                    return; /* the game runs on, until the undo above */
+                }
+                if (trial == 0) {
+                    pc_clock_trial(0);
+                }
+            }
             show_frame(texW, texH);
             SDL_Delay(15);
         }

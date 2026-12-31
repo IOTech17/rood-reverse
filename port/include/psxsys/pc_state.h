@@ -44,6 +44,16 @@ void pc_state_save_at(long frame, const char* path);
  * path as the window's load key, for tests). */
 void pc_state_load_at(long frame, const char* path);
 
+/* A trial run, for the paused editor's live view: pc_state_try keeps a copy
+ * of the machine in memory and returns 1, and the game may run on; at a
+ * later point of the game pc_state_undo puts everything back, and the same
+ * pc_state_try call returns once more, with 0. -1: no memory for the copy.
+ * pc_state_trying: 1 in between; nothing may leave the process then (sound,
+ * dumps, saves). */
+int pc_state_try(void);
+__attribute__((noreturn)) void pc_state_undo(void);
+extern int pc_state_trying;
+
 /* Called once per displayed frame, after the frame counter advanced: the
  * only point where states are saved or loaded. */
 void pc_state_frame(long framesShown);

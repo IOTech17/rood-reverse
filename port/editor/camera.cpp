@@ -44,6 +44,29 @@ bool camera_captures_keys() { return on && looking; }
 
 bool camera_enabled() { return on; }
 
+bool camera_moved()
+{
+    static float last[6];
+    float now[6] = { on ? 1.0f : 0.0f, 0, 0, 0, 0, 0 };
+    if (on) {
+        now[1] = pos[0], now[2] = pos[1], now[3] = pos[2], now[4] = yaw, now[5] = pitch;
+    }
+    bool moved = (on && fromGame) || memcmp(last, now, sizeof now) != 0;
+    memcpy(last, now, sizeof now);
+    return moved;
+}
+
+void camera_test(const char* e)
+{
+    float y, p;
+    on = sscanf(e, "%f,%f,%f,%f,%f", &pos[0], &pos[1], &pos[2], &y, &p) == 5;
+    if (on) {
+        yaw = y * 3.14159265f / 180.0f;
+        pitch = p * 3.14159265f / 180.0f;
+        fromGame = false;
+    }
+}
+
 void camera_enable(bool v) { on = v; }
 
 void camera_ui()
@@ -59,7 +82,7 @@ void camera_ui()
         if (ImGui::SmallButton("Back to the game's view")) {
             fromGame = true;
         }
-        ImGui::TextDisabled("at %.0f, %.0f, %.0f  (paused: steps show the view)", pos[0], pos[1], pos[2]);
+        ImGui::TextDisabled("at %.0f, %.0f, %.0f  ", pos[0], pos[1], pos[2]);
     } else {
         fromGame = true;
     }

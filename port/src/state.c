@@ -33,6 +33,7 @@
 #include "pc_gpu_gl.h"
 #include "pc_state.h"
 #include "pc_audio.h"
+#include "pc_card.h"
 #include "pc_clock.h"
 #include "pc_platform.h"
 
@@ -146,7 +147,7 @@ typedef struct {
 } Region;
 
 /* Requests to the supervisor (pc_ctx_jump values to mainCtx). */
-enum { RUN_START = 0, RUN_LOAD = 1, RUN_DONE = 2, RUN_SAVE = 3 };
+enum { RUN_START = 0, RUN_LOAD = 1, RUN_DONE = 2, RUN_SAVE = 3, RUN_TRY = 4, RUN_UNDO = 5 };
 /* What pc_state_frame's resume point returns. */
 enum { RESUMED_SAVED = 2, RESUMED_LOADED = 1 };
 /* Supervisor and request state: all of it belongs to this process. */
@@ -401,6 +402,83 @@ done:
     return ok;
 }
 
+/* ---- Trial runs: the same regions, copied to the heap and back. ---- */
+
+PC_HOST int pc_state_trying;
+static PC_HOST PcContext tryCtx;
+static PC_HOST Region tryRegions[MAX_REGIONS];
+static PC_HOST int tryCount;
+static PC_HOST char* tryCopy;
+static PC_HOST size_t tryCap;
+
+static int try_save(void)
+{
+    size_t total = 0;
+    char* p;
+    int n, i;
+    resumeCtx = tryCtx; /* stack_low reads it */
+    n = data_regions(tryRegions, MAX_REGIONS - 3);
+    tryRegions[n].addr = PC_PSX_RAM_BASE;
+    tryRegions[n++].size = PC_PSX_RAM_SIZE;
+    tryRegions[n].addr = PC_SCRATCH_BASE;
+    tryRegions[n++].size = PC_SCRATCH_SIZE;
+    tryRegions[n].addr = stack_low();
+    tryRegions[n].size = GAME_STACK_TOP - tryRegions[n].addr;
+    tryCount = ++n;
+    for (i = 0; i < n; ++i) {
+        total += tryRegions[i].size;
+    }
+    if (total > tryCap) {
+        free(tryCopy);
+        tryCopy = malloc(total);
+        tryCap = tryCopy != NULL ? total : 0;
+        if (tryCopy == NULL) {
+            return 0;
+        }
+    }
+    for (i = 0, p = tryCopy; i < n; p += tryRegions[i++].size) {
+        memcpy(p, (const void*)(uintptr_t)tryRegions[i].addr, tryRegions[i].size);
+    }
+    return 1;
+}
+
+static void try_restore(void)
+{
+    const char* p = tryCopy;
+    uint32_t low;
+    int i;
+    /* The trial may have gone deeper into the stack: leftovers there are
+     * zeros again, as before it. */
+    resumeCtx = tryCtx;
+    low = stack_low();
+    if (low < tryRegions[tryCount - 1].addr) {
+        memset((void*)(uintptr_t)low, 0, tryRegions[tryCount - 1].addr - low);
+    }
+    for (i = 0; i < tryCount; p += tryRegions[i++].size) {
+        memcpy((void*)(uintptr_t)tryRegions[i].addr, p, tryRegions[i].size);
+    }
+}
+
+/* What pc_state_try's resume point returns. */
+enum { TRY_FAILED = 1, TRY_STARTED = 2, TRY_UNDONE = 3 };
+
+PC_NO_CANARY int pc_state_try(void)
+{
+    switch (pc_ctx_save(&tryCtx)) {
+    case 0:
+        pc_ctx_jump(&mainCtx, RUN_TRY); /* copied from the main stack */
+    case TRY_STARTED:
+        return 1;
+    case TRY_UNDONE:
+        pc_gpu_gl_reload();
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+void pc_state_undo(void) { pc_ctx_jump(&mainCtx, RUN_UNDO); }
+
 /* ---- Supervisor. ---- */
 
 static PC_NO_CANARY __attribute__((noreturn)) void game_trampoline(void)
@@ -450,6 +528,17 @@ void pc_state_run(void (*entry)(void), const char* startPath)
     if (r == RUN_SAVE) {
         write_state(savePath, saveFrame);
         pc_ctx_jump(&resumeCtx, RESUMED_SAVED);
+    }
+    if (r == RUN_TRY) {
+        pc_state_trying = try_save();
+        pc_card_trial(1);
+        pc_ctx_jump(&tryCtx, pc_state_trying ? TRY_STARTED : TRY_FAILED);
+    }
+    if (r == RUN_UNDO) {
+        try_restore();
+        pc_card_trial(0);
+        pc_state_trying = 0;
+        pc_ctx_jump(&tryCtx, TRY_UNDONE);
     }
     if (loadRequested) {
         loadRequested = 0;

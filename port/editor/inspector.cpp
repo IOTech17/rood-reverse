@@ -854,6 +854,7 @@ bool write_raw(const Location& loc, uint64_t raw)
         v = (read_uint(loc.addr, loc.size) & ~mask) | ((raw << loc.bitOffset) & mask);
     }
     memcpy((void*)loc.addr, &v, loc.size); // little-endian host
+    preview_dirty();
     return true;
 }
 

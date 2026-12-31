@@ -10,6 +10,7 @@
 #include "pc_iso9660.h"
 #include "pc_mods.h"
 #include "pc_platform.h"
+#include "pc_state.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -104,7 +105,7 @@ void pc_room_reload_request(const char* modDir)
 
 int pc_room_reload_take(void)
 {
-    if (!reloadWanted) {
+    if (!reloadWanted || pc_state_trying) {
         return 0;
     }
     reloadWanted = 0;

@@ -74,3 +74,15 @@ void pc_clock_poll_step(void)
 void pc_clock_set_virtual(void) { isVirtual = 1; }
 
 int pc_clock_is_virtual(void) { return isVirtual; }
+
+void pc_clock_trial(int on)
+{
+    static PC_HOST int was;
+    if (on) {
+        was = isVirtual;
+        virtualNs = pc_clock_ns();
+        isVirtual = 1;
+    } else {
+        isVirtual = was;
+    }
+}

@@ -5,6 +5,7 @@
  * audio stream, which plays them from its own thread. No locking is needed:
  * SDL's stream is thread-safe and nothing else is shared.
  */
+#include "pc_state.h"
 #include "pc_audio.h"
 #include "pc_platform.h"
 
@@ -112,7 +113,7 @@ unsigned long pc_audio_dump_frames(void) { return wavFrames; }
 
 void pc_audio_push(const int16_t* frames, int count)
 {
-    if (count <= 0) {
+    if (count <= 0 || pc_state_trying) {
         return;
     }
     if (stream != NULL) {

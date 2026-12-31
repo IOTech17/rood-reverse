@@ -582,8 +582,42 @@ static void check_render(long frame)
     }
 }
 
+/* VS_TRY_AT=F:N (QA): at frame F, N frames of a trial run, then undone: the
+ * run must go on exactly as without it. */
+static void try_test(void)
+{
+    static PC_HOST int left = -1;
+    static PC_HOST long at = -2;
+    if (at == -2) {
+        const char* e = getenv("VS_TRY_AT");
+        at = -1;
+        if (e == NULL || sscanf(e, "%ld:%d", &at, &left) != 2) {
+            at = -1;
+        }
+    }
+    if (pc_state_trying && left >= 0 && --left < 0) {
+        pc_state_undo();
+    }
+    if (at >= 0 && framesShown == at) {
+        int r;
+        at = -1;
+        r = pc_state_try();
+        if (r == 1) {
+            pc_clock_trial(1);
+        } else if (r == 0) {
+            pc_clock_trial(0);
+        }
+    }
+}
+
 static PC_NO_CANARY void present_frame(void)
 {
+    if (pc_state_trying) { /* a trial run leaves no trace */
+        pc_window_present();
+        try_test();
+        ++framesShown;
+        return;
+    }
     if (pressCount > 0) {
         apply_presses(framesShown);
     }
@@ -600,6 +634,10 @@ static PC_NO_CANARY void present_frame(void)
     pc_window_present();
     pc_frame_dump_frame();
     ++framesShown; /* counted always: --press relies on it */
+    try_test();
+    if (pc_state_trying) {
+        return;
+    }
     pc_state_frame(framesShown); /* may save, or load another state */
     update_fast_mode();
     if (maxFrames > 0 && framesShown >= maxFrames) {

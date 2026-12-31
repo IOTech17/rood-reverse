@@ -94,6 +94,14 @@ PC_EDITOR_API void pc_editor_set_open(int open);
  * returns 0 once, so exactly one frame runs. */
 PC_EDITOR_API int pc_editor_hold(void);
 
+/* Live view while paused: 1 when something changed since the last call (the
+ * free camera, a value) and the picture should show it: the window then
+ * runs a few frames and undoes them (pc_state.h pc_state_try). At the end
+ * of those, before the undo, pc_editor_preview_done keeps their view for
+ * the markers. */
+PC_EDITOR_API int pc_editor_preview(void);
+PC_EDITOR_API void pc_editor_preview_done(void);
+
 /* While open: draws the whole window (dock space, the game picture as a
  * panel, the tools). game is the frame's texture (w x h): an SDL_Texture*
  * or a GL texture name. Does not present. */

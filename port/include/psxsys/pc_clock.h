@@ -25,6 +25,10 @@ void pc_clock_set_virtual(void);
 
 int pc_clock_is_virtual(void);
 
+/* A trial run (pc_state.h) uses virtual time, from now on: it takes no real
+ * time. pc_clock_trial(0) goes back. */
+void pc_clock_trial(int on);
+
 /* After a save state load: makes pc_clock_ns() continue from `ns`, the time
  * the state was saved at. */
 void pc_clock_resume(int64_t ns);
