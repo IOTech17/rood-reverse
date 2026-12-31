@@ -1,4 +1,5 @@
 /* --smooth-text: see pc_letters.h. */
+#include <SDL3/SDL.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,13 +13,21 @@ enum {
     K = 6,                       /* points per texel */
     MARGIN = 2 * K,              /* around a letter: empty */
     SIDE = PC_LETTER * K,        /* a letter */
-    WIDE = SIDE + 2 * MARGIN
+    WIDE = SIDE + 2 * MARGIN,
+    PITCH = PC_FONT_W * K * 4,   /* the texture's rows, bytes */
+    FONTS = 8
 };
 
 PC_HOST int pc_letters_on;
 static PC_HOST int changed = 1;
-static PC_HOST unsigned texture;
-static PC_HOST uint64_t hash;
+static PC_HOST struct {
+    uint64_t hash;
+    unsigned texture;
+} made[FONTS]; /* some parts of the game load another font there */
+static PC_HOST int current, nextFont;
+static PC_HOST SDL_Thread* maker;
+static PC_HOST uint16_t (*font)[PC_FONT_W / 4]; /* the VRAM's when it was begun */
+static PC_HOST uint8_t* pixels;
 
 typedef float Field[WIDE][WIDE];
 typedef struct {
@@ -36,7 +45,7 @@ static float texel(int cx, int cy, int x, int y)
     if (x < 0 || y < 0 || x >= PC_LETTER || y >= PC_LETTER) {
         return 0.0f;
     }
-    return (float)(pc_vram[cy * PC_LETTER + y][PC_FONT_X + u / 4] >> (u % 4 * 4) & 15) / 15.0f;
+    return (float)(font[cy * PC_LETTER + y][u / 4] >> (u % 4 * 4) & 15) / 15.0f;
 }
 
 static float at(const Field f, int x, int y)
@@ -131,33 +140,68 @@ static void enlarge(Work* w, int cx, int cy, uint8_t* out, int pitch)
     }
 }
 
-unsigned pc_letters_texture(void)
+static void finish(void)
 {
-    enum { W = PC_FONT_W * K, H = PC_FONT_H * K };
+    SDL_WaitThread(maker, NULL);
+    maker = NULL;
+    if (pixels != NULL) {
+        made[current].texture = pc_gpu_backend->texture(pixels, PITCH, PC_FONT_W * K, PC_FONT_H * K, 0);
+        free(pixels);
+        pixels = NULL;
+    }
+}
+
+/* A font is made on a thread of its own (0.3 s) once it is in the VRAM, long
+ * before its first letter is drawn; one drawn sooner waits for it. */
+static int make(void* unused)
+{
+    Work* w = malloc(sizeof *w);
+    (void)unused;
+    for (int cy = 0; w != NULL && pixels != NULL && cy < PC_FONT_H / PC_LETTER; ++cy) {
+        for (int cx = 0; cx < PC_FONT_W / PC_LETTER; ++cx) {
+            enlarge(w, cx, cy, pixels + cy * SIDE * PITCH + cx * SIDE * 4, PITCH);
+        }
+    }
+    free(w);
+    return 0;
+}
+
+void pc_letters_prepare(void)
+{
     uint64_t now;
-    uint8_t* pixels;
-    Work* w;
-    if (!changed) {
-        return texture;
+    if (!changed || maker != NULL) {
+        return;
     }
     changed = 0;
     now = pc_texpack_hash(PC_FONT_X, 0, PC_FONT_W / 4, PC_FONT_H);
-    if (now == hash) {
-        return texture;
-    }
-    hash = now;
-    texture = 0;
-    pixels = calloc(H, W * 4);
-    w = malloc(sizeof *w);
-    if (pixels != NULL && w != NULL) {
-        for (int cy = 0; cy < PC_FONT_H / PC_LETTER; ++cy) {
-            for (int cx = 0; cx < PC_FONT_W / PC_LETTER; ++cx) {
-                enlarge(w, cx, cy, pixels + cy * SIDE * W * 4 + cx * SIDE * 4, W * 4);
-            }
+    for (current = 0; current < FONTS; ++current) {
+        if (made[current].hash == now) {
+            return;
         }
-        texture = pc_gpu_backend->texture(pixels, W * 4, W, H, 0);
     }
-    free(w);
-    free(pixels);
-    return texture;
+    current = nextFont;
+    nextFont = (nextFont + 1) % FONTS;
+    made[current].hash = now;
+    made[current].texture = 0;
+    if (font == NULL && (font = malloc(PC_FONT_H * sizeof *font)) == NULL) {
+        return;
+    }
+    for (int y = 0; y < PC_FONT_H; ++y) {
+        memcpy(font[y], &pc_vram[y][PC_FONT_X], sizeof font[y]);
+    }
+    pixels = calloc(PC_FONT_H * K, PITCH);
+    maker = SDL_CreateThread(make, "letters", NULL);
+    if (maker == NULL) {
+        make(NULL);
+    }
+}
+
+unsigned pc_letters_texture(void)
+{
+    if (changed && maker != NULL) {
+        finish(); /* another font already */
+    }
+    pc_letters_prepare();
+    finish();
+    return made[current].texture;
 }

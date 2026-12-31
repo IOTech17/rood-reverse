@@ -14,5 +14,6 @@ enum { PC_FONT_X = 832, PC_FONT_W = 252, PC_FONT_H = 216, PC_LETTER = 12 };
 /* The font's texture, 0 when it cannot be made: how much each point is
  * covered, for the font's PC_FONT_W x PC_FONT_H texels. */
 unsigned pc_letters_texture(void);
+void pc_letters_prepare(void); /* once a picture: begins on a new font */
 /* The VRAM of [x0..x1] x [y0..y1] changed. */
 void pc_letters_dirty(int x0, int y0, int x1, int y1);
