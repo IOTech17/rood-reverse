@@ -25,6 +25,7 @@
 #include "pc_gte.h"
 #include "pc_hud.h"
 #include "pc_platform.h"
+#include "pc_steady.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -449,6 +450,7 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     g->clipY1 = st.clipY1;
     g->setMask = st.setMask;
     g->checkMask = st.checkMask;
+    g->steady = 0;
     g->hud = hudAt >= 0;
     g->hudSpan = 0;
     if (g->hud) {
@@ -712,7 +714,7 @@ static int command_words(uint32_t cmd)
 
 static int exec_polygon(const uint32_t* w, int avail)
 {
-    uint32_t cmd = w[0];
+    uint32_t cmd = w[0], xy[4];
     int op = (int)(cmd >> 24);
     PrimInfo p;
     Vertex v[4];
@@ -740,6 +742,7 @@ static int exec_polygon(const uint32_t* w, int avail)
             v[i].g = v[0].g;
             v[i].b = v[0].b;
         }
+        xy[i] = w[k];
         decode_xy(w[k++], &v[i]);
         if (p.textured) {
             uint32_t uv = w[k++];
@@ -768,7 +771,16 @@ static int exec_polygon(const uint32_t* w, int avail)
     }
     if (pc_gpu_gl_on) {
         PcGlPrim g;
+        PcSteady exact[4];
         gl_prim(&p, &g);
+        if (pc_steady_on && !g.hud && pc_steady_find(w, verts, xy, exact)) {
+            g.steady = 1;
+            for (i = 0; i < verts; ++i) {
+                v[i].fx = exact[i].x + (float)st.offsetX;
+                v[i].fy = exact[i].y + (float)st.offsetY;
+                v[i].q = exact[i].q;
+            }
+        }
         if (verts == 4 && !p.textured && v[0].x == v[2].x && v[1].x == v[3].x) {
             hud_span(&g);
         }

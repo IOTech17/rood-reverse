@@ -359,6 +359,8 @@ void picture_step()
     row_hint(settings->textureFilter == 0 ? "Needs a texture filter."
                                           : "Keeps slanted floors and walls clear in the distance. The game's textures are small: "
                                             "2x or 4x bring a slight change, 8x and 16x almost none.");
+    check("Steady textures", &settings->steadyTextures,
+        "Textures follow walls and floors exactly. Off: they bend and shake as the view moves, as on the PS1.");
     check("PS1 colours", &settings->ps1Colours, "The console's 32 shades per colour, with visible steps. Off: smooth shades.");
     ImGui::EndDisabled();
 

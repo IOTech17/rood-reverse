@@ -16,6 +16,7 @@
 #include "pc_mods.h"
 #include "pc_texpack.h"
 #include "pc_state.h"
+#include "pc_steady.h"
 #include "pc_timing.h"
 #include "pc_window.h"
 #include "pc_editor.h"
@@ -273,6 +274,8 @@ static void usage(const char* argv0)
         "                     trilinear (also averages far ones: less shimmer) or off\n"
         "  --anisotropy N     with a texture filter: 2, 4, 8 or 16 samples along slanted\n"
         "                     floors and walls, which stay clearer in the distance\n"
+        "  --steady-textures  textures follow the 3D surfaces exactly: no bending, no jitter\n"
+        "                     (with --gl or --vulkan)\n"
         "  --aspect W:H       picture shape, e.g. 16:9 (3D shows more of the world; default 4:3)\n"
         "  --hud-4-3          with --aspect and --gl: the HUD, menus, text boxes, the title\n"
         "                     and movies keep their 4:3 shape\n"
@@ -706,6 +709,7 @@ static void apply_settings(const PcSettings* s)
     pc_gpu_gl_samples = s->antialias;
     pc_gpu_gl_filter = s->textureFilter;
     pc_gpu_gl_aniso = s->anisotropy > 1 ? s->anisotropy : 1;
+    pc_steady_on = s->steadyTextures;
     pc_gpu_dither_enabled = s->dither;
     pc_aspect_w = s->aspectW;
     pc_aspect_h = s->aspectH;
@@ -872,6 +876,8 @@ int main(int argc, char** argv)
                 fprintf(stderr, "--antialias: 2, 4 or 8\n");
                 return 2;
             }
+        } else if (strcmp(argv[i], "--steady-textures") == 0) {
+            pc_steady_on = 1;
         } else if (strcmp(argv[i], "--hud-4-3") == 0) {
             pc_hud_on = 1;
         } else if (strcmp(argv[i], "--gl-exact") == 0 || strcmp(argv[i], "--ps1-colours") == 0) {
@@ -1077,6 +1083,9 @@ int main(int argc, char** argv)
     if (pc_hud_on && (!pc_gpu_gl_on || pc_aspect_w * 3 == pc_aspect_h * 4)) {
         pc_log("--hud-4-3 needs --gl or --vulkan and a wide --aspect: ignored");
         pc_hud_on = 0;
+    }
+    if (pc_steady_on && !pc_gpu_gl_on) {
+        pc_steady_on = 0; /* the software picture is the PS1's */
     }
     if (!headless) {
         pc_audio_open(); /* silent if no sound card */

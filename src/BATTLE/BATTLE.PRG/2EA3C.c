@@ -15,6 +15,13 @@
 
 #ifdef NON_MATCHING
 
+#ifdef PLATFORM_PC
+#include "pc_steady.h"
+#else
+#define pc_steady_get(out, n)
+#define pc_steady_poly(cmd, a, b, c, d)
+#endif
+
 typedef struct {
     SVECTOR pos;
     u_char u;
@@ -22,6 +29,9 @@ typedef struct {
     CVECTOR color;
     DVECTOR sxy;
     short sz;
+#ifdef PLATFORM_PC
+    PcSteady exact;
+#endif
 } SubdivVertex;
 
 typedef struct {
@@ -215,6 +225,22 @@ static void func_80097F70(SubdivVertex* out, const SubdivVertex* a, const Subdiv
     out->v = (a->v + b->v) >> 1;
 }
 
+#ifdef PLATFORM_PC
+static void keepExact3(SubdivVertex* v0, SubdivVertex* v1, SubdivVertex* v2)
+{
+    PcSteady e[3];
+
+    if (pc_steady_on) {
+        pc_steady_get(e, 3);
+        v0->exact = e[0];
+        v1->exact = e[1];
+        v2->exact = e[2];
+    }
+}
+#else
+#define keepExact3(v0, v1, v2)
+#endif
+
 static void func_80097AEC(
     SubdivContext* ctx, int depth, SubdivVertex* v0, SubdivVertex* v1, SubdivVertex* v2)
 {
@@ -251,6 +277,8 @@ static void func_80097AEC(
             return;
         }
 
+        pc_steady_poly(&poly->r0, &v0->exact, &v1->exact, &v2->exact, NULL);
+
         setUV3(poly, v0->u, v0->v, v1->u, v1->v, v2->u, v2->v);
         poly->clut = ctx->clut;
         poly->tpage = ctx->tpage;
@@ -270,6 +298,7 @@ static void func_80097AEC(
     func_80097F70(&m20, v2, v0);
     projectPoints3(
         &m01.pos, &m21.pos, &m20.pos, &m01.sxy, &m21.sxy, &m20.sxy, &sz0, &sz1, &sz2);
+    keepExact3(&m01, &m21, &m20);
     m01.sz = sz0;
     m21.sz = sz1;
     m20.sz = sz2;
@@ -327,6 +356,8 @@ static void func_80097CF0(SubdivContext* ctx, int depth, SubdivVertex* v0,
             return;
         }
 
+        pc_steady_poly(&poly->r0, &v0->exact, &v1->exact, &v2->exact, &v3->exact);
+
         setUV4(poly, v0->u, v0->v, v1->u, v1->v, v2->u, v2->v, v3->u, v3->v);
         poly->clut = ctx->clut;
         poly->tpage = ctx->tpage;
@@ -349,6 +380,7 @@ static void func_80097CF0(SubdivContext* ctx, int depth, SubdivVertex* v0,
     func_80097F70(&m31, v3, v1);
     projectPoints3(
         &m01.pos, &mc.pos, &m31.pos, &m01.sxy, &mc.sxy, &m31.sxy, &sz0, &sz1, &sz2);
+    keepExact3(&m01, &mc, &m31);
     m01.sz = sz0;
     mc.sz = sz1;
     m31.sz = sz2;
@@ -357,6 +389,7 @@ static void func_80097CF0(SubdivContext* ctx, int depth, SubdivVertex* v0,
     func_80097F70(&m02, v0, v2);
     projectPoints3(
         &m32.pos, &m02.pos, &m31.pos, &m32.sxy, &m02.sxy, NULL, &sz0, &sz1, NULL);
+    keepExact3(&m32, &m02, &m31);
     m32.sz = sz0;
     m02.sz = sz1;
 
@@ -398,6 +431,9 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
         int maxZ;
         u_int depthU;
         int subdivDepth;
+#ifdef PLATFORM_PC
+        PcSteady exact[4];
+#endif
 
         setVector(&p0, tri->x0, tri->y0, tri->z0);
         setVector(&p1, tri->x0 + tri->dx1 * vertexScale, tri->y0 + tri->dy1 * vertexScale,
@@ -406,6 +442,7 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
             tri->z0 + tri->dz2 * vertexScale);
 
         projectPoints3(&p0, &p1, &p2, &sxy0, &sxy1, &sxy2, &sz0, &sz1, &sz2);
+        pc_steady_get(exact, 3);
         area = NormalClip(packSxy(sxy0), packSxy(sxy1), packSxy(sxy2));
 
         if (area < 0) {
@@ -472,6 +509,11 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
             ctx->code = tri->color[0].cd & ~1;
             ctx->clut = tri->clut;
             ctx->tpage = tri->tpage;
+#ifdef PLATFORM_PC
+            v0.exact = exact[0];
+            v1.exact = exact[1];
+            v2.exact = exact[2];
+#endif
             func_80097AEC(ctx, subdivDepth, &v0, &v1, &v2);
         } else {
             POLY_GT3* poly = (POLY_GT3*)ctx->nextPrim;
@@ -491,6 +533,8 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
             if (!func_800980F8(ctx, poly, depthU, &otz)) {
                 continue;
             }
+
+            pc_steady_poly(&poly->r0, &exact[0], &exact[1], &exact[2], NULL);
 
             setRGB0(poly, tri->color[0].r, tri->color[0].g, tri->color[0].b);
             poly->code = tri->color[0].cd & ~1;
@@ -547,6 +591,9 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
         u_int depthU;
         int visible;
         int subdivDepth;
+#ifdef PLATFORM_PC
+        PcSteady exact[4];
+#endif
 
         setVector(&p0, quad->x0, quad->y0, quad->z0);
         setVector(&p1, quad->x0 + quad->dx1 * vertexScale,
@@ -557,10 +604,12 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
             quad->y0 + quad->dy3 * vertexScale, quad->z0 + quad->dz3 * vertexScale);
 
         projectPoints3(&p0, &p1, &p2, &sxy0, &sxy1, &sxy2, &sz0, &sz1, &sz2);
+        pc_steady_get(exact, 3);
         area = NormalClip(packSxy(sxy0), packSxy(sxy1), packSxy(sxy2));
         visible = (quad->color[0].cd & 1) || (area >= 0);
 
         projectPoint(&p3, &sxy3, &sz3);
+        pc_steady_get(&exact[3], 1);
 
         if (!func_80098014(sxy0, sxy1, sxy2, sxy3)) {
             continue;
@@ -640,6 +689,12 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
             ctx->code = quad->color[0].cd & ~1;
             ctx->clut = quad->clut;
             ctx->tpage = quad->tpage;
+#ifdef PLATFORM_PC
+            v0.exact = exact[0];
+            v1.exact = exact[1];
+            v2.exact = exact[2];
+            v3.exact = exact[3];
+#endif
             func_80097CF0(ctx, subdivDepth, &v0, &v1, &v2, &v3);
         } else {
             POLY_GT4* poly = (POLY_GT4*)ctx->nextPrim;
@@ -666,6 +721,8 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
             if (!func_800980F8(ctx, poly, depthU, &otz)) {
                 continue;
             }
+
+            pc_steady_poly(&poly->r0, &exact[0], &exact[1], &exact[2], &exact[3]);
 
             poly->x3 = sxy3.vx;
             poly->y3 = sxy3.vy;

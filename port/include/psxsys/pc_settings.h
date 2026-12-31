@@ -18,6 +18,7 @@ typedef struct PcSettings {
     int antialias;          /* 0, 2, 4, 8 */
     int textureFilter;      /* 0 off, 1 bilinear, 2 trilinear */
     int anisotropy;         /* 0, 2, 4, 8, 16: with a texture filter */
+    int steadyTextures;
     int ps1Colours;
     int dither;
     int aspectW, aspectH;

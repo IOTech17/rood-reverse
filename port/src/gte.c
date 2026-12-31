@@ -4,6 +4,9 @@
 #include "pc_gte.h"
 #include "pc_hud.h"
 #include "pc_platform.h"
+#include "pc_steady.h"
+
+#include <string.h>
 
 uint32_t pc_gte_data[32];
 PC_HOST int pc_aspect_w = 4, pc_aspect_h = 3;
@@ -175,6 +178,42 @@ static void push_rgb(int32_t r, int32_t g, int32_t b)
           | ((uint32_t)clampi(b, 0, 255) << 16) | (D[6] & 0xFF000000u);
 }
 
+/* --steady-textures: the results of the last three projections before their
+ * rounding, beside the SXY registers. */
+static PC_HOST PcSteady steady[3];
+
+static void keep_exact(int v)
+{
+    double h = C[26] & 0xFFFF, at[3], q;
+    int32_t in[3];
+    PcSteady* o = &steady[2];
+    int r;
+    steady[0] = steady[1];
+    steady[1] = steady[2];
+    vec(v, in);
+    for (r = 0; r < 3; ++r) {
+        at[r] = (int32_t)C[5 + r]
+              + ((double)mat(0, r, 0) * in[0] + (double)mat(0, r, 1) * in[1] + (double)mat(0, r, 2) * in[2]) / 4096.0;
+    }
+    /* The GTE enlarges at most (almost) twice: what is nearer than H / 2 is
+     * drawn as if it were there, and scenes are staged with that. */
+    q = at[2] * 2.0 > h ? h / at[2] : 131071.0 / 65536.0;
+    o->sxy = D[14];
+    o->q = (float)q;
+    o->y = (float)(at[1] * q + (int32_t)C[25] / 65536.0);
+    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0 && !(pc_hud_on && pc_hud_flat)) {
+        q = q * (4 * pc_aspect_h) / (3 * pc_aspect_w); /* as rtp() */
+    }
+    o->x = (float)(at[0] * q + (int32_t)C[24] / 65536.0);
+}
+
+void pc_steady_get(PcSteady* out, int n)
+{
+    if (pc_steady_on) {
+        memcpy(out, &steady[3 - n], (size_t)n * sizeof *out);
+    }
+}
+
 static void rtp(int v, int sf, int lm, int last)
 {
     uint32_t h = C[26] & 0xFFFF;
@@ -203,6 +242,9 @@ static void rtp(int v, int sf, int lm, int last)
         mac0 = (int64_t)n * s16lo(D[10]) + (int32_t)C[25];
         sy = clampi(mac0 >> 16, -0x400, 0x3FF);
         push_sxy(sx, sy);
+    }
+    if (pc_steady_on) {
+        keep_exact(v);
     }
     if (last) {
         mac0 = (int64_t)n * (int32_t)C[27] + (int32_t)C[28];

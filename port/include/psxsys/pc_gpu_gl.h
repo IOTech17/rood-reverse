@@ -14,6 +14,7 @@ typedef struct {
     int x, y;
     int r, g, b;
     int u, v;
+    float fx, fy, q; /* with PcGlPrim.steady: the exact place, H / depth */
 } PcGlVertex;
 
 /* The primitive and the drawing state it is drawn with. */
@@ -30,6 +31,7 @@ typedef struct {
     /* An upright flat bar of it: sides at the picture's edges (spanX0, + 320)
      * or past them stay there. */
     int hudSpan, spanX0;
+    int steady; /* its corners' exact places are known (pc_steady.h) */
 } PcGlPrim;
 
 /* Set while the renderer runs (gpu.c then calls the functions below). */

@@ -11,8 +11,10 @@ typedef struct {
     float x, y;           /* VRAM pixels */
     float u, v;           /* texels */
     float r, g, b;        /* 0-255 */
+    float q;              /* H / depth: see info */
     uint16_t page[4];     /* texture page x, y; CLUT x, y */
-    uint16_t info[4];     /* textured (1, 2 hi-res, 3 replaced, 4 tinted), raw + 2 HUD, depth, mask bit */
+    uint16_t info[4];     /* textured (1, 2 hi-res, 3 replaced, 4 tinted), raw + 2 HUD
+                          * + 4 drawn in perspective (q), depth, mask bit */
     uint16_t rep[4];      /* replaced: its upload's origin and size in texels; else the first and last
                           * texel (u, v, u, v) the primitive may show */
 } PcGpuVert;

@@ -23,7 +23,7 @@ layout(set = 0, binding = 2) uniform sampler2D repTex;
 layout(set = 0, binding = 3) uniform sampler2D refPal;
 """
 OUTPUT = "layout(location = 0) out vec4 outColour;\n"
-BETWEEN = """layout(location = 0) noperspective %(d)s vec2 uv;
+BETWEEN = """layout(location = 0) noperspective %(d)s vec3 uvq;
 layout(location = 1) noperspective %(d)s vec3 col;
 layout(location = 2) flat %(d)s uvec4 fPage;
 layout(location = 3) flat %(d)s uvec4 fInfo;

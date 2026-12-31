@@ -16,6 +16,16 @@
 
 #ifdef NON_MATCHING
 
+#ifdef PLATFORM_PC
+#include "pc_steady.h"
+#else
+#define pc_steady_get(out, n)
+#define pc_steady_poly(cmd, a, b, c, d)
+#define pc_steady_vertices(first, n)
+#define pc_steady_face(i0, i1, i2, i3)
+#define pc_steady_face_poly(cmd, n, s0, s1, s2, s3)
+#endif
+
 #define MAX_OTZ 1984
 #define OVERLAY_CLUT_OFFSET (18 << 6)
 #define SHADOW_VERTEX_COUNT 18
@@ -113,6 +123,7 @@ static u_char* emitFlatTri(POLY_FT3* poly, u_long* ot, u_int otz, u_char code,
     poly->clut = clut;
     poly->tpage = tpage;
     poly->pad1 = pad1;
+    pc_steady_face_poly(&poly->r0, 3, sxy0, sxy1, sxy2, 0);
     addPrim(&ot[otz], poly);
     return (u_char*)(poly + 1);
 }
@@ -130,6 +141,7 @@ static u_char* emitFlatQuad(POLY_FT4* poly, u_long* ot, u_int otz, u_char code,
     poly->tpage = tpage;
     poly->pad1 = uv3;
     poly->pad2 = 0;
+    pc_steady_face_poly(&poly->r0, 4, sxy0, sxy1, sxy2, sxy3);
     addPrim(&ot[otz], poly);
     return (u_char*)(poly + 1);
 }
@@ -150,6 +162,7 @@ static u_char* emitGouraudTri(POLY_GT3* poly, u_long* ot, u_int otz, CVECTOR c0,
     poly->clut = clut;
     poly->tpage = tpage;
     poly->pad2 = 0;
+    pc_steady_face_poly(&poly->r0, 3, sxy0, sxy1, sxy2, 0);
     addPrim(&ot[otz], poly);
     return (u_char*)(poly + 1);
 }
@@ -174,6 +187,7 @@ static u_char* emitGouraudQuad(POLY_GT4* poly, u_long* ot, u_int otz, CVECTOR c0
     poly->tpage = tpage;
     poly->pad2 = uv3;
     poly->pad3 = 0;
+    pc_steady_face_poly(&poly->r0, 4, sxy0, sxy1, sxy2, sxy3);
     addPrim(&ot[otz], poly);
     return (u_char*)(poly + 1);
 }
@@ -286,6 +300,8 @@ static u_char* renderFlatTriBatch(D_800F2458_t* vertices, u_char** polyPtr, u_in
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
 
+        pc_steady_face(i0, i1, i2, i2);
+
         if (NormalClip(sxy0, sxy1, sxy2) > 0) {
             u_int otz = averageZ3(
                 vertices->vertexSz[i0], vertices->vertexSz[i1], vertices->vertexSz[i2]);
@@ -316,6 +332,8 @@ static u_char* renderFlatQuadBatch(D_800F2458_t* vertices, u_char** polyPtr, u_i
         u_long sxy0 = vertices->vertexSxy[i0];
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
+
+        pc_steady_face(i0, i1, i2, i3);
 
         if (NormalClip(sxy0, sxy1, sxy2) > 0) {
             u_int otz = (vertices->vertexSz[i0] + vertices->vertexSz[i1]
@@ -352,6 +370,8 @@ static u_char* renderFlatOtherBatch(D_800F2458_t* vertices, u_char** polyPtr, u_
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
 
+        pc_steady_face(i0, i1, i2, i2);
+
         if (!(flags & 1)) {
             if (NormalClip(sxy0, sxy1, sxy2) <= 0) {
                 poly += quad->size;
@@ -362,6 +382,7 @@ static u_char* renderFlatOtherBatch(D_800F2458_t* vertices, u_char** polyPtr, u_
             u_char splitCode =
                 (blendBits != 0) ? (primPolyFT3 | primSemiTrans) : primPolyFT3;
 
+            pc_steady_face(i0, i1, i2, i3);
             nextPrim = emitSplitFlatQuad(nextPrim, ot, quad, sxy0, sxy1, sxy2,
                 vertices->vertexSxy[i3], vertices->vertexSz[i0], vertices->vertexSz[i1],
                 vertices->vertexSz[i2], vertices->vertexSz[i3], splitCode, color, clut,
@@ -398,6 +419,7 @@ static u_char* renderFlatOtherBatch(D_800F2458_t* vertices, u_char** polyPtr, u_
             u_char polyCode = primPolyFT4 | (((flags >> 4) & 1) << 1);
             u_short polyTpage = tpage | (flags & 0x60);
 
+            pc_steady_face(i0, i1, i2, i3);
             if (isOtzInRange(otz, otOffset, checkBeforeOffset) != 0) {
                 nextPrim = emitFlatQuad((POLY_FT4*)nextPrim, ot, otz + otOffset, polyCode,
                     color, sxy0, sxy1, sxy2, vertices->vertexSxy[i3], quad->uv0,
@@ -425,6 +447,8 @@ static u_char* renderGouraudTriBatch(D_800F2458_t* vertices, u_char** polyPtr,
         u_long sxy0 = vertices->vertexSxy[i0];
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
+
+        pc_steady_face(i0, i1, i2, i2);
 
         if (NormalClip(sxy0, sxy1, sxy2) > 0) {
             u_int otz = averageZ3(
@@ -474,6 +498,8 @@ static u_char* renderGouraudQuadBatch(D_800F2458_t* vertices, u_char** polyPtr,
         u_long sxy0 = vertices->vertexSxy[i0];
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
+
+        pc_steady_face(i0, i1, i2, i3);
 
         if (NormalClip(sxy0, sxy1, sxy2) > 0) {
             u_int otz = (vertices->vertexSz[i0] + vertices->vertexSz[i1]
@@ -530,6 +556,8 @@ static u_char* renderGouraudOtherBatch(D_800F2458_t* vertices, u_char** polyPtr,
         u_long sxy0 = vertices->vertexSxy[i0];
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
+
+        pc_steady_face(i0, i1, i2, i2);
 
         if ((!(flags & 1)) && (NormalClip(sxy0, sxy1, sxy2) <= 0)) {
             poly += quad->c1.cd;
@@ -592,6 +620,7 @@ static u_char* renderGouraudOtherBatch(D_800F2458_t* vertices, u_char** polyPtr,
             CVECTOR c2 = quad->c2;
             CVECTOR c3 = quad->c3;
 
+            pc_steady_face(i0, i1, i2, i3);
             if (overlayMode != 0) {
                 if (blendBits != 0) {
                     c0 = color;
@@ -796,6 +825,7 @@ int func_800B3A68(void* entity, MATRIX* bones, UNUSED int nearClip, void* model)
                 gte_rtpt2();
                 gte_stsxy3(&sxy0, &sxy1, &sxy2);
                 gte_stsz3(&sz0, &sz1, &sz2);
+                pc_steady_vertices(vertexIndex, 3);
                 D_800F2458.vertexSxy[vertexIndex] = sxy0;
                 D_800F2458.vertexSxy[vertexIndex + 1] = sxy1;
                 D_800F2458.vertexSxy[vertexIndex + 2] = sxy2;
@@ -819,6 +849,7 @@ int func_800B3A68(void* entity, MATRIX* bones, UNUSED int nearClip, void* model)
                 gte_rtps2();
                 gte_stsxy(&sxy1);
                 gte_stsz(&sz1);
+                pc_steady_vertices(vertexIndex, 2);
                 D_800F2458.vertexSxy[vertexIndex] = sxy0;
                 D_800F2458.vertexSxy[vertexIndex + 1] = sxy1;
                 D_800F2458.vertexSz[vertexIndex] = sz0;
@@ -834,6 +865,7 @@ int func_800B3A68(void* entity, MATRIX* bones, UNUSED int nearClip, void* model)
                 gte_rtps2();
                 gte_stsxy(&sxy0);
                 gte_stsz(&sz0);
+                pc_steady_vertices(vertexIndex, 1);
                 D_800F2458.vertexSxy[vertexIndex] = sxy0;
                 D_800F2458.vertexSz[vertexIndex] = sz0;
                 visibleMask |= sz0;
@@ -936,6 +968,9 @@ void func_800B4B14(D_800F4538_t* actor)
     VECTOR trans;
     u_long sxy[SHADOW_VERTEX_COUNT];
     u_long sz[SHADOW_VERTEX_COUNT];
+#ifdef PLATFORM_PC
+    PcSteady exact[SHADOW_VERTEX_COUNT];
+#endif
     u_int light;
     int shade;
     u_char half;
@@ -1005,6 +1040,7 @@ void func_800B4B14(D_800F4538_t* actor)
         gte_rtpt2();
         gte_stsxy3(&sxy[i], &sxy[i + 1], &sxy[i + 2]);
         gte_stsz3(&sz[i], &sz[i + 1], &sz[i + 2]);
+        pc_steady_get(&exact[i], 3);
     }
 
     // The original shifts unk1864.unk0 right by 16 without masking off the top byte.
@@ -1066,6 +1102,7 @@ void func_800B4B14(D_800F4538_t* actor)
                 setRGB2(&prim->body, color1.r, color1.g, color1.b);
                 prim->body.pad2 = color1.cd;
                 setXY3(&prim->body, sxy0, sxy0 >> 16, sxy1, sxy1 >> 16, sxy2, sxy2 >> 16);
+                pc_steady_poly(&prim->body.r0, &exact[i0], &exact[i1], &exact[i2], NULL);
                 setaddr(&ot[otz], prim);
                 nextPrim += sizeof(ShadowPrim);
             }

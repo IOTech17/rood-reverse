@@ -703,6 +703,7 @@ static int make_pipeline(int which, VkShaderModule vert, VkShaderModule frag)
         { 3, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(PcGpuVert, page) },
         { 4, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(PcGpuVert, info) },
         { 5, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(PcGpuVert, rep) },
+        { 6, 0, VK_FORMAT_R32_SFLOAT, offsetof(PcGpuVert, q) },
     };
     static const VkDynamicState dynamic[]
         = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS };

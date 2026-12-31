@@ -37,6 +37,7 @@
 #include "pc_texpack.h"
 
 #include <stddef.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -344,7 +345,8 @@ static const char* const drawVs =
     "layout(location = 3) in uvec4 page;\n"
     "layout(location = 4) in uvec4 info;\n"
     "layout(location = 5) in uvec4 rep;\n"
-    "noperspective out vec2 uv;\n"
+    "layout(location = 6) in float depthQ;\n"
+    "noperspective out vec3 uvq;\n"
     "noperspective out vec3 col;\n"
     "flat out uvec4 fPage;\n"
     "flat out uvec4 fInfo;\n"
@@ -353,7 +355,11 @@ static const char* const drawVs =
     /* VRAM row y is target row y (row 0 at the bottom of GL's frame): the
      * target reads like the VRAM. Half a pixel: see the file comment. */
     "    gl_Position = vec4((pos + 0.5) / vec2(512.0, 256.0) - 1.0, 0.0, 1.0);\n"
-    "    uv = texel; col = colour; fPage = page; fInfo = info; fRep = rep;\n"
+    /* In perspective: what is linear on the screen is value / depth. */
+    "    bool persp = (info.y & 4u) != 0u;\n"
+    "    uvq = persp ? vec3(texel * depthQ, depthQ) : vec3(texel, 1.0);\n"
+    "    col = persp ? colour * depthQ : colour;\n"
+    "    fPage = page; fInfo = info; fRep = rep;\n"
     "}\n";
 
 static const char* const drawFs =
@@ -367,7 +373,7 @@ static const char* const drawFs =
     "uniform int scaleI;\n"
     "uniform sampler2D repTex;\n" /* a texture pack's image (textured 3, 4) */
     "uniform sampler2D refPal;\n" /* textured 4: the palette it was painted for */
-    "noperspective in vec2 uv;\n"
+    "noperspective in vec3 uvq;\n"
     "noperspective in vec3 col;\n"
     "flat in uvec4 fPage;\n"
     "flat in uvec4 fInfo;\n"
@@ -456,8 +462,15 @@ static const char* const drawFs =
     "    return total / float(n);\n"
     "}\n"
     "void main() {\n"
-    "    vec2 duvX = dFdx(uv), duvY = dFdy(uv);\n" /* before any discard: for the pack's mipmaps */
-    "    vec3 c = floor(col + 0.001);\n"
+    "    vec3 dX = dFdx(uvq), dY = dFdy(uvq), c = col;\n" /* before any discard: for the pack's mipmaps */
+    "    vec2 uv = uvq.xy, duvX = dX.xy, duvY = dY.xy;\n"
+    "    bool persp = (fInfo.y & 4u) != 0u;\n"
+    "    if (persp) {\n"
+    "        float w = 1.0 / max(uvq.z, 1e-6);\n"
+    "        uv *= w; c *= w;\n"
+    "        duvX = (duvX - uv * dX.z) * w; duvY = (duvY - uv * dY.z) * w;\n"
+    "    }\n"
+    "    c = floor(c + 0.001);\n"
     "    uint mask = fInfo.w;\n"
     /* The texel of the native pixel this pixel is part of: uv at that
      * pixel's centre. At scale 1 that is this pixel; at higher scales the
@@ -466,7 +479,7 @@ static const char* const drawFs =
     "    vec2 nat = gl_FragCoord.xy / float(scaleI);\n"
     "    vec2 off = (floor(nat) + 0.5 - nat) * float(scaleI);\n"
     "    vec2 uvN = floor(uv + duvX * off.x + duvY * off.y + 0.001);\n"
-    "    if ((fInfo.y & 2u) != 0u) uvN = floor(uv + 0.5);\n" /* a squeezed HUD part: not on native pixels */
+    "    if ((fInfo.y & 6u) != 0u) uvN = floor(uv + 0.5);\n" /* a squeezed HUD part, exact corners: not on native pixels */
     "    if (fInfo.x != 0u) {\n"
     "        ivec2 t = ivec2(uvN) & 255;\n"
     "        t.x = (t.x & ~(texWin.x * 8)) | ((texWin.z & texWin.x) * 8);\n"
@@ -701,6 +714,8 @@ static int gl_init(int s, int exact)
     gl_VertexAttribIPointer(4, 4, GL_UNSIGNED_SHORT, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, info));
     gl_EnableVertexAttribArray(5);
     gl_VertexAttribIPointer(5, 4, GL_UNSIGNED_SHORT, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, rep));
+    gl_EnableVertexAttribArray(6);
+    gl_VertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, q));
     gl_BindVertexArray(0);
     if (samples > 1) {
         pc_log("gl renderer: anti-aliasing, %d samples", samples);
@@ -956,6 +971,7 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     o->r = (float)r;
     o->g = (float)g;
     o->b = (float)b;
+    o->q = 1.0f;
     o->page[0] = (uint16_t)p->texPageX;
     o->page[1] = (uint16_t)p->texPageY;
     o->page[2] = (uint16_t)p->clutX;
@@ -984,6 +1000,44 @@ static int trace_on(void)
 
 static int min3(int a, int b, int c) { return a < b ? (a < c ? a : c) : (b < c ? b : c); }
 static int max3(int a, int b, int c) { return a > b ? (a > c ? a : c) : (b > c ? b : c); }
+
+/* A triangle's corner, at its exact place and in perspective if that is
+ * known (pc_steady.h): there a whole number is a pixel's left edge. */
+static void corner(const PcGlPrim* p, const PcGlVertex* a)
+{
+    if (p->steady) {
+        put(p, a->fx - 0.5f, a->fy - 0.5f, (float)a->u, (float)a->v, a->r, a->g, a->b);
+        batch[batchCount - 1].q = a->q;
+        batch[batchCount - 1].info[1] |= 4;
+    } else {
+        put(p, (float)a->x, (float)a->y, (float)a->u, (float)a->v, a->r, a->g, a->b);
+    }
+}
+
+/* Moves a triangle's sides out by a quarter of a PS1 pixel. Surfaces that
+ * only meet once rounded to whole pixels (a wall behind a door frame) would
+ * show a thin gap at their exact places. */
+static void widen(PcGlVertex t[3])
+{
+    float nx[3], ny[3];
+    float area = (t[1].fx - t[0].fx) * (t[2].fy - t[0].fy) - (t[1].fy - t[0].fy) * (t[2].fx - t[0].fx);
+    for (int i = 0; i < 3; ++i) {
+        const PcGlVertex* n = &t[(i + 1) % 3];
+        float dx = n->fx - t[i].fx, dy = n->fy - t[i].fy, length = sqrtf(dx * dx + dy * dy);
+        if (length == 0.0f || area == 0.0f) {
+            return;
+        }
+        nx[i] = (area < 0.0f ? -dy : dy) / length;
+        ny[i] = (area < 0.0f ? dx : -dx) / length;
+    }
+    for (int i = 0; i < 3; ++i) {
+        int j = (i + 2) % 3;
+        float d = 1.0f + nx[i] * nx[j] + ny[i] * ny[j];
+        float k = 0.25f / (d > 0.25f ? d : 0.25f); /* a sharp corner moves 1 pixel at most */
+        t[i].fx += (nx[i] + nx[j]) * k;
+        t[i].fy += (ny[i] + ny[j]) * k;
+    }
+}
 
 void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b, const PcGlVertex* c)
 {
@@ -1016,10 +1070,14 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
             p->textured, p->texPageX, p->texPageY, p->texDepth, p->clutX, p->clutY, a->x, a->y, a->u, a->v,
             b->x, b->y, b->u, b->v, c->x, c->y, c->u, c->v);
     }
+    PcGlVertex t[3] = { *a, *b, *c };
+    if (p->steady && !p->semi) { /* see-through ones would blend twice where they overlap */
+        widen(t);
+    }
     begin(p, 3);
-    put(p, (float)a->x, (float)a->y, (float)a->u, (float)a->v, a->r, a->g, a->b);
-    put(p, (float)b->x, (float)b->y, (float)b->u, (float)b->v, b->r, b->g, b->b);
-    put(p, (float)c->x, (float)c->y, (float)c->u, (float)c->v, c->r, c->g, c->b);
+    corner(p, &t[0]);
+    corner(p, &t[1]);
+    corner(p, &t[2]);
 }
 
 /* A w x h box at x, y (texels from u, v), as two triangles. The corners
