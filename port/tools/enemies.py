@@ -130,6 +130,18 @@ def room_memory():
         return json.load(f)
 
 
+def check_size(label, grown):
+    """Refuses a room file too large for the game's memory: while it loads,
+    the file and its room part are there at once."""
+    if label not in room_memory():
+        raise ValueError("room %s: no more pieces fit (its free memory is not known)" % label)
+    free, loading, _ = room_memory()[label]
+    over = max(grown - (free - KEEP_FREE), 2 * grown - (loading - KEEP_LOADING))
+    if over > 0:
+        raise ValueError("room %s: its added pieces do not fit in the game's memory (%d KB too much)"
+                         % (label, (over + 1023) // 1024))
+
+
 def take_places(taken, n):
     """parseShp's search for n texture places; False when none are left."""
     if n == 0:

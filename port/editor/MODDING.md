@@ -39,6 +39,8 @@ folder without its `game` subfolder.
      cell's height. One sub-cell is 32 units; Ashley climbs about 64
      without jumping.
    - **Music**: the music number for the whole zone.
+   While paused, the picture follows the free camera and the values you
+   change (*View > Live view while paused*).
 4. **Changes in this mod** lists everything. Take a change out with x.
    Open an added piece to move it (x, y, z of its bottom centre; a tile
    is 128 units, y is negative upwards), or press *Pick* and click the

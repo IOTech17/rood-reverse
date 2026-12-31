@@ -36,7 +36,8 @@ shared: whoever plays it builds it from their own disc. MOD.json:
   world height y. Applied after the pieces' collision.
 - "spawns": {"remove": [i], "copy": [{"index": i, "x": tx, "z": tz,
   "from": "Z/R"}]}: enemies and objects (crates, ...) of the room's spawn
-  list, removed or copied to tile tx, tz (from another room with "from":
+  list, removed or copied to tile tx, tz (both for the same i: moved; a
+  crate standing on a removed one stays in the air) (from another room with "from":
   enemies from any zone, objects from the same zone only). An enemy from
   another zone is always there: the story conditions of its own room are
   dropped. Enemies of the room's scenes cannot be changed. A room that
@@ -122,8 +123,6 @@ def replace_sections(mpd, new):
     for i, data in new.items():
         secs[i] = data
     body = struct.pack("<24I", *[len(s) for s in secs]) + b"".join(secs) + tail
-    if len(body) > 0xFFFF:
-        raise ValueError("the room section would be %d bytes; its length field holds 65535" % len(body))
     header = bytearray(mpd[:48])
     parts = mpdtool.parse(mpd)
     order = sorted([(off, i, ln) for i, (_, off, ln) in enumerate(parts) if ln > 0])
@@ -135,7 +134,7 @@ def replace_sections(mpd, new):
         struct.pack_into("<i", header, i * 8, len(out))
         if i < 4:
             old = struct.unpack_from("<I", header, i * 8 + 4)[0]
-            struct.pack_into("<I", header, i * 8 + 4, (old & 0xFFFF0000) | len(data))
+            struct.pack_into("<I", header, i * 8 + 4, (old & 0xFFFF0000) | (len(data) & 0xFFFF))  # mpdtool.parse
         else:
             struct.pack_into("<i", header, i * 8 + 4, len(data))
         out += data
@@ -422,7 +421,7 @@ def replace_part(mpd, idx, data):
         struct.pack_into("<i", header, i * 8, len(out))
         if i < 4:
             old = struct.unpack_from("<I", header, i * 8 + 4)[0]
-            struct.pack_into("<I", header, i * 8 + 4, (old & 0xFFFF0000) | len(body))
+            struct.pack_into("<I", header, i * 8 + 4, (old & 0xFFFF0000) | (len(body) & 0xFFFF))
         else:
             struct.pack_into("<i", header, i * 8 + 4, len(body))
         out += body
@@ -438,6 +437,7 @@ def edit_spawns(data, edits, zone, spaces, label):
     lst = mpdtool.decode_list("spawns", data)
     entries = lst["entries"]
     own = len(entries)
+    asis = copy.deepcopy(entries)  # a copy of a removed entry is a move
     for i in edits.get("remove", []):
         if not 0 <= i < own:
             raise ValueError("room %s has spawns 0-%d (remove %d)" % (label, own - 1, i))
@@ -455,7 +455,7 @@ def edit_spawns(data, edits, zone, spaces, label):
     used = {0, 1} | {e["slot"] for e in entries if e["kind"] == "object"} | \
         {e["slot"] for e in entries if e["kind"] == "enemy"}
     for c in edits.get("copy", []):
-        src = entries[:own]
+        src = asis
         if "from" in c:
             fz, fr = parse_room(c["from"])
             src = mpdtool.decode_list("spawns", part(spaces(fz).room_file(fr)[1], SPAWNS))["entries"]
@@ -1126,6 +1126,8 @@ def build(recipe, out_dir, disc, base_dir="."):
             new_secs[COLLISION], new_secs[TILE_MAP] = coll.encode()
         mpd = replace_sections(mpd, new_secs)
         before = dst.room_file(r)[1]
+        if len(room_body(mpd)) > 0xFFFF:  # larger than any room of the game
+            enemies.check_size(entry["room"], len(mpd) - len(before))
         spawns = mpdtool.decode_list("spawns", part(mpd, SPAWNS))["entries"]
         first = len(part(before, SPAWNS)) // 40
         if any(e["kind"] == "enemy" for e in spawns[first:]):

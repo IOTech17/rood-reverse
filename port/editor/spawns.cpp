@@ -331,7 +331,8 @@ extern "C" PC_EDITOR_API int pc_editor_spawns(int zone, int room, const void* li
             SDL_Log("spawns: room %d/%d: entry %d removed", zone, room, e.index);
             continue;
         }
-        const unsigned char* src = o + e.index * kEntry;
+        // From the room's own list: a copy of a removed entry is a move.
+        const unsigned char* src = (const unsigned char*)list + e.index * kEntry;
         if (src[kType] == 0 && src[kEnemySlot] != 0) {
             SDL_Log("spawns: room %d/%d: entry %d not copied: a scene actor (fixed slot %d)", zone, room, e.index,
                 src[kEnemySlot]);

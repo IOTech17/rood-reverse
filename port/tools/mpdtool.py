@@ -152,13 +152,20 @@ CHEST_BYTES = None  # set from the first file that has chests (see export)
 def parse(data):
     """The parts in file order: [(name, offset, length, lenField)], and the
     raw header. The room/trigger/script lengths are u_short in MpdHeader;
-    the upper halfwords are kept with the header."""
+    the upper halfwords are kept with the header. The game never reads the
+    room part's: 13 rooms (and a mod's) are over 64 KB, with the low 16 bits
+    there; the 24 section lengths inside tell the rest."""
     v = struct.unpack_from("<12i", data, 0)
     parts = []
     for i, name in enumerate(PARTS):
         off, ln = v[i * 2], v[i * 2 + 1]
         if i < 4:
             ln &= 0xFFFF
+        if i == 0 and off + 0x60 <= len(data):
+            least = 0x60 + sum(struct.unpack_from("<24I", data, off))
+            more = (least - ln + 0xFFFF) & ~0xFFFF if ln < least else 0
+            if off + ln + more <= min([o for o, n in zip(v[2::2], v[3::2]) if o > off and n] + [len(data)]):
+                ln += more
         parts.append((name, off, ln))
     return parts
 
