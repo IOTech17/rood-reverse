@@ -115,6 +115,42 @@ void default_layout(ImGuiID dock)
     focusDefaults = 8; // the windows must exist and be docked first
 }
 
+bool askSettings; // the Game menu's Settings: asks before it restarts the game
+
+void settings_dialog()
+{
+    static std::string failed;
+    static const char* const kTitle = "Open the settings?";
+    static const char* test = SDL_getenv("VS_EDITOR_TEST_SETTINGS"); // QA: "ask" shows it, "go" restarts at once
+    if (test != nullptr && strcmp(test, "go") == 0) {
+        SDL_unsetenv_unsafe("VS_EDITOR_TEST_SETTINGS");
+        ed::restart_game(false, { "--setup" });
+    }
+    askSettings |= test != nullptr && !ImGui::IsPopupOpen(kTitle);
+    if (askSettings) {
+        askSettings = false;
+        failed.clear();
+        ImGui::OpenPopup(kTitle);
+    }
+    if (ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Game files, picture and full screen are chosen in the setup window.\n"
+                               "The game closes, then starts again at the title screen:\n"
+                               "progress since your last save is lost.");
+        if (!failed.empty()) {
+            ImGui::TextUnformatted(failed.c_str());
+        }
+        ImGui::Spacing();
+        if (ImGui::Button("Open the settings")) {
+            failed = ed::restart_game(false, { "--setup" });
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void menu_bar()
 {
     if (!ImGui::BeginMainMenuBar()) {
@@ -128,6 +164,9 @@ void menu_bar()
             stepPending = true;
         }
         ImGui::Separator();
+        if (ImGui::MenuItem("Settings...")) {
+            askSettings = true;
+        }
         if (ImGui::MenuItem("Close the editor", "F1")) {
             open = false;
         }
@@ -667,6 +706,7 @@ extern "C" void pc_editor_render(uintptr_t game, int w, int h)
     ImGui::NewFrame();
 
     menu_bar();
+    settings_dialog();
     toolbar();
     status_bar();
     ImGuiID dock = ImGui::GetID("EditorDock");

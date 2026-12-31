@@ -824,6 +824,17 @@ static int make_slot(Slot* s)
         && make_set_pool(&s->sets, SETS_MAX + 1);
 }
 
+void pc_gpu_vk_limits(int* most, int* size, char* name, int nameSize)
+{
+    VkPhysicalDeviceProperties p;
+    VkSampleCountFlags can;
+    vkGetPhysicalDeviceProperties(physical, &p);
+    can = p.limits.framebufferColorSampleCounts & p.limits.framebufferDepthSampleCounts & p.limits.framebufferStencilSampleCounts;
+    *most = can & VK_SAMPLE_COUNT_8_BIT ? 8 : can & VK_SAMPLE_COUNT_4_BIT ? 4 : can & VK_SAMPLE_COUNT_2_BIT ? 2 : 0;
+    *size = (int)p.limits.maxImageDimension2D;
+    SDL_strlcpy(name, p.deviceName, (size_t)nameSize);
+}
+
 /* The first format usable as the stencil, and the sample count. */
 static void choose_formats(void)
 {

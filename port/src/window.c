@@ -14,6 +14,7 @@
 #include "pc_window.h"
 #include "pc_clock.h"
 #include "pc_editor.h"
+#include "pc_gl.h"
 #include "pc_mods.h"
 #include "pc_gpu.h"
 #include "pc_gpu_backend.h"
@@ -64,7 +65,11 @@ static PC_HOST SDL_Texture* vkPicture; /* this frame's, or NULL: the software pi
 static PC_HOST int glScale = 1, glExact;
 static PC_HOST SDL_GLContext glContext;
 
+/* Added to every window's flags: full screen, or hidden (pc_window_probe). */
+static PC_HOST SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE;
+
 void pc_window_open_editor_at_start(void) { editorAtStart = 1; }
+void pc_window_fullscreen(int on) { windowFlags = SDL_WINDOW_RESIZABLE | (on ? SDL_WINDOW_FULLSCREEN : 0); }
 void pc_window_use_gl(int renderer, int scale, int exact)
 {
     useVulkan = renderer == 2;
@@ -225,7 +230,7 @@ static int open_gl(void)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     window = SDL_CreateWindow("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE, LOGICAL_H / 2 * WINDOW_SCALE,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+        windowFlags | SDL_WINDOW_OPENGL);
     if (window == NULL) {
         pc_log("window: no OpenGL window: %s", SDL_GetError());
         return 0;
@@ -254,7 +259,7 @@ static int open_gl(void)
 static int open_vulkan(void)
 {
     window = SDL_CreateWindow("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE, LOGICAL_H / 2 * WINDOW_SCALE,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+        windowFlags | SDL_WINDOW_VULKAN);
     renderer = window ? SDL_CreateRenderer(window, "vulkan") : NULL;
     if (renderer == NULL) {
         pc_log("window: no Vulkan window: %s", SDL_GetError());
@@ -267,6 +272,32 @@ static int open_vulkan(void)
         pc_log("window: the Vulkan renderer failed, showing the software picture");
     }
     return 1;
+}
+
+/* --probe (the setup window runs it in a process of its own): starts a
+ * hardware renderer as the game would, in a hidden window, and prints
+ * "probe: SAMPLES SCALE NAME", the most it can do. 0 if it does not work. */
+int pc_window_probe(int renderer_)
+{
+    char name[256];
+    int samples = 0, size = 0;
+    int ok;
+    pc_window_use_gl(renderer_, 1, 0);
+    windowFlags = SDL_WINDOW_HIDDEN;
+    ok = SDL_Init(SDL_INIT_VIDEO) && (useVulkan ? open_vulkan() : open_gl()) && pc_gpu_gl_on;
+    if (ok && useVulkan) {
+        pc_gpu_vk_limits(&samples, &size, name, sizeof name);
+    } else if (ok) {
+        gl_GetIntegerv(GL_MAX_SAMPLES, &samples);
+        gl_GetIntegerv(GL_MAX_TEXTURE_SIZE, &size);
+        SDL_snprintf(name, sizeof name, "%s", (const char*)gl_GetString(GL_RENDERER));
+    }
+    if (ok) {
+        size /= PC_VRAM_W;
+        printf("probe: %d %d %s\n", samples > 8 ? 8 : samples, size > 8 ? 8 : size, name);
+        fflush(stdout);
+    }
+    return ok;
 }
 
 int pc_window_open(void)
@@ -286,7 +317,7 @@ int pc_window_open(void)
     }
     if (glContext == NULL) {
         if (renderer == NULL && !SDL_CreateWindowAndRenderer("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE,
-                LOGICAL_H / 2 * WINDOW_SCALE, SDL_WINDOW_RESIZABLE, &window, &renderer)) {
+                LOGICAL_H / 2 * WINDOW_SCALE, windowFlags, &window, &renderer)) {
             pc_log("window: cannot create the window: %s", SDL_GetError());
             SDL_Quit();
             return 0;

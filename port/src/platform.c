@@ -12,12 +12,14 @@
 #include "pc_gte.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_settings.h"
 #include "pc_mods.h"
 #include "pc_texpack.h"
 #include "pc_state.h"
 #include "pc_timing.h"
 #include "pc_window.h"
 #include "pc_editor.h"
+#include <errno.h>
 #include <execinfo.h>
 #include <limits.h>
 #include <signal.h>
@@ -238,14 +240,26 @@ static const char* default_card_path(void)
 
 #define DEFAULT_STATE_DESC "$XDG_DATA_HOME/vagrantstory/quicksave.vss"
 
+#define SETTINGS_DESC "$XDG_CONFIG_HOME/vagrantstory/settings.ini"
+
 static void usage(const char* argv0)
 {
     fprintf(stderr,
         "usage: %s [--disc PATH] [--headless] [--dump-frames DIR] [--dump-every N] [--dump-from F]\n"
         "          [--max-frames N] [--dump-vram FILE] [--memcard1 FILE] [--memcard2 FILE]\n"
         "          [--load-state FILE] [--save-state-at FRAME FILE] [--load-state-at FRAME FILE]\n"
-        "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc\n"
-        "                     (default: $VS_DISC, then " DEFAULT_DISC ")\n"
+        "  --disc PATH        raw MODE2/2352 image of your SLUS-01040 disc, its .cue, or\n"
+        "                     the folder it is in (default: $VS_DISC, then the one of the\n"
+        "                     settings, then " DEFAULT_DISC ")\n"
+        "  --setup            choose the game files and settings in a window, then play\n"
+        "                     (opens by itself when there is no usable disc; also in\n"
+        "                     the editor's Game menu)\n"
+        "  --set NAME=VALUE   one setting for this run, by its name in the settings file\n"
+        "                     (" SETTINGS_DESC "); the options\n"
+        "                     below also win over the file\n"
+        "  --no-settings      ignore the settings file (tests, --headless and\n"
+        "                     --bot-state, always do)\n"
+        "  --fullscreen       start in full screen (F11 switches)\n"
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
         "  --editor           open the editor (F1) at start\n"
         "  --gl               draw with the OpenGL 3.3 renderer\n"
@@ -463,6 +477,7 @@ static PC_HOST const char* vramDumpPath; /* --dump-vram: written when exiting */
 static long framesShown; /* machine state: a loaded state continues its count */
 static PC_HOST int editsLoaded; /* --edits */
 static PC_HOST int glScale = 1, glExact, glChosen; /* --gl (1) or --vulkan (2), --scale, --ps1-colours */
+static PC_HOST int startMarked; /* see mark_start */
 
 long pc_frames_shown(void) { return framesShown; }
 
@@ -500,6 +515,27 @@ static long parse_count(const char* s)
     char* end;
     long v = strtol(s, &end, 10);
     return (end != s && *end == '\0' && v > 0) ? v : 0;
+}
+
+/* A file that exists only while a hardware renderer from the settings file
+ * starts: found at the next start, its driver took the game down. */
+static void clear_start_mark(void)
+{
+    if (startMarked) {
+        remove(pc_config_path("starting"));
+        startMarked = 0;
+    }
+}
+
+static void mark_start(void)
+{
+    const char* path = pc_config_path("starting");
+    FILE* f = path != NULL ? fopen(path, "w") : NULL;
+    if (f != NULL) {
+        fclose(f);
+        startMarked = 1;
+        atexit(clear_start_mark);
+    }
 }
 
 /* Runs after every VSync wait: one displayed frame. */
@@ -648,6 +684,57 @@ static PC_NO_CANARY void present_frame(void)
         }
         exit(0);
     }
+    if (startMarked && framesShown >= 60) {
+        clear_start_mark();
+    }
+}
+
+/* The settings file's values, before the command line's. */
+static void apply_settings(const PcSettings* s)
+{
+    glChosen = s->renderer;
+    glScale = s->scale;
+    glExact = s->ps1Colours;
+    if (glChosen) {
+        pc_window_use_gl(glChosen, glScale, glExact);
+    }
+    pc_gpu_gl_samples = s->antialias;
+    pc_gpu_gl_filter = s->textureFilter;
+    pc_gpu_dither_enabled = s->dither;
+    pc_aspect_w = s->aspectW;
+    pc_aspect_h = s->aspectH;
+    pc_hud_on = s->hud43;
+    pc_window_fullscreen(s->fullscreen);
+}
+
+/* The setup window, then the game in a fresh process image (exec) with the
+ * saved settings. Returns the exit code when the player quits, or -1 when
+ * no window can be opened. */
+static int run_setup(PcSettings* s, const char* notice, char** argv)
+{
+    static PC_HOST char settingsPath[1024];
+    PcSetupHost host = { pc_settings_set, pc_settings_save, pc_disc_check, pc_disc_verify, NULL,
+        default_card_path(), notice };
+    const char* path = pc_config_path("settings.ini");
+    int result, from, to = 1;
+    if (path != NULL) {
+        snprintf(settingsPath, sizeof settingsPath, "%s", path);
+        host.settingsPath = settingsPath;
+    }
+    result = pc_setup_run(s, &host);
+    if (result != 1) {
+        return result;
+    }
+    for (from = 1; argv[from] != NULL; ++from) {
+        if (strcmp(argv[from], "--setup") != 0) {
+            argv[to++] = argv[from];
+        }
+    }
+    argv[to] = NULL;
+    unsetenv("VS_SETUP_TEST");
+    execv("/proc/self/exe", argv);
+    pc_log("cannot start the game: %s", strerror(errno));
+    return 1;
 }
 
 /* The game's entry, run by pc_state_run. Later jumps between the title and
@@ -684,7 +771,38 @@ int main(int argc, char** argv)
     const char* card2 = NULL;
     int card1Given = 0;
     const char* loadState = NULL;
-    int i;
+    static PC_HOST PcSettings settings;
+    static PC_HOST char image[1024];
+    char message[512];
+    const char* notice = NULL;
+    const char* packDir = NULL; /* --texture-pack */
+    int setup = 0, useSettings = 1, discGiven, discState, i;
+
+    /* First what decides on the settings file, then the file, then --set. */
+    for (i = 1; i < argc; ++i) {
+        headless |= strcmp(argv[i], "--headless") == 0;
+        setup |= strcmp(argv[i], "--setup") == 0;
+        useSettings &= strcmp(argv[i], "--no-settings") != 0 && strcmp(argv[i], "--bot-state") != 0;
+    }
+    pc_settings_default(&settings);
+    if (useSettings && !headless) {
+        pc_settings_load(&settings);
+    }
+    for (i = 1; i + 1 < argc; ++i) {
+        if (strcmp(argv[i], "--set") == 0) {
+            char name[32];
+            const char* value = strchr(argv[++i], '=');
+            snprintf(name, sizeof name, "%.*s", value ? (int)(value - argv[i]) : 0, argv[i]);
+            if (value == NULL || !pc_settings_set(&settings, name, value + 1)) {
+                fprintf(stderr, "--set: %s is not a setting (NAME=VALUE, see " SETTINGS_DESC ")\n", argv[i]);
+                return 2;
+            }
+        }
+    }
+    apply_settings(&settings);
+    if (settings.texturePack[0] != '\0') {
+        packDir = settings.texturePack;
+    }
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
@@ -711,8 +829,15 @@ int main(int argc, char** argv)
             pc_emu_layout(layout, (int)sizeof layout);
             printf("%s\n", layout);
             return 0;
-        } else if (strcmp(argv[i], "--headless") == 0) {
-            headless = 1;
+        } else if (strcmp(argv[i], "--headless") == 0 || strcmp(argv[i], "--setup") == 0
+                   || strcmp(argv[i], "--no-settings") == 0) {
+            /* read above */
+        } else if (strcmp(argv[i], "--set") == 0 && i + 1 < argc) {
+            ++i; /* read above */
+        } else if (strcmp(argv[i], "--fullscreen") == 0) {
+            pc_window_fullscreen(1);
+        } else if (strcmp(argv[i], "--probe") == 0 && i + 1 < argc) {
+            return pc_window_probe(strcmp(argv[i + 1], "vulkan") == 0 ? 2 : 1) ? 0 : 1;
         } else if (strcmp(argv[i], "--mod") == 0 && i + 1 < argc) {
             modDir = argv[++i];
         } else if (strcmp(argv[i], "--disc-extract") == 0 && i + 2 < argc) {
@@ -728,6 +853,7 @@ int main(int argc, char** argv)
             glChosen = argv[i][2] == 'v' ? 2 : 1;
             pc_window_use_gl(glChosen, glScale, glExact);
         } else if (strcmp(argv[i], "--gl-sw") == 0) {
+            glChosen = 0;
             pc_window_use_gl(0, 1, 0);
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             glScale = atoi(argv[++i]);
@@ -760,7 +886,7 @@ int main(int argc, char** argv)
         } else if (strcmp(argv[i], "--texture-dump") == 0 && i + 1 < argc) {
             pc_texpack_dirs(argv[++i], NULL);
         } else if (strcmp(argv[i], "--texture-pack") == 0 && i + 1 < argc) {
-            pc_texpack_dirs(NULL, argv[++i]);
+            packDir = argv[++i];
         } else if (strcmp(argv[i], "--editor") == 0) {
             pc_window_open_editor_at_start();
         } else if (strcmp(argv[i], "--window-shot") == 0 && i + 2 < argc) {
@@ -819,14 +945,62 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    if (disc == NULL || *disc == '\0') {
-        disc = DEFAULT_DISC;
+    install_crash_handler();
+    pc_log("Vagrant Story PC: starting");
+    discGiven = disc != NULL && *disc != '\0';
+    if (!discGiven) {
+        disc = settings.disc[0] != '\0' ? settings.disc : DEFAULT_DISC;
+        if (headless && access(disc, R_OK) != 0 && pc_settings_load(&settings) && settings.disc[0] != '\0') {
+            disc = settings.disc;
+        }
+    }
+    discState = pc_disc_check(disc, image, sizeof image, message, sizeof message);
+    if (!headless && extractPath == NULL && botStatePath == NULL) {
+        const char* mark = pc_config_path("starting");
+        if (useSettings && glChosen && glChosen == settings.renderer && mark != NULL && access(mark, F_OK) == 0) {
+            remove(mark);
+            settings.renderer = PC_RENDER_SOFTWARE;
+            notice = "Last time the game stopped while it was starting, perhaps because of the graphics driver. "
+                     "Software drawing is chosen here for now: it works on any computer.";
+            setup = 1;
+        }
+        if (setup || (discState == PC_DISC_BAD && !discGiven)) {
+            int r;
+            if (discState != PC_DISC_BAD) {
+                snprintf(settings.disc, sizeof settings.disc, "%s", image);
+            } else if (settings.disc[0] != '\0' && notice == NULL) {
+                notice = "The game files used until now cannot be read any more.";
+            }
+            for (i = 1; i < argc && notice == NULL; ++i) {
+                if (strcmp(argv[i], "--gl") == 0 || strcmp(argv[i], "--vulkan") == 0 || strcmp(argv[i], "--scale") == 0
+                    || strcmp(argv[i], "--aspect") == 0 || strcmp(argv[i], "--set") == 0) {
+                    notice = "The game was started with options (--gl, --scale...): those win over the choices made here.";
+                }
+            }
+            r = run_setup(&settings, notice, argv);
+            if (r >= 0) {
+                return r;
+            }
+            pc_log("no window available for the setup");
+        }
+    }
+    if (discState == PC_DISC_BAD) {
+        pc_log("%s: %s", disc, message);
+        fprintf(stderr, "Choose the game files with --setup or --disc PATH.\n");
+        return 1;
+    }
+    if (discState == PC_DISC_UNSURE) {
+        pc_log("%s: %s", disc, message);
+    }
+    disc = image;
+    if (packDir != NULL) {
+        pc_texpack_dirs(NULL, packDir);
+    }
+    if (modDir == NULL && settings.mod[0] != '\0' && access(settings.mod, R_OK | X_OK) == 0) {
+        modDir = settings.mod;
     }
     pc_disc_path = disc;
     pc_mod_dir = modDir;
-
-    install_crash_handler();
-    pc_log("Vagrant Story PC: starting");
     if (!pc_cd_open(disc)) {
         usage(argv[0]);
         return 1;
@@ -874,6 +1048,9 @@ int main(int argc, char** argv)
     if (fastMode && !deterministic) {
         pc_log("--fast is a test mode: it needs --headless --deterministic");
         return 2;
+    }
+    if (!headless && useSettings && glChosen && glChosen == settings.renderer) {
+        mark_start();
     }
     if (!headless && !pc_window_open()) {
         pc_log("no window available: running headless");

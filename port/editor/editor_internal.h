@@ -174,6 +174,9 @@ bool builder_picking();
 // (room.cpp).
 std::string item_label(const PcEditorHost& host, long id);
 extern const char* const kBuilder;
+// Restarts the program with its options (without --mod if dropMod) and add;
+// returns only when that failed, with the reason.
+std::string restart_game(bool dropMod, const std::vector<std::string>& add);
 // Each frame, before the windows: opens the recipe, ends "Apply now".
 void builder_tick(const PcEditorHost& host);
 // Its "Apply now" button and status line, for the Scripts window.

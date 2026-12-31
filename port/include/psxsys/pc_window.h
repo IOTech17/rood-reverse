@@ -16,6 +16,12 @@ void pc_window_close(void);
 /* --editor: the editor (F1) is open from the first frame. */
 void pc_window_open_editor_at_start(void);
 
+/* The window starts in full screen. */
+void pc_window_fullscreen(int on);
+
+/* --probe: tries renderer 1 (OpenGL) or 2 (Vulkan); 1 if it works. */
+int pc_window_probe(int renderer);
+
 /* --window-shot FRAME FILE: saves the whole window (PPM) at that frame. */
 void pc_window_shot_at(long frame, const char* path);
 

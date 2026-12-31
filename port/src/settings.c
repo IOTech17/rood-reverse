@@ -1,0 +1,185 @@
+/* The player's settings file (pc_settings.h): "name = value" lines, written
+ * by the setup window and readable by hand. Command-line options are applied
+ * after it, so they win. */
+#include "pc_platform.h"
+#include "pc_settings.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char* const rendererNames[] = { "software", "opengl", "vulkan" };
+
+void pc_settings_default(PcSettings* s)
+{
+    memset(s, 0, sizeof *s);
+    s->scale = 1;
+    s->aspectW = 4;
+    s->aspectH = 3;
+}
+
+static int set_flag(int* out, const char* v)
+{
+    int on = strcmp(v, "on") == 0;
+    if (!on && strcmp(v, "off") != 0) {
+        return 0;
+    }
+    *out = on;
+    return 1;
+}
+
+static int set_path(char* out, size_t size, const char* v)
+{
+    if (strlen(v) >= size || strchr(v, '\n') != NULL) {
+        return 0;
+    }
+    strcpy(out, v);
+    return 1;
+}
+
+static int set_number(int* out, const char* v, int low, int high)
+{
+    char* end;
+    long n = strtol(v, &end, 10);
+    if (end == v || *end != '\0' || n < low || n > high) {
+        return 0;
+    }
+    *out = (int)n;
+    return 1;
+}
+
+int pc_settings_set(PcSettings* s, const char* key, const char* v)
+{
+    int n, w, h;
+    char rest;
+    if (strcmp(key, "disc") == 0) {
+        return set_path(s->disc, sizeof s->disc, v);
+    }
+    if (strcmp(key, "mod") == 0) {
+        return set_path(s->mod, sizeof s->mod, v);
+    }
+    if (strcmp(key, "texture_pack") == 0) {
+        return set_path(s->texturePack, sizeof s->texturePack, v);
+    }
+    if (strcmp(key, "renderer") == 0) {
+        for (n = 0; n < 3; ++n) {
+            if (strcmp(v, rendererNames[n]) == 0) {
+                s->renderer = n;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (strcmp(key, "scale") == 0) {
+        return set_number(&s->scale, v, 1, 8);
+    }
+    if (strcmp(key, "antialias") == 0) {
+        if (!set_number(&n, v, 0, 8) || (n != 0 && n != 2 && n != 4 && n != 8)) {
+            return 0;
+        }
+        s->antialias = n;
+        return 1;
+    }
+    if (strcmp(key, "texture_filter") == 0) {
+        return set_flag(&s->textureFilter, v);
+    }
+    if (strcmp(key, "ps1_colours") == 0) {
+        return set_flag(&s->ps1Colours, v);
+    }
+    if (strcmp(key, "dither") == 0) {
+        return set_flag(&s->dither, v);
+    }
+    if (strcmp(key, "hud_4_3") == 0) {
+        return set_flag(&s->hud43, v);
+    }
+    if (strcmp(key, "fullscreen") == 0) {
+        return set_flag(&s->fullscreen, v);
+    }
+    if (strcmp(key, "aspect") == 0) { /* the range of --aspect */
+        if (sscanf(v, "%4d:%4d%c", &w, &h, &rest) != 2 || w <= 0 || h <= 0 || w * 3 < h * 4 || w > h * 4) {
+            return 0;
+        }
+        s->aspectW = w;
+        s->aspectH = h;
+        return 1;
+    }
+    return 0;
+}
+
+const char* pc_config_path(const char* name)
+{
+    static PC_HOST char path[1024];
+    const char* config = getenv("XDG_CONFIG_HOME");
+    const char* home = getenv("HOME");
+    if (config != NULL && *config == '/') {
+        snprintf(path, sizeof path, "%s/vagrantstory/%s", config, name);
+    } else if (home != NULL && *home != '\0') {
+        snprintf(path, sizeof path, "%s/.config/vagrantstory/%s", home, name);
+    } else {
+        return NULL;
+    }
+    return path;
+}
+
+int pc_settings_load(PcSettings* s)
+{
+    char line[1200];
+    const char* path = pc_config_path("settings.ini");
+    FILE* f = path != NULL ? fopen(path, "r") : NULL;
+    pc_settings_default(s);
+    if (f == NULL) {
+        return 0;
+    }
+    while (fgets(line, sizeof line, f) != NULL) {
+        char* eq = strchr(line, '=');
+        char* end;
+        line[strcspn(line, "\r\n")] = '\0';
+        if (line[0] == '#' || line[0] == '\0') {
+            continue;
+        }
+        if (eq == NULL) {
+            pc_log("settings: line not understood: %s", line);
+            continue;
+        }
+        for (end = eq; end > line && end[-1] == ' '; --end) {
+        }
+        *end = '\0';
+        for (++eq; *eq == ' '; ++eq) {
+        }
+        if (!pc_settings_set(s, line, eq)) {
+            pc_log("settings: %s = %s is not valid, ignored", line, eq);
+        }
+    }
+    fclose(f);
+    return 1;
+}
+
+int pc_settings_save(const PcSettings* s)
+{
+    char temp[1040];
+    const char* path = pc_config_path("settings.ini");
+    FILE* f;
+    int ok;
+    if (path == NULL) {
+        return 0;
+    }
+    pc_make_parent_dirs(path);
+    snprintf(temp, sizeof temp, "%s.new", path);
+    f = fopen(temp, "w");
+    if (f == NULL) {
+        return 0;
+    }
+#define FLAG(v) ((v) ? "on" : "off")
+    fprintf(f, "# Vagrant Story PC port. Change these with the setup window (--setup) or by hand.\n"
+        "disc = %s\nrenderer = %s\nscale = %d\nantialias = %d\ntexture_filter = %s\nps1_colours = %s\n"
+        "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\ntexture_pack = %s\nmod = %s\n",
+        s->disc, rendererNames[s->renderer], s->scale, s->antialias, FLAG(s->textureFilter), FLAG(s->ps1Colours),
+        FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), s->texturePack, s->mod);
+    ok = !ferror(f);
+    ok = fclose(f) == 0 && ok && rename(temp, path) == 0;
+    if (!ok) {
+        remove(temp);
+    }
+    return ok;
+}

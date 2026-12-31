@@ -961,8 +961,11 @@ void load_enemies(const PcEditorHost& host)
     }).detach();
 }
 
-// Restarts the game with --mod on the built files (and the editor open).
-void restart_with_mod()
+} // namespace
+
+// Restarts the game with the same options but dropMod's --mod, and add. A
+// save state would bring the old room and settings back: dropped too.
+std::string restart_game(bool dropMod, const std::vector<std::string>& add)
 {
     std::vector<std::string> args;
     FILE* f = fopen("/proc/self/cmdline", "rb");
@@ -980,27 +983,21 @@ void restart_with_mod()
         fclose(f);
     }
     std::vector<std::string> keep;
-    bool editor = false;
     for (size_t i = 0; i < args.size(); ++i) {
-        // A save state would bring the old room back: the mod's rooms load
-        // as the game enters them.
-        int skip = args[i] == "--mod" || args[i] == "--load-state" ? 1
+        int skip = (args[i] == "--mod" && dropMod) || args[i] == "--load-state" ? 1
             : args[i] == "--load-state-at" || args[i] == "--save-state-at" ? 2 : 0;
         if (skip > 0 && i + skip < args.size()) {
             i += skip;
             continue;
         }
-        editor |= args[i] == "--editor";
-        keep.push_back(args[i]);
+        if (std::find(add.begin(), add.end(), args[i]) == add.end()) {
+            keep.push_back(args[i]);
+        }
     }
     if (keep.empty()) {
         keep.push_back("vagrantstory");
     }
-    keep.push_back("--mod");
-    keep.push_back(modDir + "/game");
-    if (!editor) {
-        keep.push_back("--editor");
-    }
+    keep.insert(keep.end(), add.begin(), add.end());
     std::vector<char*> argv;
     for (std::string& s : keep) {
         argv.push_back(&s[0]);
@@ -1008,8 +1005,12 @@ void restart_with_mod()
     argv.push_back(nullptr);
     SDL_unsetenv_unsafe("VS_EDITOR_BUILDER_TEST"); // QA: the restarted game must not run it again
     execv("/proc/self/exe", argv.data());
-    say(std::string("Could not restart the game: ") + strerror(errno), true);
+    return std::string("Could not restart the game: ") + strerror(errno);
 }
+
+namespace {
+
+void restart_with_mod() { say(restart_game(true, { "--mod", modDir + "/game", "--editor" }), true); }
 
 // --- the room's objects ---------------------------------------------------------
 
