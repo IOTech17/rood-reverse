@@ -43,7 +43,7 @@ opens at the next start with software drawing chosen.
 | `ps1_colours` | `on`, `off` | `--ps1-colours` |
 | `dither` | `on`, `off` (software only) | `--dither` |
 | `aspect` | `4:3` to `4:1` | `--aspect` |
-| `hud_4_3` | `on`, `off` | `--hud-4-3` |
+| `hud_4_3` | `on`, `off`: with a wide `aspect`, HUD, menus, title and movies keep their 4:3 shape | `--hud-4-3` |
 | `fullscreen` | `on`, `off` | `--fullscreen` |
 | `texture_pack` | folder | `--texture-pack` |
 | `mod` | folder | `--mod` |

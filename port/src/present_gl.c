@@ -5,7 +5,7 @@
  * --window-shot read-back. */
 #include "pc_present_gl.h"
 #include "pc_gl.h"
-#include "pc_gte.h"
+#include "pc_hud.h"
 #include "pc_platform.h"
 
 #include <stdlib.h>
@@ -127,14 +127,15 @@ void pc_present_gl_clear(int winW, int winH)
 
 void pc_present_gl_draw(int winW, int winH)
 {
-    int outW = winW, outH = winH, x, y, k, kx, ky;
+    int outW = winW, outH = winH, x, y, k, kx, ky, shapeW, shapeH;
     if (gameW <= 0 || gameH <= 0 || winW <= 0 || winH <= 0) {
         return;
     }
-    if (outW * pc_aspect_h > outH * pc_aspect_w) {
-        outW = outH * pc_aspect_w / pc_aspect_h; /* pillarboxed */
+    pc_picture_shape(&shapeW, &shapeH);
+    if (outW * shapeH > outH * shapeW) {
+        outW = outH * shapeW / shapeH; /* pillarboxed */
     } else {
-        outH = outW * pc_aspect_h / pc_aspect_w; /* letterboxed */
+        outH = outW * shapeH / shapeW; /* letterboxed */
     }
     x = (winW - outW) / 2;
     y = (winH - outH) / 2;

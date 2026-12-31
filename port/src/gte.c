@@ -193,7 +193,7 @@ static void rtp(int v, int sf, int lm, int last)
         n = 0x1FFFF;
     }
     mac0 = (int64_t)n * s16lo(D[9]);
-    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0) {
+    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0 && !(pc_hud_on && pc_hud_flat)) {
         mac0 = mac0 * (4 * pc_aspect_h) / (3 * pc_aspect_w); /* --aspect: see pc_gte.h */
     }
     mac0 += (int32_t)C[24];

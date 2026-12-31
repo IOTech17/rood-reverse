@@ -21,6 +21,7 @@
 #include "pc_gpu_gl.h"
 #include "pc_gpu_vk.h"
 #include "pc_gte.h"
+#include "pc_hud.h"
 #include "pc_iso9660.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
@@ -338,7 +339,7 @@ int pc_window_open(void)
             pc_state_request_save, pc_gte_ctrl, pick_enable, pick_at,
             glContext ? pc_present_gl_texture_rgba : NULL, pc_gpu_gl_on ? pc_gpu_gl_texture_name : NULL,
             pc_aspect_w, pc_aspect_h, wire_enable, pc_gpu_wire_edges, pc_disc_path, pc_mod_dir,
-            pc_room_reload_request };
+            pc_room_reload_request, pc_picture_shape };
         if (!pc_editor_init(window, renderer, &host)) {
             pc_log("window: the editor (F1) is not available");
         } else if (editorAtStart) {
@@ -468,7 +469,7 @@ void pc_window_poll_input(void)
  * picture in its Game panel. */
 static void show_frame(int w, int h)
 {
-    int editor = pc_editor_is_open();
+    int editor = pc_editor_is_open(), shapeW, shapeH;
     if (pc_state_trying) {
         return; /* the picture is ready: shown once the trial is undone */
     }
@@ -489,7 +490,8 @@ static void show_frame(int w, int h)
         return;
     }
     /* The editor draws in window pixels; the game alone in the 4:3 area. */
-    SDL_SetRenderLogicalPresentation(renderer, editor ? 0 : LOGICAL_W, editor ? 0 : LOGICAL_H,
+    pc_picture_shape(&shapeW, &shapeH);
+    SDL_SetRenderLogicalPresentation(renderer, editor ? 0 : LOGICAL_H * shapeW / shapeH, editor ? 0 : LOGICAL_H,
         editor ? SDL_LOGICAL_PRESENTATION_DISABLED : SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
@@ -700,16 +702,17 @@ held:
  * scaling; falls back to a plain stretch if the GPU refuses a target. */
 static void draw_sharp(SDL_Texture* picture)
 {
-    int outW = 0, outH = 0, k, kx, ky, w = picture->w, h = picture->h;
+    int outW = 0, outH = 0, k, kx, ky, w = picture->w, h = picture->h, shapeW, shapeH;
     /* Size of the letterboxed 4:3 area on screen, in real pixels. */
     if (!SDL_GetCurrentRenderOutputSize(renderer, &outW, &outH) || outW <= 0 || outH <= 0) {
         SDL_RenderTexture(renderer, picture, NULL, NULL);
         return;
     }
-    if (outW * pc_aspect_h > outH * pc_aspect_w) {
-        outW = outH * pc_aspect_w / pc_aspect_h; /* pillarboxed */
+    pc_picture_shape(&shapeW, &shapeH);
+    if (outW * shapeH > outH * shapeW) {
+        outW = outH * shapeW / shapeH; /* pillarboxed */
     } else {
-        outH = outW * pc_aspect_h / pc_aspect_w; /* letterboxed */
+        outH = outW * shapeH / shapeW; /* letterboxed */
     }
     /* Smallest whole factor that reaches the output size on both axes. */
     kx = (outW + w - 1) / w;

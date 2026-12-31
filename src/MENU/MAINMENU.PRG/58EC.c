@@ -25,6 +25,10 @@ typedef struct TextHeader {
     char x;
 } TextHeader;
 
+#ifdef PLATFORM_PC
+void pc_hud(const void* nextPrim, int x); /* port/include/psxsys/pc_hud.h */
+#endif
+
 char vs_mainMenu_actionMenuState = 0;
 static u_short* sortItemsTextBuf = NULL;
 static int selectedItemAction = 0;
@@ -1755,7 +1759,13 @@ void vs_mainMenu_renderScreen(void)
     vs_mainMenu_backgroundFadeStep = fadeStep;
 
     if (fadeStep != 0) {
+#ifdef PLATFORM_PC
+        pc_hud(vs_scratch.nextPrim, -1); /* the background fills a wide picture */
+#endif
         renderBackground(fadeStep);
+#ifdef PLATFORM_PC
+        pc_hud(vs_scratch.nextPrim, 160);
+#endif
     }
 
     if (vs_battle_shortcutInvoked == 0) {

@@ -999,6 +999,9 @@ void vs_main_jumpToBattle(void)
     vs_overlay_jumpToBattle(&savedSp);
 }
 
+#ifdef PLATFORM_PC
+extern int pc_hud_flat; /* port/include/psxsys/pc_hud.h */
+#endif
 void vs_main_showEndingAndReturnToTitle(void)
 {
     inGame = 0;
@@ -1010,6 +1013,9 @@ void vs_main_showEndingAndReturnToTitle(void)
     Sound_StopSfx();
     vs_main_captureSaveState();
     loadEndingPrg();
+#ifdef PLATFORM_PC
+    pc_hud_flat = 1; /* the credits */
+#endif
     vs_ending_exec();
     blankScreen();
     stopVibrationAndReconnectPads();
@@ -1194,6 +1200,9 @@ static void sysReinit(void)
 int vs_main_execTitle(void)
 {
     vs_overlay_getSp(&savedSp);
+#ifdef PLATFORM_PC
+    pc_hud_flat = 1; /* until the battle program: nothing in 3D */
+#endif
     sysReinit();
     loadTitlePrg();
 
@@ -1206,6 +1215,9 @@ int vs_main_execTitle(void)
 
     inGame = 1;
 
+#ifdef PLATFORM_PC
+    pc_hud_flat = 0;
+#endif
     vs_battle_exec();
     SetDispMask(0);
     vs_main_stopMusic();

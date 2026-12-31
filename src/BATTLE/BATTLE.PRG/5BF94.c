@@ -2916,7 +2916,18 @@ int func_800C930C(int mode)
     return 0;
 }
 
+#ifdef PLATFORM_PC
+static void renderMenu(void);
 void updateMenu(void)
+{
+    pc_hud(vs_scratch.nextPrim, 160); /* the menus, in the middle */
+    renderMenu();
+    pc_hud(vs_scratch.nextPrim, -1);
+}
+static void renderMenu(void)
+#else
+void updateMenu(void)
+#endif
 {
     vs_MenuItem* var_s2;
     int temp_s1;
@@ -3992,7 +4003,8 @@ void func_800CB83C(void)
         box->unk2A = ((box->lineCount * 13 + 4) * scale) >> 16;
 
 #ifdef PLATFORM_PC
-        pc_hud(vs_scratch.nextPrim, box->centerX);
+        /* a balloon around its own point, plain text (the manual) in the middle */
+        pc_hud(vs_scratch.nextPrim, box->unk0.unk0_0 == 0 ? 160 : box->centerX);
 #endif
         switch (box->unk0.unk0_0) {
         case 0:

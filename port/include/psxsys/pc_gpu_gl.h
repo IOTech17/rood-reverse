@@ -27,6 +27,9 @@ typedef struct {
     /* A HUD part (pc_hud.h): its x squeezed towards hudAt by hudScale. */
     int hud;
     float hudAt, hudScale;
+    /* An upright flat bar of it: sides at the picture's edges (spanX0, + 320)
+     * or past them stay there. */
+    int hudSpan, spanX0;
 } PcGlPrim;
 
 /* Set while the renderer runs (gpu.c then calls the functions below). */

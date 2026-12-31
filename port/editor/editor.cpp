@@ -379,7 +379,11 @@ void game_panel(uintptr_t game, int w, int h)
         if (game != 0 && w > 0 && h > 0 && avail.x > 0 && avail.y > 0) {
             // The PS1 picture is 4:3 (or the --aspect shape) whatever its
             // horizontal resolution.
-            float aspect = host.aspectW > 0 && host.aspectH > 0 ? (float)host.aspectW / host.aspectH : 4.0f / 3.0f;
+            int shapeW = 4, shapeH = 3;
+            if (host.picture_shape != nullptr) {
+                host.picture_shape(&shapeW, &shapeH);
+            }
+            float aspect = (float)shapeW / shapeH;
             float dw = avail.x, dh = avail.x / aspect;
             if (dh > avail.y) {
                 dh = avail.y;

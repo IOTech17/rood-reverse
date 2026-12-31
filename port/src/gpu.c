@@ -229,7 +229,7 @@ PC_HOST int pc_hud_x = -1;
 static PC_HOST struct {
     uintptr_t from;
     int x;
-} hudMarks[64];
+} hudMarks[256];
 static PC_HOST int hudCount;
 static PC_HOST int hudAt = -1; /* the part of the command being drawn */
 
@@ -251,6 +251,32 @@ void pc_hud_drawn(void)
 {
     hudCount = 0;
     pc_hud_x = -1;
+}
+
+int pc_hud_flat; /* the game's own (in save states) */
+
+void pc_picture_shape(int* w, int* h)
+{
+    int flat = pc_hud_on && (pc_hud_flat || pc_display.rgb24);
+    *w = flat ? 4 : pc_aspect_w;
+    *h = flat ? 3 : pc_aspect_h;
+}
+
+int pc_hud_edge(int x, int at)
+{
+    return pc_hud_on ? at + (x - at) * 4 * pc_aspect_h / (3 * pc_aspect_w) : x;
+}
+
+/* A part's upright flat bar, unless in the part's own window: sides at the
+ * picture's edges stay there. */
+static void hud_span(PcGlPrim* g)
+{
+    if (g->hud && st.clipX1 - st.clipX0 >= 319) {
+        g->hudSpan = 1;
+        g->spanX0 = st.offsetX;
+        g->clipX0 = st.clipX0;
+        g->clipX1 = st.clipX1;
+    }
 }
 
 static int hud_part(uintptr_t command)
@@ -424,13 +450,13 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     g->setMask = st.setMask;
     g->checkMask = st.checkMask;
     g->hud = hudAt >= 0;
+    g->hudSpan = 0;
     if (g->hud) {
         g->hudAt = (float)(st.offsetX + hudAt);
         g->hudScale = 4.0f * (float)pc_aspect_h / (3.0f * (float)pc_aspect_w);
-        if (st.clipX1 - st.clipX0 < 319) { /* a part's own window (the small map's) */
-            g->clipX0 = (int)floorf(g->hudAt + ((float)st.clipX0 - g->hudAt) * g->hudScale);
-            g->clipX1 = (int)ceilf(g->hudAt + ((float)st.clipX1 + 1.0f - g->hudAt) * g->hudScale) - 1;
-        }
+        /* cut where the PS1 cuts it: at the picture's edges, or its own window's */
+        g->clipX0 = (int)floorf(g->hudAt + ((float)st.clipX0 - g->hudAt) * g->hudScale);
+        g->clipX1 = (int)ceilf(g->hudAt + ((float)st.clipX1 + 1.0f - g->hudAt) * g->hudScale) - 1;
     }
 }
 
@@ -743,6 +769,9 @@ static int exec_polygon(const uint32_t* w, int avail)
     if (pc_gpu_gl_on) {
         PcGlPrim g;
         gl_prim(&p, &g);
+        if (verts == 4 && !p.textured && v[0].x == v[2].x && v[1].x == v[3].x) {
+            hud_span(&g);
+        }
         pc_gpu_gl_triangle(&g, &v[0], &v[1], &v[2]);
         if (verts == 4) {
             pc_gpu_gl_triangle(&g, &v[1], &v[2], &v[3]);
@@ -783,6 +812,9 @@ static int exec_line(const uint32_t* w, int avail)
         if (pc_gpu_gl_on) {
             PcGlPrim g;
             gl_prim(&p, &g);
+            if (a.y == b.y) { /* a bar drawn line by line */
+                hud_span(&g);
+            }
             pc_gpu_gl_line(&g, &a, &b);
         }
         a = b;
@@ -842,6 +874,9 @@ static int exec_rect(const uint32_t* w, int avail)
     if (pc_gpu_gl_on) {
         PcGlPrim g;
         gl_prim(&p, &g);
+        if (!p.textured || st.texDepth == 2) { /* 2: the picture behind, copied (fading rows) */
+            hud_span(&g);
+        }
         pc_gpu_gl_rect(&g, &a, width, height);
     }
     return k;

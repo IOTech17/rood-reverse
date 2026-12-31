@@ -32,6 +32,7 @@
 #include "pc_gl.h"
 #include "pc_gpu_backend.h"
 #include "pc_gpu.h"
+#include "pc_hud.h"
 #include "pc_platform.h"
 #include "pc_texpack.h"
 
@@ -330,7 +331,7 @@ static void hires_source(PcGlPrim* q, const int* r)
 /* Whether to read a primitive's texels at the target's resolution. */
 static int hires_wanted(const PcGlPrim* p)
 {
-    return scale > 1 && p->textured && p->texDepth == 2 && p->texWinMaskX == 0 && p->texWinMaskY == 0;
+    return (scale > 1 || pc_hud_on) && p->textured && p->texDepth == 2 && p->texWinMaskX == 0 && p->texWinMaskY == 0;
 }
 static PC_HOST int movieW, movieH;
 static PC_HOST GLint uFilter, uRefPal, uRepTex, uHires, uScaleI, uMovieVram, uMovieOrigin, uVram, uTexWin, uPass, uExact, uCopyVram, uCopyRect, uCopyScale, uCopyExact, uMaskSource;
@@ -946,9 +947,11 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
 {
     PcGpuVert* o = &batch[batchCount++];
     /* A pixel's left edge is at x + 0.5 here (see the vertex shader). */
-    o->x = p->hud ? p->hudAt + (x + 0.5f - p->hudAt) * p->hudScale - 0.5f : x;
+    int squeeze = p->hud && !(p->hudSpan && (x <= (float)p->spanX0 || x + 0.5f >= (float)(p->spanX0 + 320)));
+    o->x = squeeze ? p->hudAt + (x + 0.5f - p->hudAt) * p->hudScale - 0.5f : x;
     o->y = y;
-    o->u = u;
+    /* the picture behind, copied in place: the same pixels, squeezed too */
+    o->u = squeeze && p->textured == 2 ? u + (o->x - x) : u;
     o->v = v;
     o->r = (float)r;
     o->g = (float)g;

@@ -46,6 +46,9 @@ static int renderRoom(int arg0, void* arg1, int arg2, int arg3);
 static void buildYawMatrix(MATRIX* arg0, short arg1);
 static void buildPitchMatrix(MATRIX* arg0, short arg1);
 static void darkenBackground(void);
+#ifdef PLATFORM_PC
+void pc_hud(const void* nextPrim, int x); /* port/include/psxsys/pc_hud.h */
+#endif
 static void applyPalingScreenEffect(void);
 
 /**
@@ -938,13 +941,25 @@ static void renderScreen(void)
     pScratch->nextPrim = stp;
 
     if (flags->mapPaling[scene] != 0) {
+#ifdef PLATFORM_PC
+        pc_hud(pScratch->nextPrim, -1); /* the whole picture, copied */
+#endif
         applyPalingScreenEffect();
+#ifdef PLATFORM_PC
+        pc_hud(pScratch->nextPrim, 160);
+#endif
         vs_battle_setTextBox(0, (char*)&paling[paling[0]]);
         return;
     }
 
     setCamera();
+#ifdef PLATFORM_PC
+    pc_hud(pScratch->nextPrim, -1); /* the whole picture, copied */
+#endif
     darkenBackground();
+#ifdef PLATFORM_PC
+    pc_hud(pScratch->nextPrim, 160);
+#endif
 
     if (isPaling == 0) {
         renderMap(vs_battle_sceneBuffer);

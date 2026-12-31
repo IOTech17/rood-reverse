@@ -379,11 +379,11 @@ void picture_step()
             ImGui::SameLine();
         }
     }
-    row_hint("Wider shapes show more of the 3D world at the sides. Movies and flat screens are stretched.");
+    row_hint("Wider shapes show more of the 3D world at the sides. Without the next option, all that is flat is stretched.");
     const bool wide = settings->aspectW * 3 > settings->aspectH * 4;
     ImGui::BeginDisabled(!hardware || !wide);
     check("Unstretched HUD", &settings->hud43,
-        !wide ? "Only for shapes wider than 4:3." : "Gauges, menus and text boxes keep their 4:3 proportions.");
+        !wide ? "Only for shapes wider than 4:3." : "Gauges, menus, text boxes, the title and movies keep their 4:3 proportions.");
     ImGui::EndDisabled();
 }
 

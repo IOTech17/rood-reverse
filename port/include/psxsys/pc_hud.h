@@ -2,7 +2,8 @@
  * game's drawing code says what belongs to it: from pc_hud(p, x) on, the
  * packets built at p and after it are a HUD part, squeezed towards screen x
  * (0-320; its side of the screen, or its own middle) by the OpenGL renderer;
- * pc_hud(p, -1) ends it. Unmarked packets fill the wide picture as before.
+ * pc_hud(p, -1) ends it. Unmarked packets fill the wide picture as before,
+ * and a part's flat bars that reach the picture's edge still do.
  * Meanwhile the GTE does not squeeze (the small map). */
 #pragma once
 
@@ -12,5 +13,12 @@ extern int pc_hud_on;
 extern int pc_hud_x;
 
 void pc_hud(const void* nextPrim, int x);
+/* Set while the whole picture is flat (title, loading screen, credits). */
+extern int pc_hud_flat;
+/* The shape to show the picture in: 4:3 for those and movies (with the
+ * option), else --aspect. */
+void pc_picture_shape(int* w, int* h);
+/* Where screen x of a part squeezed towards at is in the wide picture. */
+int pc_hud_edge(int x, int at);
 /* The frame is drawn: its marks are forgotten. */
 void pc_hud_drawn(void);

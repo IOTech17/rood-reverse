@@ -71,6 +71,10 @@ typedef struct {
 int func_800C1034(func_800C1564_t* arg0, u_short* arg1);
 int func_800C123C(func_800C1564_t* arg0, u_short* arg1, int arg2);
 int func_800C1384(func_800C1564_t* arg0, u_short* arg1, int arg2);
+#ifdef PLATFORM_PC
+void pc_hud(const void* nextPrim, int x); /* port/include/psxsys/pc_hud.h */
+int pc_hud_edge(int x, int at);
+#endif
 void func_800C1DC4(D_800EB9B8_unk990* arg0);
 void func_800C20B4(void);
 void func_800C253C(int type);
@@ -797,6 +801,9 @@ void func_800C1DC4(D_800EB9B8_unk990* arg0)
     if (arg0->unk1 != 0) {
         color = 0x808080;
     }
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, isLeft ? 0 : 320);
+#endif
     vs_battle_renderTextRawColor(arg0->limbName, textXy, color, nextPrim);
 
     prim = vs_scratch.nextPrim;
@@ -822,6 +829,9 @@ void func_800C1DC4(D_800EB9B8_unk990* arg0)
     *nextPrim = vs_getTagAddr(prim);
     ++prim;
     vs_scratch.nextPrim = prim;
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, -1); /* the line joins the box to a 3D point */
+#endif
 
     if (arg0->unk1 != 0) {
         int sxy;
@@ -836,12 +846,18 @@ void func_800C1DC4(D_800EB9B8_unk990* arg0)
         gte_stotz(&otz);
         if (arg0->unk4 < 160) {
             x = (x + 0x47) & 0xFFFF;
+#ifdef PLATFORM_PC
+            x = pc_hud_edge((short)x, 0) & 0xFFFF;
+#endif
             ringXy = x | (y << 16);
             func_800C1A40(sxy, ringXy, arg0->unk3 - 2);
             if (arg0->unk3 >= 18) {
                 func_800C1A40(sxy, ringXy, (arg0->unk3 + 14) & 0x1F);
             }
         } else {
+#ifdef PLATFORM_PC
+            x = pc_hud_edge((short)x, 320) & 0xFFFF;
+#endif
             ringXy = x | (y << 16);
             func_800C16FC(sxy, ringXy, arg0->unk3 - 2);
             if (arg0->unk3 >= 18) {
@@ -1112,6 +1128,9 @@ void renderAoeCursor(SVECTOR* position, int arg1)
     gte_rtps2();
     gte_stsxy(&xy);
 
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, (short)xy); /* around its 3D point */
+#endif
     aoeCursorAnimStep = (aoeCursorAnimStep + 1) & 0xF;
 
     if (arg1 == 0) {
@@ -1155,6 +1174,9 @@ void renderAoeCursor(SVECTOR* position, int arg1)
             xy + aoeCursorOffsets[index], aoeCursorSizes[index], ot);
         prim[4] = aoeCursorUvs[index];
     }
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, -1);
+#endif
 }
 
 void func_800C2B0C(SVECTOR* position, u_int row)
