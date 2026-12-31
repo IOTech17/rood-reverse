@@ -51,8 +51,8 @@ int lastZone = -1, lastRoom = -1, lastOriginal = 0;
 
 const int kEntry = 40;
 // MpdEnemy (zone.h) and MpdObjectSpawn (146C.c) byte offsets.
-const int kType = 0, kEnemyHidden = 2, kEnemyId = 4, kEnemySlot = 5, kEnemyStatTest = 7, kEnemyStatValue = 10,
-          kEnemyX = 12, kEnemyZ = 14;
+const int kType = 0, kEnemyIndex = 1, kEnemySettings = 16, kEnemyHidden = 2, kEnemyId = 4, kEnemySlot = 5,
+          kEnemyStatTest = 7, kEnemyStatValue = 10, kEnemyX = 12, kEnemyZ = 14;
 const int kObjFlagMin = 6, kObjFlagMax = 7, kObjSlot = 8, kObjX = 10, kObjZ = 11, kObjModel = 14;
 
 void edits_for(int zone, int room, std::vector<SpawnEdit>& out)
@@ -198,11 +198,14 @@ void spawns_ui()
                     }
                     ImGui::EndDisabled();
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayNormal)) {
-                        ImGui::SetTooltip(scripted ? "Kept: an actor with a fixed slot (%d) may be used by\n"
-                                                     "this room's scenes, which would crash without it."
-                                                   : "Removed when the room loads.%s",
-                            scripted ? e[kEnemySlot] : 0,
-                            enemy ? "" : "\nObjects may be used by the room's scripts: check with a run.");
+                        if (scripted) {
+                            ImGui::SetTooltip("Kept: an actor with a fixed slot (%d) may be used by\n"
+                                              "this room's scenes, which would crash without it.",
+                                e[kEnemySlot]);
+                        } else {
+                            ImGui::SetTooltip("Removed when the room loads.%s",
+                                enemy ? "" : "\nObjects may be used by the room's scripts: check with a run.");
+                        }
                     }
                 }
                 ImGui::SameLine();
@@ -337,6 +340,17 @@ extern "C" PC_EDITOR_API int pc_editor_spawns(int zone, int room, const void* li
         unsigned char* p = o + n * kEntry;
         memcpy(p, src, kEntry);
         if (p[kType] == 0) {
+            p[kEnemyIndex] = (unsigned char)n; // the game remembers its state by its place in the list
+            // Its number in the room (settings bits 0-3), which other enemies may follow.
+            int number = 0;
+            for (int i = 0; i < n && number < 15; ++i) {
+                const unsigned char* q = o + i * kEntry;
+                if (q[kType] == 0 && (q[kEnemySettings] & 15) == number) {
+                    ++number;
+                    i = -1;
+                }
+            }
+            p[kEnemySettings] = (unsigned char)((p[kEnemySettings] & 0xF0) | number);
             p[kEnemySlot] = 0; // the game picks a free actor slot
             p[kEnemyHidden] = 0;
             p[kEnemyX] = (unsigned char)e.x;
