@@ -393,7 +393,7 @@ static void set_tpage(uint32_t v)
 }
 
 /* Reads one texel (as stored in VRAM) at texture coordinates u, v. */
-static uint16_t fetch_texel(const PrimInfo* p, int u, int v)
+static inline __attribute__((always_inline)) uint16_t fetch_texel(const PrimInfo* p, int u, int v)
 {
     int x, y;
     u &= 0xFF;
@@ -490,7 +490,7 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     }
 }
 
-static void plot(const PrimInfo* p, int x, int y, int r, int g, int b, int u, int v, int dither)
+static inline __attribute__((always_inline)) void plot(const PrimInfo* p, int x, int y, int r, int g, int b, int u, int v, int dither)
 {
     uint16_t* dst;
     uint16_t out;
@@ -555,14 +555,112 @@ static int is_top_left(const Vertex* a, const Vertex* b)
     return (dy < 0) || (dy == 0 && dx > 0);
 }
 
-static int64_t interp(int64_t w0, int64_t w1, int64_t w2, int a0, int a1, int a2, int64_t area)
+/* What the pixels of a row take from the corners: (w0 a + w1 b + w2 c) / area,
+ * stepped as quotient and rest, so the same whole numbers as the division. */
+typedef struct {
+    int a, b, c;
+    int value, rest, step, stepRest;
+} Slope;
+
+static void slope_set(Slope* s, int a, int b, int c, int s0, int s1, int s2, int area)
 {
-    return (w0 * a0 + w1 * a1 + w2 * a2) / area;
+    int d = s0 * a + s1 * b + s2 * c;
+    s->a = a;
+    s->b = b;
+    s->c = c;
+    s->step = d / area;
+    s->stepRest = d % area;
+    if (s->stepRest < 0) {
+        s->stepRest += area;
+        --s->step;
+    }
+}
+
+static inline void slope_start(Slope* s, int w0, int w1, int w2, int area)
+{
+    int n = w0 * s->a + w1 * s->b + w2 * s->c;
+    s->value = n / area;
+    s->rest = n % area;
+}
+
+static inline void slope_next(Slope* s, int area)
+{
+    s->value += s->step;
+    s->rest += s->stepRest;
+    if (s->rest >= area) {
+        s->rest -= area;
+        ++s->value;
+    }
+}
+
+/* Cuts x0..x1 to where w + step * (x - from) >= least. */
+static void row_cut(int w, int step, int least, int from, int* x0, int* x1)
+{
+    int need = least - w;
+    if (step > 0) {
+        int x = need > 0 ? from + (need + step - 1) / step : from;
+        *x0 = x > *x0 ? x : *x0;
+    } else if (need > 0) {
+        *x1 = from - 1; /* outside already, and not coming back */
+    } else if (step < 0) {
+        int x = from + need / step;
+        *x1 = x < *x1 ? x : *x1;
+    }
+}
+
+/* The pixels of a triangle inside box. The size limit of draw_triangle keeps
+ * all of this well inside 32 bits. */
+static inline __attribute__((always_inline)) void triangle_rows(const PrimInfo* p, Vertex a, Vertex b, Vertex c,
+    int area, const int* box, int dither)
+{
+    int s0 = b.y - c.y, s1 = c.y - a.y, s2 = a.y - b.y, minX = box[0], x, y;
+    int least0 = !is_top_left(&b, &c), least1 = !is_top_left(&c, &a), least2 = !is_top_left(&a, &b);
+    Slope r, g, bl, u, v;
+    slope_set(&r, a.r, b.r, c.r, s0, s1, s2, area);
+    slope_set(&g, a.g, b.g, c.g, s0, s1, s2, area);
+    slope_set(&bl, a.b, b.b, c.b, s0, s1, s2, area);
+    slope_set(&u, a.u, b.u, c.u, s0, s1, s2, area);
+    slope_set(&v, a.v, b.v, c.v, s0, s1, s2, area);
+    for (y = box[1]; y <= box[3]; ++y) {
+        int w0 = (int)edge(&b, &c, minX, y), w1 = (int)edge(&c, &a, minX, y), w2 = (int)edge(&a, &b, minX, y);
+        int x0 = minX, x1 = box[2];
+        row_cut(w0, s0, least0, minX, &x0, &x1);
+        row_cut(w1, s1, least1, minX, &x0, &x1);
+        row_cut(w2, s2, least2, minX, &x0, &x1);
+        if (x0 > x1) {
+            continue;
+        }
+        w0 += s0 * (x0 - minX);
+        w1 += s1 * (x0 - minX);
+        w2 += s2 * (x0 - minX);
+        if (p->gouraud) {
+            slope_start(&r, w0, w1, w2, area);
+            slope_start(&g, w0, w1, w2, area);
+            slope_start(&bl, w0, w1, w2, area);
+        }
+        if (p->textured) {
+            slope_start(&u, w0, w1, w2, area);
+            slope_start(&v, w0, w1, w2, area);
+        }
+        for (x = x0; x <= x1; ++x) {
+            plot(p, x, y, p->gouraud ? r.value : a.r, p->gouraud ? g.value : a.g, p->gouraud ? bl.value : a.b,
+                p->textured ? u.value : 0, p->textured ? v.value : 0, dither);
+            if (p->gouraud) {
+                slope_next(&r, area);
+                slope_next(&g, area);
+                slope_next(&bl, area);
+            }
+            if (p->textured) {
+                slope_next(&u, area);
+                slope_next(&v, area);
+            }
+        }
+    }
 }
 
 static void draw_triangle(const PrimInfo* p, Vertex a, Vertex b, Vertex c)
 {
-    int minX, minY, maxX, maxY, x, y;
+    int minX, minY, maxX, maxY;
     int64_t area;
     int dither;
 
@@ -599,31 +697,29 @@ static void draw_triangle(const PrimInfo* p, Vertex a, Vertex b, Vertex c)
     }
 
     dither = pc_gpu_dither_enabled && st.dither && (p->gouraud || (p->textured && !p->raw));
-    for (y = minY; y <= maxY; ++y) {
-        for (x = minX; x <= maxX; ++x) {
-            int64_t w0 = edge(&b, &c, x, y);
-            int64_t w1 = edge(&c, &a, x, y);
-            int64_t w2 = edge(&a, &b, x, y);
-            int r, g, bl, u, v;
-            if (w0 < 0 || w1 < 0 || w2 < 0) {
-                continue;
-            }
-            if ((w0 == 0 && !is_top_left(&b, &c)) || (w1 == 0 && !is_top_left(&c, &a))
-                || (w2 == 0 && !is_top_left(&a, &b))) {
-                continue;
-            }
-            if (p->gouraud) {
-                r = (int)interp(w0, w1, w2, a.r, b.r, c.r, area);
-                g = (int)interp(w0, w1, w2, a.g, b.g, c.g, area);
-                bl = (int)interp(w0, w1, w2, a.b, b.b, c.b, area);
-            } else {
-                r = a.r;
-                g = a.g;
-                bl = a.b;
-            }
-            u = p->textured ? (int)interp(w0, w1, w2, a.u, b.u, c.u, area) : 0;
-            v = p->textured ? (int)interp(w0, w1, w2, a.v, b.v, c.v, area) : 0;
-            plot(p, x, y, r, g, bl, u, v, dither);
+    if (minX <= maxX) {
+        /* One loop for each kind: what its pixels don't use is left out. */
+        int box[4] = { minX, minY, maxX, maxY };
+        PrimInfo q = *p;
+        if (p->textured && p->raw) {
+            q.gouraud = 0; /* the texture's colours as they are */
+            q.textured = q.raw = 1;
+            triangle_rows(&q, a, b, c, (int)area, box, dither);
+        } else if (p->textured && p->gouraud) {
+            q.textured = q.gouraud = 1;
+            q.raw = 0;
+            triangle_rows(&q, a, b, c, (int)area, box, dither);
+        } else if (p->textured) {
+            q.textured = 1;
+            q.gouraud = q.raw = 0;
+            triangle_rows(&q, a, b, c, (int)area, box, dither);
+        } else if (p->gouraud) {
+            q.gouraud = 1;
+            q.textured = 0;
+            triangle_rows(&q, a, b, c, (int)area, box, dither);
+        } else {
+            q.gouraud = q.textured = 0;
+            triangle_rows(&q, a, b, c, (int)area, box, dither);
         }
     }
 }

@@ -183,6 +183,9 @@ target_include_directories(vagrantstory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall -Wextra
     -fstack-protector-strong $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>
     $<$<COMPILE_LANGUAGE:C>:-idirafter ${ROOT}/include/psx>)
+# Optimised in Debug builds too (the AppImage is one): the game's code stays
+# at -O0 there, this layer is most of the processor's work.
+target_compile_options(vagrantstory PRIVATE $<$<CONFIG:Debug>:-O2>)
 if(NOT VS_PORT_M32)
     # The PsyQ types it shares with the game keep their 32-bit `long`.
     set_target_properties(vagrantstory PROPERTIES C_COMPILER_LAUNCHER "${VS_HOST_LAUNCHER}")
