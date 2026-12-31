@@ -38,7 +38,8 @@ opens at the next start with software drawing chosen.
 | `renderer` | `software`, `opengl`, `vulkan` | `--gl`, `--vulkan` |
 | `scale` | 1 to 8 | `--scale` |
 | `antialias` | 0, 2, 4, 8 | `--antialias` |
-| `texture_filter` | `on` (bilinear), `off` | `--texture-filter` |
+| `texture_filter` | `off`, `bilinear`, `trilinear` | `--texture-filter [TYPE]` |
+| `anisotropy` | 0, 2, 4, 8, 16 (with a texture filter) | `--anisotropy` |
 | `ps1_colours` | `on`, `off` | `--ps1-colours` |
 | `dither` | `on`, `off` (software only) | `--dither` |
 | `aspect` | `4:3` to `4:1` | `--aspect` |

@@ -16,7 +16,8 @@ typedef struct PcSettings {
     int renderer;           /* PC_RENDER_* */
     int scale;              /* 1-8 */
     int antialias;          /* 0, 2, 4, 8 */
-    int textureFilter;      /* 0 none, 1 bilinear */
+    int textureFilter;      /* 0 off, 1 bilinear, 2 trilinear */
+    int anisotropy;         /* 0, 2, 4, 8, 16: with a texture filter */
     int ps1Colours;
     int dither;
     int aspectW, aspectH;
@@ -27,7 +28,7 @@ typedef struct PcSettings {
 /* The look the game has without any option. */
 void pc_settings_default(PcSettings* s);
 
-/* One setting by its name in the file ("texture_filter", "on"). 0 if the
+/* One setting by its name in the file ("texture_filter", "bilinear"). 0 if the
  * name or the value is not valid (s is then unchanged). */
 int pc_settings_set(PcSettings* s, const char* key, const char* value);
 

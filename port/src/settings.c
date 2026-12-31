@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 static const char* const rendererNames[] = { "software", "opengl", "vulkan" };
+static const char* const filterNames[] = { "off", "bilinear", "trilinear" };
 
 void pc_settings_default(PcSettings* s)
 {
@@ -82,7 +83,23 @@ int pc_settings_set(PcSettings* s, const char* key, const char* v)
         return 1;
     }
     if (strcmp(key, "texture_filter") == 0) {
-        return set_flag(&s->textureFilter, v);
+        if (strcmp(v, "on") == 0) { /* files from before the types */
+            v = "bilinear";
+        }
+        for (n = 0; n < 3; ++n) {
+            if (strcmp(v, filterNames[n]) == 0) {
+                s->textureFilter = n;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (strcmp(key, "anisotropy") == 0) {
+        if (!set_number(&n, v, 0, 16) || (n != 0 && n != 2 && n != 4 && n != 8 && n != 16)) {
+            return 0;
+        }
+        s->anisotropy = n;
+        return 1;
     }
     if (strcmp(key, "ps1_colours") == 0) {
         return set_flag(&s->ps1Colours, v);
@@ -172,10 +189,10 @@ int pc_settings_save(const PcSettings* s)
     }
 #define FLAG(v) ((v) ? "on" : "off")
     fprintf(f, "# Vagrant Story PC port. Change these with the setup window (--setup) or by hand.\n"
-        "disc = %s\nrenderer = %s\nscale = %d\nantialias = %d\ntexture_filter = %s\nps1_colours = %s\n"
+        "disc = %s\nrenderer = %s\nscale = %d\nantialias = %d\ntexture_filter = %s\nanisotropy = %d\nps1_colours = %s\n"
         "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\ntexture_pack = %s\nmod = %s\n",
-        s->disc, rendererNames[s->renderer], s->scale, s->antialias, FLAG(s->textureFilter), FLAG(s->ps1Colours),
-        FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), s->texturePack, s->mod);
+        s->disc, rendererNames[s->renderer], s->scale, s->antialias, filterNames[s->textureFilter], s->anisotropy,
+        FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), s->texturePack, s->mod);
     ok = !ferror(f);
     ok = fclose(f) == 0 && ok && rename(temp, path) == 0;
     if (!ok) {

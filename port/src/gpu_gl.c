@@ -13,9 +13,9 @@
  *    gpu.c's integer interpolation truncates;
  *  - textures (4-bit, 8-bit with their CLUT, 15-bit) are decoded in the
  *    fragment shader from a copy of the native VRAM (R16UI); texel 0 is
- *    transparent, modulation is texel * colour / 128 (--texture-filter:
- *    the 4 nearest texels blended, transparent ones left out, a pixel
- *    less than half covered dropped);
+ *    transparent, modulation is texel * colour / 128 (--texture-filter,
+ *    --anisotropy: the texels under the pixel averaged, transparent ones
+ *    left out, a pixel less than half covered dropped);
  *  - semi-transparency maps to GL blending (mode 0 B/2 + F/2, 1 B + F,
  *    2 B - F, 3 B + F/4), on a target of 5 bits per colour with exact
  *    colours, where each result is cut to 5 bits as in gpu.c; a textured primitive blends only its texels with
@@ -41,6 +41,7 @@
 
 PC_HOST int pc_gpu_gl_on;
 PC_HOST int pc_gpu_gl_filter;
+PC_HOST int pc_gpu_gl_aniso = 1;
 PC_HOST int pc_gpu_gl_samples;
 
 PC_HOST const PcGpuBackend* pc_gpu_backend = &pc_gpu_backend_gl;
@@ -74,6 +75,60 @@ static PC_HOST int uploadNext;
  * the palette primPal). */
 static PC_HOST unsigned primTex, primPal;
 static PC_HOST uint16_t primRep[4];
+/* The texels it may show (first u, v, last u, v): what filtering stays in. */
+static PC_HOST uint16_t primBox[4];
+
+static void set_box(int u0, int v0, int u1, int v1)
+{
+    primBox[0] = (uint16_t)u0;
+    primBox[1] = (uint16_t)v0;
+    primBox[2] = (uint16_t)u1;
+    primBox[3] = (uint16_t)v1;
+}
+
+/* Which texels the triangles show, per texture (page and palette): bit v / 8
+ * of u[n] for column n, bit u / 8 of v[n] for row n. A triangle never shows
+ * the texel at its far corner, so without filtering it does not matter that
+ * this one is often the neighbour texture's first. Filtering takes it only
+ * when another triangle shows it: a wall cut in several polygons, which
+ * would have a seam otherwise. */
+#define SHOWN 2048
+static PC_HOST struct Shown {
+    uint64_t key;
+    uint32_t u[256], v[256];
+}* shown; /* heap; the texture's hash is its place */
+
+static void triangle_box(const PcGlPrim* p, int u0, int v0, int u1, int v1)
+{
+    uint64_t key = 1 + ((uint64_t)p->texPageX | (uint64_t)p->texPageY << 12 | (uint64_t)p->clutX << 24
+        | (uint64_t)p->clutY << 36 | (uint64_t)p->texDepth << 48);
+    struct Shown* s;
+    uint32_t us, vs;
+    set_box(u0, v0, u1, v1);
+    if (pc_gpu_gl_filter == 0 || (shown == NULL && (shown = calloc(SHOWN, sizeof *shown)) == NULL)) {
+        return;
+    }
+    s = &shown[(key * 0x9E3779B97F4A7C15ull) >> 53];
+    if (s->key != key) {
+        memset(s, 0, sizeof *s);
+        s->key = key;
+    }
+    /* The 8-texel steps it covers across. */
+    us = (uint32_t)((2ull << ((u1 > u0 ? u1 - 1 : u1) / 8)) - (1ull << (u0 / 8)));
+    vs = (uint32_t)((2ull << ((v1 > v0 ? v1 - 1 : v1) / 8)) - (1ull << (v0 / 8)));
+    for (int u = u0; u < u1 || u == u0; ++u) {
+        s->u[u & 255] |= vs;
+    }
+    for (int v = v0; v < v1 || v == v0; ++v) {
+        s->v[v & 255] |= us;
+    }
+    if (u1 > u0 && !(s->u[u1 & 255] & vs)) {
+        primBox[2] = (uint16_t)(u1 - 1);
+    }
+    if (v1 > v0 && !(s->v[v1 & 255] & us)) {
+        primBox[3] = (uint16_t)(v1 - 1);
+    }
+}
 
 static void forget_upload(int i)
 {
@@ -110,6 +165,9 @@ static void remember_upload(int x, int y, int w, int h)
 {
     int i = uploadNext;
     Upload* u;
+    if (shown != NULL && w * h >= 64 * 128) { /* a room's textures */
+        memset(shown, 0, SHOWN * sizeof *shown);
+    }
     while (uploads[i].used && (i + 1) % UPLOADS != uploadNext) {
         i = (i + 1) % UPLOADS;
     }
@@ -303,7 +361,7 @@ static const char* const drawFs =
     "uniform ivec4 texWin;\n" /* mask x, mask y, offset x, offset y (8-pixel units) */
     "uniform int pass;\n"     /* 0 every texel, 1 opaque texels, 2 translucent texels */
     "uniform int exact;\n"   /* 1 PS1 colours, 2 a quarter of them (blend mode 3) */
-    "uniform int smoothTex;\n" /* bilinear filtering of the game's textures (--texture-filter) */
+    "uniform int smoothTex;\n" /* filtering of the game's textures: see smoothed() */
     "uniform sampler2D hires;\n" /* a copy of the target: drawn VRAM read as a texture */
     "uniform int scaleI;\n"
     "uniform sampler2D repTex;\n" /* a texture pack's image (textured 3, 4) */
@@ -332,7 +390,70 @@ static const char* const drawFs =
     "    }\n"
     "    return at(px + t.x, py);\n"
     "}\n"
+    /* --- filtering of the game's textures. No mipmaps can exist: a texture is
+     * indices in a page shared with others, coloured by any of many palettes.
+     * The texels under a pixel are averaged here instead. */
+    "vec3 sum = vec3(0.0);\n"
+    "float cover = 0.0, best = -1.0;\n"
+    "uint bestW = 0u;\n"
     "vec3 rgb8(uint w) { return vec3(float(w & 31u), float((w >> 5) & 31u), float((w >> 10) & 31u)) * 8.0; }\n"
+    /* Bilinear at p: the 4 nearest texels, transparent ones left out, none
+     * outside the primitive's own part of the page (fRep). */
+    "void tap(vec2 p) {\n"
+    "    ivec2 b = ivec2(floor(p + 0.001));\n"
+    "    vec2 f = clamp(p - vec2(b), 0.0, 1.0);\n"
+    "    for (int k = 0; k < 4; ++k) {\n"
+    "        ivec2 o = ivec2(k & 1, k >> 1);\n"
+    "        float wt = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);\n"
+    "        uint ik, wk = word(clamp(b + o, ivec2(fRep.xy), ivec2(fRep.zw)), ik);\n"
+    "        if (wk == 0u) continue;\n"
+    "        sum += wt * rgb8(wk);\n"
+    "        cover += wt;\n"
+    "        if (wt > best) { best = wt; bestW = wk; }\n" /* its bit 15: the heaviest texel's */
+    "    }\n"
+    "}\n"
+    /* The pixel's footprint in texels: its long side's direction, and the
+     * lengths of the long and the short side. */
+    "vec2 footprint(vec2 dx, vec2 dy, out vec2 len) {\n"
+    "    float a = dx.x * dx.x + dy.x * dy.x, b = dx.x * dx.y + dy.x * dy.y, c = dx.y * dx.y + dy.y * dy.y;\n"
+    "    float h = (a + c) * 0.5, d = sqrt((a - c) * (a - c) * 0.25 + b * b);\n"
+    "    len = sqrt(vec2(h + d, max(h - d, 0.0)));\n"
+    "    vec2 dir = a >= c ? vec2(h + d - c, b) : vec2(b, h + d - a);\n"
+    "    return dot(dir, dir) > 1e-12 ? normalize(dir) : vec2(1.0, 0.0);\n"
+    "}\n"
+    /* smoothTex: 1 bilinear or 2 trilinear, + 16 x the anisotropic samples
+     * (1 none). Bilinear looks at one point; anisotropic adds points along
+     * the footprint's long side; trilinear averages the whole footprint, a
+     * square of its long side without anisotropic samples. Widths leave out
+     * the texel a bilinear sample covers, so they start from 0. */
+    "int smoothed(vec2 uvC, vec2 dx, vec2 dy) {\n"
+    "    int type = smoothTex & 15, most = (smoothTex >> 4) & 31;\n"
+    "    vec2 len, dir = footprint(dx, dy, len);\n"
+    "    float w1 = 0.0, w2 = 0.0;\n"
+    "    if (type == 2 || most > 1) w1 = sqrt(max(len.x * len.x - 1.0, 0.0));\n"
+    "    if (type == 2) { float s = max(len.x / float(most), len.y); w2 = sqrt(max(s * s - 1.0, 0.0)); }\n"
+    "    int n1 = min(int(ceil(w1)) + 1, type == 2 ? max(most, 5) : most), n2 = min(int(ceil(w2)) + 1, 5);\n"
+    "    for (int j = 0; j < n2; ++j)\n"
+    "        for (int i = 0; i < n1; ++i)\n"
+    "            tap(uvC + dir * (w1 * ((float(i) + 0.5) / float(n1) - 0.5))\n"
+    "                + vec2(-dir.y, dir.x) * (w2 * ((float(j) + 0.5) / float(n2) - 0.5)));\n"
+    "    return n1 * n2;\n"
+    "}\n"
+    /* A pack's image at p (0-1), gradients dx, dy in texels. smoothTex 512:
+     * the sampler has no anisotropic filtering (Vulkan), up to 16 samples of
+     * a larger image are taken here. */
+    "vec4 fromPack(vec2 p, vec2 dx, vec2 dy) {\n"
+    "    vec2 size = vec2(fRep.zw);\n"
+    "    float larger = float(textureSize(repTex, 0).x) / size.x;\n"
+    "    if ((smoothTex & 512) == 0 || larger <= 1.0) return textureGrad(repTex, p, dx / size, dy / size);\n"
+    "    vec2 len, dir = footprint(dx, dy, len);\n"
+    "    int n = int(clamp(floor(min(len.x / max(len.y, 1e-4), len.x * larger) + 0.5), 1.0, 16.0));\n"
+    "    vec2 along = dir * len.x / float(n), across = vec2(-dir.y, dir.x) * len.y;\n"
+    "    vec4 total = vec4(0.0);\n"
+    "    for (int i = 0; i < n; ++i)\n"
+    "        total += textureGrad(repTex, p + along * (float(i) - float(n - 1) * 0.5) / size, along / size, across / size);\n"
+    "    return total / float(n);\n"
+    "}\n"
     "void main() {\n"
     "    vec2 duvX = dFdx(uv), duvY = dFdy(uv);\n" /* before any discard: for the pack's mipmaps */
     "    vec3 c = floor(col + 0.001);\n"
@@ -353,21 +474,10 @@ static const char* const drawFs =
     "        uint i;\n"
     "        uint w = word(ivec2(uvN), i);\n"
     "        vec3 t8 = rgb8(w);\n"
-    "        if (smoothTex != 0 && fInfo.x == 1u) {\n" /* bilinear: the 4 nearest texels, transparent ones left out */
-    "            ivec2 b = ivec2(floor(uv + 0.001));\n"
-    "            vec2 f = clamp(uv - vec2(b), 0.0, 1.0);\n"
-    "            vec3 sum = vec3(0.0);\n"
-    "            float cover = 0.0, best = -1.0;\n"
-    "            for (int k = 0; k < 4; ++k) {\n"
-    "                ivec2 o = ivec2(k & 1, k >> 1);\n"
-    "                float wt = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);\n"
-    "                uint ik, wk = word(b + o, ik);\n"
-    "                if (wk == 0u) continue;\n"
-    "                sum += wt * rgb8(wk);\n"
-    "                cover += wt;\n"
-    "                if (wt > best) { best = wt; w = wk; }\n" /* its bit 15: the heaviest texel's */
-    "            }\n"
-    "            if (cover < 0.5) discard;\n"
+    "        if ((smoothTex & 15) != 0 && fInfo.x == 1u) {\n"
+    "            int n = smoothed(uv, duvX, duvY);\n"
+    "            if (cover < 0.5 * float(n)) discard;\n"
+    "            w = bestW;\n"
     "            t8 = floor(sum / cover + 0.5);\n"
     "        }\n"
     "        if (w == 0u && fInfo.x < 3u) discard;\n"
@@ -376,7 +486,7 @@ static const char* const drawFs =
     "        if (fInfo.x >= 3u) {\n" /* the pack's colours at the texel's place in its upload */
     "            int k = fInfo.z == 0u ? 4 : fInfo.z == 1u ? 2 : 1;\n"
     "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv + 0.5 - uvN, 0.002, 0.998);\n"
-    "            vec4 r = textureGrad(repTex, (a - vec2(fRep.xy)) / vec2(fRep.zw), duvX / vec2(fRep.zw), duvY / vec2(fRep.zw));\n"
+    "            vec4 r = fromPack((a - vec2(fRep.xy)) / vec2(fRep.zw), duvX, duvY);\n"
     "            if (r.a < 0.5) discard;\n"
     "            vec3 c8 = r.rgb * 255.0;\n"
     "            if (fInfo.x == 4u) {\n" /* painted for another palette: tinted by this one */
@@ -702,7 +812,7 @@ static void gl_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
     gl_Uniform1i(uVram, 0);
     gl_Uniform1i(uExact, exactColours);
-    gl_Uniform1i(uFilter, pc_gpu_gl_filter);
+    gl_Uniform1i(uFilter, pc_gpu_gl_filter | pc_gpu_gl_aniso << 4);
     gl_Uniform1i(uScaleI, scale);
     gl_ActiveTexture(GL_TEXTURE1);
     gl_BindTexture(GL_TEXTURE_2D, hiresTex);
@@ -854,7 +964,7 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     if (p->textured >= 3) {
         memcpy(o->rep, primRep, sizeof primRep);
     } else {
-        memset(o->rep, 0, sizeof o->rep);
+        memcpy(o->rep, primBox, sizeof primBox);
     }
 }
 
@@ -877,6 +987,7 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
     PcGlPrim q = *p;
     int src[4];
     if (p->textured) {
+        triangle_box(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u), max3(a->v, b->v, c->v));
         int drawn = rtt_check(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u),
             max3(a->v, b->v, c->v), src);
         if (drawn && hires_wanted(p)) {
@@ -929,6 +1040,7 @@ void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h)
         PcGlPrim q = *p;
         int src[4];
         if (p->textured) {
+            set_box(a->u, a->v, a->u + w - 1, a->v + h - 1);
             int drawn = rtt_check(p, a->u, a->v, a->u + w - 1, a->v + h - 1, src);
             if (drawn && hires_wanted(p)) {
                 hires_source(&q, src);

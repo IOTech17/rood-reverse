@@ -346,10 +346,19 @@ void picture_step()
     pick("Anti-aliasing", &settings->antialias, kSamples, kSampleNames, 4,
         hardware && p->state == 1 ? SDL_max(p->samples, 0) : 8);
     row_hint("Smooths the jagged edges of 3D shapes.");
-    static const int kFilters[] = { 0, 1 };
-    static const char* const kFilterNames[] = { "None (sharp pixels)", "Bilinear (smooth)" };
-    pick("Texture filter", &settings->textureFilter, kFilters, kFilterNames, 2, 1);
-    row_hint("None keeps the game's textures as they were drawn; bilinear blurs their pixels together.");
+    static const int kFilters[] = { 0, 1, 2 };
+    static const char* const kFilterNames[] = { "Off (sharp pixels)", "Bilinear", "Trilinear" };
+    pick("Texture filter", &settings->textureFilter, kFilters, kFilterNames, 3, 2);
+    row_hint("Off keeps the game's textures as they were drawn. Bilinear blurs their pixels together: the big change. "
+             "Trilinear also calms the flicker of distant ones.");
+    static const int kAniso[] = { 0, 2, 4, 8, 16 };
+    static const char* const kAnisoNames[] = { "Off", "2x", "4x", "8x", "16x" };
+    ImGui::BeginDisabled(settings->textureFilter == 0);
+    pick("Anisotropic", &settings->anisotropy, kAniso, kAnisoNames, 5, 16);
+    ImGui::EndDisabled();
+    row_hint(settings->textureFilter == 0 ? "Needs a texture filter."
+                                          : "Keeps slanted floors and walls clear in the distance. The game's textures are small: "
+                                            "2x or 4x bring a slight change, 8x and 16x almost none.");
     check("PS1 colours", &settings->ps1Colours, "The console's 32 shades per colour, with visible steps. Off: smooth shades.");
     ImGui::EndDisabled();
 
@@ -520,7 +529,7 @@ extern "C" int pc_setup_run(PcSettings* s, const PcSetupHost* h)
     }
     float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     scale = scale > 0 ? scale : 1.0f;
-    if (!SDL_CreateWindowAndRenderer("Vagrant Story: setup", (int)(860 * scale), (int)(660 * scale), SDL_WINDOW_RESIZABLE,
+    if (!SDL_CreateWindowAndRenderer("Vagrant Story: setup", (int)(860 * scale), (int)(740 * scale), SDL_WINDOW_RESIZABLE,
             &window, &renderer)) {
         SDL_Quit();
         return -1;

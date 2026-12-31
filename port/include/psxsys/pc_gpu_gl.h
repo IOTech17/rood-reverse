@@ -31,8 +31,10 @@ typedef struct {
 
 /* Set while the renderer runs (gpu.c then calls the functions below). */
 extern int pc_gpu_gl_on;
-/* --texture-filter: bilinear filtering of the game's textures. */
+/* --texture-filter: 0 off, 1 bilinear, 2 trilinear; --anisotropy: its samples
+ * along slanted surfaces, 1 none (gpu_gl.c smoothed()). */
 extern int pc_gpu_gl_filter;
+extern int pc_gpu_gl_aniso;
 /* --antialias N: samples per pixel at the edges of polygons (0 none). */
 extern int pc_gpu_gl_samples;
 

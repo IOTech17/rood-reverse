@@ -11,7 +11,7 @@
  * --antialias), tmp (a copy of target areas: mask test, moves, averaged
  * samples), kept (drawn VRAM read as a texture), pic (what is shown).
  * Only core Vulkan 1.0, without optional features: SDL's device has none.
- * Hence no anisotropic filtering of texture packs here. */
+ * Hence the shader itself does the anisotropic filtering of texture packs. */
 #include "pc_gpu_vk.h"
 #include "pc_gpu.h"
 #include "pc_gpu_backend.h"
@@ -488,7 +488,8 @@ static void vk_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
     float constant[4] = { half, half, half, 1 };
     int stencilUse = !b->checkMask ? 0 : b->setMask ? 2 : 1;
     int exactBlended = exactColours && b->blend == 3 ? 2 : exactColours;
-    DrawPush p = { { b->texWin[0], b->texWin[1], b->texWin[2], b->texWin[3] }, 0, 0, pc_gpu_gl_filter, scale };
+    DrawPush p = { { b->texWin[0], b->texWin[1], b->texWin[2], b->texWin[3] }, 0, 0,
+        pc_gpu_gl_filter | pc_gpu_gl_aniso << 4 | 512, scale };
     VkDeviceSize at;
     VkDescriptorSet set;
     if (r.extent.width == 0 || r.extent.height == 0) {

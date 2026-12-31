@@ -268,7 +268,11 @@ static void usage(const char* argv0)
         "  --ps1-colours      colours and blending of the PS1, 5 bits each (with --gl)\n"
         "  --antialias N      smooth polygon edges, N = 2, 4 or 8 samples (with --gl)\n"
         "  --gl-sw            an OpenGL window showing the software GPU's picture\n"
-        "  --texture-filter   smooth the game's textures (bilinear, with --gl)\n"
+        "  --texture-filter [TYPE]\n"
+        "                     smooth the game's textures (with --gl): bilinear (default),\n"
+        "                     trilinear (also averages far ones: less shimmer) or off\n"
+        "  --anisotropy N     with a texture filter: 2, 4, 8 or 16 samples along slanted\n"
+        "                     floors and walls, which stay clearer in the distance\n"
         "  --aspect W:H       picture shape, e.g. 16:9 (3D shows more of the world; default 4:3)\n"
         "  --hud-4-3          with --aspect and --gl: the HUD and text boxes keep their 4:3 shape\n"
         "  --texture-dump DIR save each texture the game draws with as DIR/<name>.png (with --gl)\n"
@@ -700,6 +704,7 @@ static void apply_settings(const PcSettings* s)
     }
     pc_gpu_gl_samples = s->antialias;
     pc_gpu_gl_filter = s->textureFilter;
+    pc_gpu_gl_aniso = s->anisotropy > 1 ? s->anisotropy : 1;
     pc_gpu_dither_enabled = s->dither;
     pc_aspect_w = s->aspectW;
     pc_aspect_h = s->aspectH;
@@ -874,7 +879,19 @@ int main(int argc, char** argv)
                 pc_window_use_gl(glChosen, glScale, glExact);
             }
         } else if (strcmp(argv[i], "--texture-filter") == 0) {
+            PcSettings one = { 0 };
             pc_gpu_gl_filter = 1;
+            if (i + 1 < argc && pc_settings_set(&one, "texture_filter", argv[i + 1])) {
+                pc_gpu_gl_filter = one.textureFilter;
+                ++i;
+            }
+        } else if (strcmp(argv[i], "--anisotropy") == 0 && i + 1 < argc) {
+            PcSettings one = { 0 };
+            if (!pc_settings_set(&one, "anisotropy", argv[++i])) {
+                fprintf(stderr, "--anisotropy: 0, 2, 4, 8 or 16\n");
+                return 2;
+            }
+            pc_gpu_gl_aniso = one.anisotropy > 1 ? one.anisotropy : 1;
         } else if (strcmp(argv[i], "--aspect") == 0 && i + 1 < argc) {
             int aw = 0, ah = 0;
             if (sscanf(argv[++i], "%d:%d", &aw, &ah) != 2 || aw <= 0 || ah <= 0 || aw * 3 < ah * 4 || aw > ah * 4) {
