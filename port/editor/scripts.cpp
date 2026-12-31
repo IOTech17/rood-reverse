@@ -9,6 +9,9 @@
 // from the disc with the command table of the decompilation; this window
 // shows the result with the mod's changes over it, and draws the trigger
 // tiles over the Game panel.
+//
+// A trigger or a script can also start an event file (EVENT/0011.EVT): one
+// script, loaded when it starts. The window opens those the same way.
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -73,6 +76,17 @@ std::mutex lock;
 RoomScripts loaded;          // under lock
 std::atomic<int> state { 0 }; // 0 none, 1 loading, 2 ready, 3 failed
 long loadedZone = -1, loadedRoom = -1;
+
+// The event files that hold a script (scripttool.py events), read once.
+struct EventFile {
+    int number, commands;
+    std::string text;                      // its first words
+    std::vector<std::pair<int, int>> from; // the rooms that start it; zone -1: the event file "room"
+};
+std::vector<EventFile> eventFiles;  // under lock
+std::atomic<int> eventsState { 0 }; // 0 not asked, 1 loading, 2 ready, 3 failed
+int openEvent = -1;                 // the event file shown instead of the room
+char eventFilter[64];
 int selTrigger = -1, selScript = 0;
 int selCommand = -1;         // offset in the selected script
 int selAdded = -1;           // an added command: its change's number (selCommand: the one after it)
@@ -127,8 +141,9 @@ void load(const PcEditorHost& host, long zone, long room)
         state = 3;
         return;
     }
-    char where[32];
-    snprintf(where, sizeof where, " lines %ld/%ld", zone, room);
+    char where[48];
+    snprintf(where, sizeof where, zone == kEventFiles ? " lines event/%ld" : " lines %ld/%ld",
+        zone == kEventFiles ? room : zone, room);
     std::string cmd = "python3 " + shell_quoted(tool) + where;
     if (host.disc_path != nullptr) {
         cmd += " --disc " + shell_quoted(host.disc_path);
@@ -227,6 +242,68 @@ void load(const PcEditorHost& host, long zone, long room)
     }).detach();
 }
 
+// A text's words, without its codes (|f96|) and line breaks.
+std::string plain_words(const std::string& s)
+{
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '|') {
+            size_t end = s.find('|', i + 1);
+            i = end == std::string::npos ? s.size() : end;
+        } else if ((unsigned char)s[i] >= 0x20) {
+            out += s[i];
+        } else if (!out.empty() && out.back() != ' ') {
+            out += ' ';
+        }
+    }
+    return out;
+}
+
+void load_events(const PcEditorHost& host)
+{
+    std::string tool = port_tool("scripttool.py");
+    if (eventsState != 0 || tool.empty()) {
+        return;
+    }
+    std::string cmd = "python3 " + shell_quoted(tool) + " events";
+    if (host.disc_path != nullptr) {
+        cmd += " --disc " + shell_quoted(host.disc_path);
+    }
+    cmd += " 2>/dev/null";
+    eventsState = 1;
+    std::thread([cmd]() {
+        FILE* p = popen(cmd.c_str(), "r");
+        if (p == nullptr) {
+            eventsState = 3;
+            return;
+        }
+        std::vector<EventFile> all;
+        char line[4096];
+        while (fgets(line, sizeof line, p) != nullptr) {
+            line[strcspn(line, "\n")] = 0;
+            int a = 0, b = 0;
+            if (sscanf(line, "V %d %d", &a, &b) == 2) {
+                const char* q = strchr(line, '"');
+                all.push_back({ a, b, q != nullptr ? plain_words(json_text(q)) : "", {} });
+            } else if (sscanf(line, "B %d %d", &a, &b) == 2 && !all.empty()) {
+                all.back().from.push_back({ a, b });
+            }
+        }
+        bool ok = pclose(p) == 0;
+        {
+            std::lock_guard<std::mutex> g(lock);
+            eventFiles = std::move(all);
+        }
+        eventsState = ok ? 2 : 3;
+    }).detach();
+}
+
+std::string starter_text(const std::pair<int, int>& by)
+{
+    return by.first < 0 ? "event file " + std::to_string(by.second)
+                        : "room " + std::to_string(by.first) + "/" + std::to_string(by.second);
+}
+
 std::string kinds_text(int k)
 {
     static const char* const names[] = { "the room loads", "Ashley steps", "Ashley interacts", "a defeat",
@@ -282,7 +359,7 @@ std::string target_text(const Trigger& t)
     if (t.script >= 0) {
         snprintf(b, sizeof b, "runs Triggered script %d", t.script);
     } else {
-        snprintf(b, sizeof b, "runs event file %d (EVT)", t.evt);
+        snprintf(b, sizeof b, "runs event file %d", t.evt);
     }
     return b;
 }
@@ -1103,6 +1180,17 @@ std::vector<ChartBox> chart_boxes(const Script& sc, int* lost)
 std::vector<std::string> chart_start(const Script& sc)
 {
     std::vector<std::string> out;
+    if (loadedZone == kEventFiles) {
+        for (const EventFile& e : eventFiles) {
+            for (size_t i = 0; e.number == loadedRoom && i < e.from.size(); ++i) {
+                out.push_back("Started by " + starter_text(e.from[i]));
+            }
+        }
+        if (out.empty()) {
+            out.push_back("No room or event file starts it");
+        }
+        return out;
+    }
     if (sc.number < 0) {
         out.push_back("When the room loads");
     }
@@ -1454,6 +1542,229 @@ void trigger_form()
     }
 }
 
+// The room's triggers and scripts.
+void room_list_ui(long zone, long room)
+{
+    const RoomScripts& rs = loaded;
+    ImGui::SeparatorText("Triggers");
+    std::vector<TriggerAdded> added = triggers_added(zone, room);
+    std::vector<int> numbers = script_numbers();
+    static bool openForm = SDL_getenv("VS_EDITOR_SCRIPT_FORM") != nullptr; // QA
+    ImGui::SetNextItemOpen(openForm, ImGuiCond_Once);
+    if (ImGui::TreeNode("Make a trigger")) {
+        trigger_form();
+        ImGui::TreePop();
+    }
+    if (rs.triggers.empty() && added.empty()) {
+        ImGui::TextDisabled("None in this room.");
+    }
+    auto select_script = [&](int number) {
+        for (size_t k = 0; k < numbers.size(); ++k) {
+            if (numbers[k] == number) {
+                selScript = (int)k;
+                selCommand = selAdded = -1;
+            }
+        }
+    };
+    for (const TriggerAdded& t : added) {
+        ImGui::PushID(t.step);
+        if (ImGui::SmallButton("Take out")) {
+            change_drop(t.step);
+            ImGui::PopID();
+            break; // the changes' numbers moved
+        }
+        tooltip("Takes the new trigger out of the mod.");
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, kChanged);
+        if (ImGui::Selectable("New trigger")) {
+            selTrigger = -1;
+            select_script(t.script);
+        }
+        ImGui::PopStyleColor();
+        ImGui::Indent();
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("when %s", t.text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::TextDisabled("runs script %d", t.script);
+        ImGui::Unindent();
+        ImGui::PopID();
+    }
+    for (size_t i = 0; i < rs.triggers.size(); ++i) {
+        const Trigger& t = rs.triggers[i];
+        char label[96];
+        bool gone = trigger_removed(zone, room, (int)i);
+        snprintf(label, sizeof label, "Trigger %d%s: when %s##t%d", (int)i, gone ? " (removed)" : "",
+            kinds_text(t.kinds).c_str(), (int)i);
+        if (gone) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kRemoved);
+        }
+        bool clicked = ImGui::Selectable(label, selTrigger == (int)i);
+        if (gone) {
+            ImGui::PopStyleColor();
+        }
+        if (clicked) {
+            selTrigger = (int)i;
+            if (t.script >= 0) {
+                select_script(t.script);
+            }
+        }
+        ImGui::Indent();
+        for (const Condition& c : t.conditions) {
+            ImGui::TextDisabled("if %s", condition_text(c).c_str());
+        }
+        ImGui::TextDisabled("%s", target_text(t).c_str());
+        if (t.script < 0) {
+            ImGui::SameLine();
+            ImGui::PushID((int)i);
+            if (ImGui::SmallButton("Open")) {
+                openEvent = t.evt;
+            }
+            ImGui::PopID();
+        }
+        if (selTrigger == (int)i) {
+            if (ImGui::SmallButton(gone ? "Put back" : "Remove")) {
+                trigger_remove(zone, room, (int)i, !gone);
+            }
+            tooltip(gone ? "The game's trigger stays in the room."
+                         : "The room no longer has this trigger: what it starts (a scene, a door's\n"
+                           "warp, a fight) no longer comes from it.");
+        }
+        ImGui::Unindent();
+    }
+    if ((int)(rs.triggers.size() + added.size()) >= kTriggersMax) {
+        ImGui::TextDisabled("The game holds %d triggers in a room.", kTriggersMax);
+    }
+    ImGui::SeparatorText("Scripts");
+    for (int k = 0; k < (int)numbers.size(); ++k) {
+        bool fresh = k >= (int)rs.scripts.size();
+        if (fresh) {
+            ImGui::PushID(k);
+            if (ImGui::SmallButton("Take out")) {
+                script_new(zone, room, numbers[k], false);
+                selCommand = selAdded = -1;
+                ImGui::PopID();
+                break;
+            }
+            tooltip("Takes the new script out of the mod, with the triggers that run it.");
+            ImGui::PopID();
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Text, kChanged);
+        }
+        char label[96];
+        if (fresh) {
+            snprintf(label, sizeof label, "New script %d##s%d", numbers[k], k);
+        } else {
+            snprintf(label, sizeof label, "%s (%d commands)##s%d", rs.scripts[k].label.c_str(),
+                (int)rs.scripts[k].commands.size(), k);
+        }
+        if (ImGui::Selectable(label, selScript == k)) {
+            selScript = k;
+            selCommand = fresh ? 16 : -1;
+            selAdded = -1;
+        }
+        if (fresh) {
+            ImGui::PopStyleColor();
+        }
+    }
+    tooltip("The entry script runs when the room loads; triggered scripts run from a trigger.");
+    ImGui::BeginDisabled(free_script() < 0);
+    if (ImGui::Button("New script")) {
+        new_script();
+    }
+    ImGui::EndDisabled();
+    tooltip("An empty script for a new trigger (16 triggered scripts at most in a room).");
+}
+
+void event_row(const EventFile& e)
+{
+    std::string label = "Event file " + std::to_string(e.number) + (e.text.empty() ? "" : ": " + e.text);
+    bool changed = false;
+    for (const ScriptPlace& p : scripts_changed()) {
+        changed |= p.zone == kEventFiles && p.room == e.number;
+    }
+    if (changed) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kChanged);
+    }
+    if (ImGui::Selectable((label + "##e" + std::to_string(e.number)).c_str(), openEvent == e.number)) {
+        openEvent = e.number;
+    }
+    if (changed) {
+        ImGui::PopStyleColor();
+    }
+    std::string by;
+    for (const auto& f : e.from) {
+        by += (by.empty() ? "Started by " : ", ") + starter_text(f);
+    }
+    tooltip((std::to_string(e.commands) + " commands. " + (by.empty() ? "No room or event file starts it" : by) + ".").c_str());
+}
+
+// The event files next to the one shown, or that this room starts, then all.
+void events_ui(long zone, long room)
+{
+    ImGui::SeparatorText("Event files");
+    tooltip("Longer scenes are files of their own, loaded when a trigger or a script starts them.");
+    if (eventsState != 2) {
+        ImGui::TextDisabled(eventsState == 3 ? "They could not be read." : "Reading...");
+        return;
+    }
+    std::pair<int, int> here = openEvent >= 0 ? std::make_pair(-1, openEvent) : std::make_pair((int)zone, (int)room);
+    bool any = false;
+    for (const EventFile& e : eventFiles) {
+        if (openEvent >= 0 && e.number == openEvent) {
+            for (const auto& f : e.from) {
+                if (f.first >= 0) {
+                    ImGui::TextDisabled("Started by %s", starter_text(f).c_str());
+                    continue;
+                }
+                for (const EventFile& o : eventFiles) {
+                    if (o.number == f.second) {
+                        ImGui::TextDisabled("Started by");
+                        ImGui::SameLine();
+                        ImGui::PushID("from");
+                        event_row(o);
+                        ImGui::PopID();
+                    }
+                }
+            }
+            if (e.from.empty()) {
+                ImGui::TextDisabled("No room or event file starts it.");
+            }
+        }
+    }
+    for (const EventFile& e : eventFiles) {
+        if (std::find(e.from.begin(), e.from.end(), here) != e.from.end()) {
+            if (openEvent >= 0) {
+                ImGui::TextDisabled("Goes on with");
+                ImGui::SameLine();
+            }
+            ImGui::PushID("next");
+            event_row(e);
+            ImGui::PopID();
+            any = true;
+        }
+    }
+    if (!any && openEvent < 0) {
+        ImGui::TextDisabled("This room starts none.");
+    }
+    static bool openAll = SDL_getenv("VS_EDITOR_SCRIPT_EVENTS") != nullptr; // QA
+    ImGui::SetNextItemOpen(openAll, ImGuiCond_Once);
+    if (ImGui::TreeNode("all", "All event files (%d)", (int)eventFiles.size())) {
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##filter", "number, room or words", eventFilter, sizeof eventFilter);
+        for (const EventFile& e : eventFiles) {
+            std::string all = std::to_string(e.number) + " " + e.text;
+            for (const auto& f : e.from) {
+                all += " " + starter_text(f);
+            }
+            if (SDL_strcasestr(all.c_str(), eventFilter) != nullptr) {
+                event_row(e);
+            }
+        }
+        ImGui::TreePop();
+    }
+    tooltip("The disc has 512 of these files; the others are empty.");
+}
+
 } // namespace
 
 std::string script_title(const std::string& name)
@@ -1499,6 +1810,12 @@ bool scripts_test_edit(const char* token)
         }
         selCommand = at;
         selAdded = -1;
+        return true;
+    }
+    if (sscanf(token, "scriptevent:%d", &v) == 1) { // opens an event file (-1: back to the room)
+        openEvent = v;
+        state = 0; // the next tokens wait until it is read
+        loadedZone = -1;
         return true;
     }
     if (strcmp(token, "scriptnew") == 0) {
@@ -1610,10 +1927,23 @@ void scripts_window(bool* show, const PcEditorHost& host)
     if (const char* e = SDL_getenv("VS_EDITOR_SCRIPT_ROOM")) { // QA: another room's scripts
         sscanf(e, "%ld/%ld", &zone, &room);
     }
-    if (state != 1 && (zone != loadedZone || room != loadedRoom)) {
-        load(host, zone, room);
+    load_events(host);
+    bool event = openEvent >= 0;
+    long wantZone = event ? kEventFiles : zone, wantRoom = event ? openEvent : room;
+    if (state != 1 && (wantZone != loadedZone || wantRoom != loadedRoom)) {
+        load(host, wantZone, wantRoom);
     }
-    ImGui::Text("Room %ld/%ld", zone, room);
+    if (event) {
+        char back[48];
+        snprintf(back, sizeof back, "Back to room %ld/%ld", zone, room);
+        ImGui::Text("Event file %d", openEvent);
+        ImGui::SameLine();
+        if (ImGui::Button(back)) {
+            openEvent = -1;
+        }
+    } else {
+        ImGui::Text("Room %ld/%ld", zone, room);
+    }
     ImGui::SameLine();
     builder_apply_ui(host);
     ImGui::SameLine();
@@ -1629,7 +1959,6 @@ void scripts_window(bool* show, const PcEditorHost& host)
         return;
     }
     std::lock_guard<std::mutex> g(lock);
-    const RoomScripts& rs = loaded;
     static bool qaDone;
     if (!qaDone) { // QA: VS_EDITOR_SCRIPT_TRIGGER=N selects trigger N once loaded
         qaDone = true;
@@ -1640,125 +1969,10 @@ void scripts_window(bool* show, const PcEditorHost& host)
 
     float listW = SDL_min(ImGui::GetFontSize() * 22, ImGui::GetContentRegionAvail().x * 0.45f);
     ImGui::BeginChild("##list", ImVec2(listW, 0), ImGuiChildFlags_ResizeX | ImGuiChildFlags_Borders);
-    ImGui::SeparatorText("Triggers");
-    std::vector<TriggerAdded> added = triggers_added(zone, room);
-    std::vector<int> numbers = script_numbers();
-    static bool openForm = SDL_getenv("VS_EDITOR_SCRIPT_FORM") != nullptr; // QA
-    ImGui::SetNextItemOpen(openForm, ImGuiCond_Once);
-    if (ImGui::TreeNode("Make a trigger")) {
-        trigger_form();
-        ImGui::TreePop();
+    if (!event) {
+        room_list_ui(zone, room);
     }
-    if (rs.triggers.empty() && added.empty()) {
-        ImGui::TextDisabled("None in this room.");
-    }
-    auto select_script = [&](int number) {
-        for (size_t k = 0; k < numbers.size(); ++k) {
-            if (numbers[k] == number) {
-                selScript = (int)k;
-                selCommand = selAdded = -1;
-            }
-        }
-    };
-    for (const TriggerAdded& t : added) {
-        ImGui::PushID(t.step);
-        if (ImGui::SmallButton("Take out")) {
-            change_drop(t.step);
-            ImGui::PopID();
-            break; // the changes' numbers moved
-        }
-        tooltip("Takes the new trigger out of the mod.");
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, kChanged);
-        if (ImGui::Selectable("New trigger")) {
-            selTrigger = -1;
-            select_script(t.script);
-        }
-        ImGui::PopStyleColor();
-        ImGui::Indent();
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextDisabled("when %s", t.text.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::TextDisabled("runs script %d", t.script);
-        ImGui::Unindent();
-        ImGui::PopID();
-    }
-    for (size_t i = 0; i < rs.triggers.size(); ++i) {
-        const Trigger& t = rs.triggers[i];
-        char label[96];
-        bool gone = trigger_removed(zone, room, (int)i);
-        snprintf(label, sizeof label, "Trigger %d%s: when %s##t%d", (int)i, gone ? " (removed)" : "",
-            kinds_text(t.kinds).c_str(), (int)i);
-        if (gone) {
-            ImGui::PushStyleColor(ImGuiCol_Text, kRemoved);
-        }
-        bool clicked = ImGui::Selectable(label, selTrigger == (int)i);
-        if (gone) {
-            ImGui::PopStyleColor();
-        }
-        if (clicked) {
-            selTrigger = (int)i;
-            if (t.script >= 0) {
-                select_script(t.script);
-            }
-        }
-        ImGui::Indent();
-        for (const Condition& c : t.conditions) {
-            ImGui::TextDisabled("if %s", condition_text(c).c_str());
-        }
-        ImGui::TextDisabled("%s", target_text(t).c_str());
-        if (selTrigger == (int)i) {
-            if (ImGui::SmallButton(gone ? "Put back" : "Remove")) {
-                trigger_remove(zone, room, (int)i, !gone);
-            }
-            tooltip(gone ? "The game's trigger stays in the room."
-                         : "The room no longer has this trigger: what it starts (a scene, a door's\n"
-                           "warp, a fight) no longer comes from it.");
-        }
-        ImGui::Unindent();
-    }
-    if ((int)(rs.triggers.size() + added.size()) >= kTriggersMax) {
-        ImGui::TextDisabled("The game holds %d triggers in a room.", kTriggersMax);
-    }
-    ImGui::SeparatorText("Scripts");
-    for (int k = 0; k < (int)numbers.size(); ++k) {
-        bool fresh = k >= (int)rs.scripts.size();
-        if (fresh) {
-            ImGui::PushID(k);
-            if (ImGui::SmallButton("Take out")) {
-                script_new(zone, room, numbers[k], false);
-                selCommand = selAdded = -1;
-                ImGui::PopID();
-                break;
-            }
-            tooltip("Takes the new script out of the mod, with the triggers that run it.");
-            ImGui::PopID();
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, kChanged);
-        }
-        char label[96];
-        if (fresh) {
-            snprintf(label, sizeof label, "New script %d##s%d", numbers[k], k);
-        } else {
-            snprintf(label, sizeof label, "%s (%d commands)##s%d", rs.scripts[k].label.c_str(),
-                (int)rs.scripts[k].commands.size(), k);
-        }
-        if (ImGui::Selectable(label, selScript == k)) {
-            selScript = k;
-            selCommand = fresh ? 16 : -1;
-            selAdded = -1;
-        }
-        if (fresh) {
-            ImGui::PopStyleColor();
-        }
-    }
-    tooltip("The entry script runs when the room loads; triggered scripts run from a trigger.");
-    ImGui::BeginDisabled(free_script() < 0);
-    if (ImGui::Button("New script")) {
-        new_script();
-    }
-    ImGui::EndDisabled();
-    tooltip("An empty script for a new trigger (16 triggered scripts at most in a room).");
+    events_ui(zone, room);
     ImGui::EndChild();
 
     ImGui::SameLine();

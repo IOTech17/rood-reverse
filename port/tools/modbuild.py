@@ -65,7 +65,10 @@ shared: whoever plays it builds it from their own disc. MOD.json:
 - "triggers": {"remove": i} removes a trigger of the room; {"when":
   "step"|"interact", "run": 3, "once": true, "if": [...]} adds one
   (conditions: scripttool.py encode_condition).
-A recipe may also hold "zones": [{"zone": 50, "music": 43}]: the music
+A recipe may also hold "events": [{"event": 11, "scripts": [...]}]: changes
+to an event file (EVENT/0011.EVT, scripttool.py dump event/11), in the form
+of a room's "scripts" without "script": the file has only one.
+It may also hold "zones": [{"zone": 50, "music": 43}]: the music
 the zone plays (the number of a music of the game; 0 none). Objects from
   another zone bring their textures: the tool copies the texels and
   palettes they use into free space of this zone's textures and adds them
@@ -1135,6 +1138,20 @@ def build(recipe, out_dir, disc, base_dir="."):
                                enemies.scene_actors(disc, mpd))
         open(path, "wb").write(mpd)
         written.append("MAP/" + name)
+    for entry in recipe.get("events", []):
+        n = entry["event"]
+        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < scripttool.EVENT_FILES:
+            raise ValueError("no event file %r (0 to %d)" % (n, scripttool.EVENT_FILES - 1))
+        name = "EVENT/%04d.EVT" % n
+        if name in written:
+            raise ValueError("event file %d is there twice" % n)
+        data, notes = scripttool.edit_event_file(disc.read(*disc.folder("EVENT")["%04d.EVT" % n]),
+                                                 entry.get("scripts", []), scripttool.load_table(), n, disc.has_media)
+        for note in notes:
+            print("note:", note)
+        os.makedirs(os.path.join(out_dir, "EVENT"), exist_ok=True)
+        open(os.path.join(out_dir, name), "wb").write(data)
+        written.append(name)
     for zz in recipe.get("zones", []):
         if "music" in zz:
             space = zone(int(zz["zone"]))

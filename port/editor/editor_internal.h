@@ -188,6 +188,8 @@ void builder_status(const PcEditorHost& host);
 // The open mod's changes to room scripts: script -1 is the entry script; at
 // is a command's offset, or a text's number. nullptr: not changed. Setting
 // the game's own value takes the change out.
+// An event file (EVENT/0011.EVT) stands as room 11 of the zone kEventFiles.
+const int kEventFiles = -2;
 struct ScriptPlace {
     long zone, room;
     int script, at;
@@ -214,6 +216,7 @@ std::vector<ScriptAdded> script_added(const ScriptPlace& p); // the commands add
 void script_add(const ScriptPlace& p, const std::string& command, const std::map<std::string, int>& settings);
 void script_added_set(int step, const std::string& key, int v);
 int script_added_move(int step, int by); // -1 before, 1 after the next one there; its new number
+std::vector<ScriptPlace> scripts_changed(); // the place of every change
 std::vector<int> scripts_new(long zone, long room);
 void script_new(long zone, long room, int script, bool on); // off: with all that was added to it
 bool trigger_removed(long zone, long room, int i);

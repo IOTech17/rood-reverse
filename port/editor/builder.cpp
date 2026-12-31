@@ -216,6 +216,28 @@ std::string settings_json(const std::map<std::string, int>& settings)
     return "{" + out + "}";
 }
 
+// A "script-" change in its recipe form.
+std::string script_json(const Step& s)
+{
+    std::string j = "{"; // an event file has only one script
+    if (s.zone != kEventFiles) {
+        j += "\"script\": " + (s.script < 0 ? std::string("\"entry\"") : std::to_string(s.script)) + ", ";
+    }
+    std::string at = std::to_string(s.scriptAt);
+    if (s.kind == "script-text") {
+        return j + "\"text\": " + at + ", \"to\": " + json_string(s.text) + "}";
+    }
+    if (s.kind == "script-new") {
+        return j + "\"new\": true}";
+    }
+    if (s.kind == "script-add") {
+        return j + "\"before\": " + at + ", \"add\": " + json_string(s.command) + ", \"set\": "
+            + settings_json(s.settings) + "}";
+    }
+    return j + "\"at\": " + at + ", \"command\": " + json_string(s.command)
+        + (s.kind == "script-remove" ? ", \"remove\": true}" : ", \"set\": " + settings_json(s.settings) + "}");
+}
+
 bool save_recipe()
 {
     if (!make_dirs(modDir)) {
@@ -224,7 +246,7 @@ bool save_recipe()
     }
     std::vector<std::pair<int, int>> rooms;
     for (const Step& s : steps) {
-        if (s.kind == "music") {
+        if (s.kind == "music" || s.zone == kEventFiles) {
             continue;
         }
         std::pair<int, int> r(s.zone, s.room);
@@ -258,22 +280,7 @@ bool save_recipe()
                 continue;
             }
             if (s.kind.rfind("script-", 0) == 0) {
-                scripts += (scripts.empty() ? "\n    {\"script\": " : ",\n    {\"script\": ")
-                    + (s.script < 0 ? std::string("\"entry\"") : std::to_string(s.script));
-                if (s.kind == "script-text") {
-                    scripts += ", \"text\": " + std::to_string(s.scriptAt) + ", \"to\": " + json_string(s.text) + "}";
-                    continue;
-                }
-                if (s.kind == "script-new") {
-                    scripts += ", \"new\": true}";
-                } else if (s.kind == "script-add") {
-                    scripts += ", \"before\": " + std::to_string(s.scriptAt) + ", \"add\": " + json_string(s.command)
-                        + ", \"set\": " + settings_json(s.settings) + "}";
-                } else {
-                    scripts += ", \"at\": " + std::to_string(s.scriptAt) + ", \"command\": " + json_string(s.command)
-                        + (s.kind == "script-remove" ? ", \"remove\": true}"
-                                                     : ", \"set\": " + settings_json(s.settings) + "}");
-                }
+                scripts += (scripts.empty() ? "\n    " : ",\n    ") + script_json(s);
                 continue;
             }
             if (s.kind == "paint") {
@@ -393,6 +400,21 @@ bool save_recipe()
         j += "}";
     }
     j += "\n ]";
+    std::map<int, std::string> events; // event file -> its changes
+    for (const Step& s : steps) {
+        if (s.zone == kEventFiles) {
+            std::string& e = events[s.room];
+            e += (e.empty() ? "\n    " : ",\n    ") + script_json(s);
+        }
+    }
+    std::string files;
+    for (const auto& e : events) {
+        files += (files.empty() ? "\n  {\"event\": " : ",\n  {\"event\": ") + std::to_string(e.first)
+            + ",\n   \"scripts\": [" + e.second + "]}";
+    }
+    if (!files.empty()) {
+        j += ",\n \"events\": [" + files + "\n ]";
+    }
     std::string zones;
     for (const Step& s : steps) {
         if (s.kind == "music") {
@@ -528,6 +550,50 @@ std::string json_text(const Json& v)
                                 : "null";
 }
 
+// A room's or an event file's "scripts".
+void load_scripts(const Json& from, const Step& base)
+{
+    const Json* sc = from.get("scripts");
+    if (sc == nullptr) {
+        return;
+    }
+    for (const Json& c : sc->items) {
+        const Json *which = c.get("script"), *at = c.get("at"), *command = c.get("command"), *set = c.get("set"),
+                   *text = c.get("text"), *to = c.get("to"), *before = c.get("before"), *add = c.get("add"),
+                   *rm = c.get("remove"), *fresh = c.get("new");
+        Step s = base;
+        if (which == nullptr && base.zone != kEventFiles) {
+            continue;
+        }
+        s.script = which == nullptr || which->type == Json::STR ? -1 : (int)which->num;
+        if (text != nullptr && to != nullptr) {
+            s.kind = "script-text";
+            s.scriptAt = (int)text->num;
+            s.text = to->str;
+        } else if (fresh != nullptr && fresh->num != 0) {
+            s.kind = "script-new";
+        } else if (at != nullptr && command != nullptr && rm != nullptr && rm->num != 0) {
+            s.kind = "script-remove";
+            s.scriptAt = (int)at->num;
+            s.command = command->str;
+        } else if (before != nullptr && add != nullptr) {
+            s.kind = "script-add";
+            s.scriptAt = (int)before->num;
+            s.command = add->str;
+        } else if (at != nullptr && command != nullptr && set != nullptr) {
+            s.kind = "script-set";
+            s.scriptAt = (int)at->num;
+            s.command = command->str;
+        } else {
+            continue;
+        }
+        for (size_t k = 0; set != nullptr && k < set->keys.size(); ++k) {
+            s.settings[set->keys[k]] = (int)set->items[k].num;
+        }
+        steps.push_back(s);
+    }
+}
+
 void load_recipe()
 {
     steps.clear();
@@ -546,11 +612,22 @@ void load_recipe()
     Json root;
     const char* p = text.c_str();
     const Json* rooms;
-    if (!parse(p, root) || (rooms = root.get("rooms")) == nullptr) {
+    if (!parse(p, root) || ((rooms = root.get("rooms")) == nullptr && root.get("events") == nullptr)) {
         say("mod.json in this folder could not be read", true);
         return;
     }
-    for (const Json& room : rooms->items) {
+    if (const Json* events = root.get("events")) {
+        for (const Json& e : events->items) {
+            if (const Json* n = e.get("event")) {
+                Step base;
+                base.zone = kEventFiles;
+                base.room = (int)n->num;
+                load_scripts(e, base);
+            }
+        }
+    }
+    static const Json none;
+    for (const Json& room : (rooms != nullptr ? rooms : &none)->items) {
         Step base;
         if (!room_of(room.get("room"), &base.zone, &base.room)) {
             continue;
@@ -636,43 +713,7 @@ void load_recipe()
                 steps.push_back(s);
             }
         }
-        if (const Json* sc = room.get("scripts")) {
-            for (const Json& c : sc->items) {
-                const Json *which = c.get("script"), *at = c.get("at"), *command = c.get("command"), *set = c.get("set"),
-                           *text = c.get("text"), *to = c.get("to"), *before = c.get("before"), *add = c.get("add"),
-                           *rm = c.get("remove"), *fresh = c.get("new");
-                Step s = base;
-                if (which == nullptr) {
-                    continue;
-                }
-                s.script = which->type == Json::STR ? -1 : (int)which->num;
-                if (text != nullptr && to != nullptr) {
-                    s.kind = "script-text";
-                    s.scriptAt = (int)text->num;
-                    s.text = to->str;
-                } else if (fresh != nullptr && fresh->num != 0) {
-                    s.kind = "script-new";
-                } else if (at != nullptr && command != nullptr && rm != nullptr && rm->num != 0) {
-                    s.kind = "script-remove";
-                    s.scriptAt = (int)at->num;
-                    s.command = command->str;
-                } else if (before != nullptr && add != nullptr) {
-                    s.kind = "script-add";
-                    s.scriptAt = (int)before->num;
-                    s.command = add->str;
-                } else if (at != nullptr && command != nullptr && set != nullptr) {
-                    s.kind = "script-set";
-                    s.scriptAt = (int)at->num;
-                    s.command = command->str;
-                } else {
-                    continue;
-                }
-                for (size_t k = 0; set != nullptr && k < set->keys.size(); ++k) {
-                    s.settings[set->keys[k]] = (int)set->items[k].num;
-                }
-                steps.push_back(s);
-            }
-        }
+        load_scripts(room, base);
         if (const Json* ts = room.get("triggers")) {
             for (const Json& c : ts->items) {
                 const Json *rm = c.get("remove"), *run = c.get("run");
@@ -822,7 +863,7 @@ void start_build(const PcEditorHost& host)
         return;
     }
     std::string out = modDir + "/game";
-    for (const char* sub : { "/MAP" }) { // files of an earlier build: some may be gone now
+    for (const char* sub : { "/MAP", "/EVENT" }) { // files of an earlier build: some may be gone now
         std::string d = out + sub;
         if (SDL_PathInfo info; SDL_GetPathInfo(d.c_str(), &info)) {
             int count = 0;
@@ -1321,7 +1362,8 @@ std::string step_text(const Step& s)
         snprintf(b, sizeof b, "Room %d/%d: new trigger for script %d: when ", s.zone, s.room, s.script);
         return b + trigger_words(s.text, area);
     } else if (s.kind.rfind("script-", 0) == 0) {
-        std::string out = s.script < 0 ? "entry script" : "script " + std::to_string(s.script);
+        bool file = s.zone == kEventFiles;
+        std::string out = file ? "script" : s.script < 0 ? "entry script" : "script " + std::to_string(s.script);
         if (s.kind == "script-new") {
             out = "new " + out;
         } else if (s.kind == "script-remove") {
@@ -1338,7 +1380,7 @@ std::string step_text(const Step& s)
                 out += " " + v.first + " " + std::to_string(v.second);
             }
         }
-        snprintf(b, sizeof b, "Room %d/%d: ", s.zone, s.room);
+        snprintf(b, sizeof b, file ? "Event file %d: " : "Room %d/%d: ", file ? s.room : s.zone, s.room);
         return b + out;
     } else if (s.kind == "chest") {
         int n = 0;
@@ -2058,6 +2100,17 @@ int script_added_move(int step, int by)
         }
     }
     return step;
+}
+
+std::vector<ScriptPlace> scripts_changed()
+{
+    std::vector<ScriptPlace> out;
+    for (const Step& s : steps) {
+        if (s.kind.rfind("script-", 0) == 0) {
+            out.push_back({ s.zone, s.room, s.script, s.scriptAt });
+        }
+    }
+    return out;
 }
 
 std::vector<int> scripts_new(long zone, long room)

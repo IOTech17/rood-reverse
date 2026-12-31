@@ -6,6 +6,11 @@
                                                      its texts and editable settings)
     scripttool.py json ZONE/ROOM [--mod DIR]         the same as JSON; with --mod, the mod's
                                                      room file if it has one
+                                                     (event/N instead of ZONE/ROOM, here and
+                                                     above: the event file EVENT/N.EVT)
+    scripttool.py events                             the event files that hold a script:
+        V event commands text      its number and first text (a JSON string)
+        B zone room                a room that starts it (-1: event file "room")
     scripttool.py lines ZONE/ROOM [--mod DIR]        the same, one line per item (the editor):
         T kinds script evt         a trigger (script -1: an EVT file)
         K id name|args             its conditions (args hex, "-" for none)
@@ -38,7 +43,7 @@ in the game's character set, each ended by 0xE7.
 
 Recipes change settings and texts, add and remove commands and scripts
 (edit_event_parts; modbuild.py "scripts") and triggers (edit_triggers;
-"triggers"). A place ("at", "before") is always an offset in the game's own
+"triggers"); an event file is one event in 6144 bytes (edit_event_file). A place ("at", "before") is always an offset in the game's own
 script, whatever else the recipe adds or removes there.
 """
 
@@ -303,6 +308,9 @@ STEP, INTERACT = 2, 4
 ONCE_FLAGS = (53, 54, 56, 57, 59)
 STEP_TILE = 1 << 13  # tileMap: a step on the tile asks for the step triggers (146C.c)
 ENTRY_MAX = 0x1800  # evtBuffer (INITBTL 12AC.c), where the entry script is copied
+EVENT_FILE = 0x1800  # bytes of each EVENT/*.EVT, read into the same buffer
+EVENT_FILES = 512
+QUEUE_EVENT = 0xF7
 
 
 def editable(cmd):
@@ -751,6 +759,23 @@ def edit_event_parts(entry, triggered, edits, table, label, exists=None):
     return parts["entryScript"], parts["triggeredScripts"], notes
 
 
+def edit_event_file(data, edits, table, number, exists=None):
+    """An event file with a recipe's "scripts" applied: (data, notes)."""
+    where = "event file %d" % number
+    event = event_of_file(data)
+    if not event:
+        raise ValueError("%s: it is empty in the game" % where)
+    if any("new" in e or e.get("script", "entry") != "entry" for e in edits):
+        raise ValueError("%s: an event file has only one script" % where)
+    try:
+        event, notes = edit_event(event, edits, table, exists)
+    except ValueError as err:
+        raise ValueError("%s: %s" % (where, err))
+    if len(event) > EVENT_FILE:
+        raise ValueError("%s: %d bytes with these changes, the game has room for %d" % (where, len(event), EVENT_FILE))
+    return event + bytes(EVENT_FILE - len(event)), ["%s: %s" % (where, n) for n in notes]
+
+
 def new_script(triggered, number):
     """The triggeredScripts part with an empty script (it only ends)."""
     if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number < SCRIPTS_MAX:
@@ -927,9 +952,10 @@ def rebuild_script(event, own, commands, added, removed, aims):
             raise ValueError("%s goes back: a jump goes to a command after it" % what)
         if new and around[home] != around[at]:
             raise ValueError("%s leaves or enters a part that runs beside the script, or a scene Start can skip" % what)
-        if abs(end - p) > 0x7FFF:
+        far = p - end if op == LOOP else end - p  # some event files (504-508, 511) jump back without a loop
+        if abs(far) > 0x7FFF:
             raise ValueError("the script is too long")
-        struct.pack_into("<h", body, p + JUMPS[op], abs(end - p))
+        struct.pack_into("<h", body, p + JUMPS[op], far)
     body += bytes(-len(body) % 4)
     length, strings, shapes, vibration = event_header(event)
     d = SCRIPT_START + len(body) - strings
@@ -1209,8 +1235,31 @@ def trim_padding(cmds):
     return cmds[:j]
 
 
+def event_of_file(data):
+    """The event an event file holds, without the zeros after it."""
+    return data[:event_header(data)[0]]
+
+
+def read_parts(disc, where, mod_dir=None):
+    """The event parts of "ZONE/ROOM", or of "event/N" (that file alone);
+    a mod's file if it has one. (name, parts)"""
+    import modbuild
+    a, b = where.split("/")
+    if a == "event":
+        name, folder = "%04d.EVT" % int(b), "EVENT"
+    else:
+        name, folder = modbuild.zone_room_files(disc, int(a))[int(b)], "MAP"
+    path = os.path.join(mod_dir, name) if mod_dir else None
+    data = open(path, "rb").read() if path and os.path.exists(path) else disc.read(*disc.folder(folder)[name])
+    return name, {"trigger": b"", "event": int(b), "entryScript": event_of_file(data),
+                  "triggeredScripts": b""} if a == "event" else room_parts(data)
+
+
 def room_blobs(parts):
     """[(label, data, event offset, event end)] of a room's events."""
+    if "event" in parts:
+        return [("Event file %d" % parts["event"], parts["entryScript"], 0, len(parts["entryScript"]))
+                ] if parts["entryScript"] else []
     blobs = []
     if parts["entryScript"]:
         blobs.append(("Entry script", parts["entryScript"], 0, len(parts["entryScript"])))
@@ -1221,8 +1270,7 @@ def room_blobs(parts):
     return blobs
 
 
-def room_json(mpd, table):
-    parts = room_parts(mpd)
+def room_json(parts, table):
     out = {"triggers": [], "scripts": []}
     for kind, event, conds in decode_triggers(parts["trigger"]):
         out["triggers"].append({
@@ -1282,8 +1330,7 @@ def ways(at, op, args, after):
     return "", [(to, "")]
 
 
-def room_lines(mpd, table):
-    parts = room_parts(mpd)
+def room_lines(parts, table):
     out = []
     for kind, event, conds in decode_triggers(parts["trigger"]):
         out.append("T %d %d %d" % (kind, (event & 0xF) if event & 0x8000 else -1, -1 if event & 0x8000 else event))
@@ -1323,12 +1370,46 @@ def kind_text(mask):
     return ", ".join(n for b, n in TRIGGER_KINDS if mask & b) or "none"
 
 
-def dump(disc, z, r, table):
-    sys.path.insert(0, HERE)
+def event_lines(disc, table):
+    """The event files that hold a script and what starts each: a room's
+    trigger or script, or another event file."""
     import modbuild
-    name = modbuild.zone_room_files(disc, z)[r]
-    parts = room_parts(disc.read(*disc.map[name]))
-    print("room %d/%d (%s)" % (z, r, name))
+    started, own = {}, {}
+
+    def queued(parts):
+        for _, data, at, end in room_blobs(parts):
+            for _, op, args in trim_padding(decode_script(data[:script_end(data, at, end)], at + SCRIPT_START, table)):
+                if op == QUEUE_EVENT:
+                    yield struct.unpack("<H", args)[0]
+
+    for n in range(EVENT_FILES):
+        parts = own[n] = read_parts(disc, "event/%d" % n)[1]
+        for e in queued(parts):
+            started.setdefault(e, {})[-1, n] = True
+    for z in range(256):
+        for r, name in enumerate(modbuild.zone_room_files(disc, z)):
+            if name is None:
+                continue
+            try:
+                parts = room_parts(disc.read(*disc.map[name]))
+            except (ValueError, struct.error):
+                continue
+            for e in [e for _, e, _ in decode_triggers(parts["trigger"]) if not e & 0x8000] + list(queued(parts)):
+                started.setdefault(e, {})[z, r] = True
+    out = []
+    for n, parts in own.items():
+        event = parts["entryScript"]
+        if event:
+            cmds = trim_padding(decode_script(event[:script_end(event, 0, len(event))], SCRIPT_START, table))
+            text = decode_text((event_texts(event) or [b""])[0])
+            out.append("V %d %d %s" % (n, len(cmds), json.dumps(text, ensure_ascii=False)))
+            out += ["B %d %d" % by for by in sorted(started.get(n, {}))]
+    return "\n".join(out)
+
+
+def dump(disc, where, table):
+    name, parts = read_parts(disc, where)
+    print("%s (%s)" % (where if "event" in parts else "room " + where, name))
     for i, (kind, event, conds) in enumerate(decode_triggers(parts["trigger"])):
         target = "triggered script %d" % (event & 0xF) if event & 0x8000 else "EVT file %d" % event
         print("trigger %d: when %s -> %s" % (i, kind_text(kind), target))
@@ -1351,66 +1432,73 @@ def dump(disc, z, r, table):
             print("  text %d %s" % (i, json.dumps(decode_text(t), ensure_ascii=False)))
 
 
-def verify(disc, table):
+def all_parts(disc):
+    """(zone, room, parts) of every room, then of the event files (zone -1)."""
     import modbuild
-    rooms = scripts = commands = bad = texts = settings = 0
-    unknown = {}
     for z in range(256):
         for r, name in enumerate(modbuild.zone_room_files(disc, z)):
-            if name is None:
-                continue
             try:
-                parts = room_parts(disc.read(*disc.map[name]))
+                if name is not None:
+                    yield z, r, room_parts(disc.read(*disc.map[name]))
             except (ValueError, struct.error):
                 continue
-            rooms += 1
-            for kind, event, conds in decode_triggers(parts["trigger"]):
-                for c, args in conds:
-                    if args is None:
+    for n in range(EVENT_FILES):
+        yield -1, n, read_parts(disc, "event/%d" % n)[1]
+
+
+def verify(disc, table):
+    rooms = events = scripts = commands = bad = texts = settings = 0
+    unknown = {}
+    for z, r, parts in all_parts(disc):
+        rooms += z >= 0
+        events += z < 0 and bool(parts["entryScript"])
+        for kind, event, conds in decode_triggers(parts["trigger"]):
+            for c, args in conds:
+                if args is None:
+                    bad += 1
+                    print("room %d/%d: unknown trigger condition %02x" % (z, r, c))
+        for _, data, at, end in room_blobs(parts):
+            scripts += 1
+            cmds = decode_script(data[:script_end(data, at, end)], at + 0x10, table)
+            commands += len(cmds)
+            places = {p - at for p, _, _ in cmds}
+            for p, op, args in cmds:
+                way = ways(p - at, op, args, p - at) if op is not None else None
+                for to, _ in way[1] if way else []:
+                    if to != -1 and to not in places:
                         bad += 1
-                        print("room %d/%d: unknown trigger condition %02x" % (z, r, c))
-            for _, data, at, end in room_blobs(parts):
-                scripts += 1
-                cmds = decode_script(data[:script_end(data, at, end)], at + 0x10, table)
-                commands += len(cmds)
-                places = {p - at for p, _, _ in cmds}
-                for p, op, args in cmds:
-                    way = ways(p - at, op, args, p - at) if op is not None else None
-                    for to, _ in way[1] if way else []:
-                        if to != -1 and to not in places:
+                        print("room %d/%d: at %d a jump to %d, not a command" % (z, r, p - at, to))
+                if op is None:
+                    bad += 1
+                    unknown[data[p]] = unknown.get(data[p], 0) + 1
+                elif op not in TITLES and table[op][1] != "invalidOpcode":
+                    bad += 1
+                    print("room %d/%d: no plain name for %02X %s" % (z, r, op, table[op][1]))
+                elif table[op][1] == "invalidOpcode":
+                    unknown[op] = unknown.get(op, 0) + 1
+                elif op in EDITABLE:  # its values in range, and written back the same
+                    cmd = bytearray([op]) + args
+                    for s in EDITABLE[op][2]:
+                        settings += 1
+                        v = get_setting(cmd, s)
+                        try:
+                            put_setting(cmd, s, v)
+                        except ValueError as err:
                             bad += 1
-                            print("room %d/%d: at %d a jump to %d, not a command" % (z, r, p - at, to))
-                    if op is None:
+                            print("room %d/%d: at %d %s: %s" % (z, r, p - at, EDITABLE[op][0], err))
+                    if cmd != bytes([op]) + args:
                         bad += 1
-                        unknown[data[p]] = unknown.get(data[p], 0) + 1
-                    elif op not in TITLES and table[op][1] != "invalidOpcode":
-                        bad += 1
-                        print("room %d/%d: no plain name for %02X %s" % (z, r, op, table[op][1]))
-                    elif table[op][1] == "invalidOpcode":
-                        unknown[op] = unknown.get(op, 0) + 1
-                    elif op in EDITABLE:  # its values in range, and written back the same
-                        cmd = bytearray([op]) + args
-                        for s in EDITABLE[op][2]:
-                            settings += 1
-                            v = get_setting(cmd, s)
-                            try:
-                                put_setting(cmd, s, v)
-                            except ValueError as err:
-                                bad += 1
-                                print("room %d/%d: at %d %s: %s" % (z, r, p - at, EDITABLE[op][0], err))
-                        if cmd != bytes([op]) + args:
-                            bad += 1
-                            print("room %d/%d: at %d %s is not written back the same" % (z, r, p - at, EDITABLE[op][0]))
-                event = data[at:end]
-                raw = event_texts(event)
-                if raw:
-                    texts += len(raw)
-                    back = [encode_text(decode_text(t)) for t in raw]
-                    if back != raw or replace_texts(event, back) != event:
-                        bad += 1
-                        print("room %d/%d: a script's texts are not written back the same" % (z, r))
-    print("%d rooms, %d scripts, %d commands, %d settings, %d texts; %d problems"
-          % (rooms, scripts, commands, settings, texts, bad))
+                        print("room %d/%d: at %d %s is not written back the same" % (z, r, p - at, EDITABLE[op][0]))
+            event = data[at:end]
+            raw = event_texts(event)
+            if raw:
+                texts += len(raw)
+                back = [encode_text(decode_text(t)) for t in raw]
+                if back != raw or replace_texts(event, back) != event:
+                    bad += 1
+                    print("room %d/%d: a script's texts are not written back the same" % (z, r))
+    print("%d rooms, %d event files in use, %d scripts, %d commands, %d settings, %d texts; %d problems"
+          % (rooms, events, scripts, commands, settings, texts, bad))
     if unknown:
         print("commands with no handler name / no length:",
               ", ".join("%02X x%d" % kv for kv in sorted(unknown.items())))
@@ -1437,16 +1525,12 @@ def main(argv):
         argv = argv[:i] + argv[i + 2:]
     table = load_table()
     if len(argv) == 2 and argv[0] == "dump":
-        z, r = (int(v) for v in argv[1].split("/"))
-        dump(mpdtool.Disc(disc_path), z, r, table)
+        dump(mpdtool.Disc(disc_path), argv[1], table)
     elif len(argv) == 2 and argv[0] in ("json", "lines"):
-        import modbuild
-        z, r = (int(v) for v in argv[1].split("/"))
-        disc = mpdtool.Disc(disc_path)
-        name = modbuild.zone_room_files(disc, z)[r]
-        path = os.path.join(mod_dir, name) if mod_dir else None
-        mpd = open(path, "rb").read() if path and os.path.exists(path) else disc.read(*disc.map[name])
-        print(room_json(mpd, table) if argv[0] == "json" else room_lines(mpd, table))
+        parts = read_parts(mpdtool.Disc(disc_path), argv[1], mod_dir)[1]
+        print(room_json(parts, table) if argv[0] == "json" else room_lines(parts, table))
+    elif len(argv) == 1 and argv[0] == "events":
+        print(event_lines(mpdtool.Disc(disc_path), table))
     elif len(argv) == 1 and argv[0] == "verify":
         return 1 if verify(mpdtool.Disc(disc_path), table) else 0
     elif len(argv) == 2 and argv[0] == "table":

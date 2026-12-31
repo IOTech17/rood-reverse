@@ -100,12 +100,19 @@ boxes, and the texts:
   visit* lets it run again only after he left the room. A step trigger
   needs that or a story flag, or its script would start again for as long
   as he stands there.
+- **Event files** are the longer scenes, each a file of its own with one
+  script. The window lists those the room starts (**Open** next to a
+  trigger does the same) and, under *All event files*, the 101 the game
+  uses, with a search by number, room or words. An open one shows what
+  starts it and what it goes on with; change it like any script. The change
+  counts wherever the game starts that file. *Back to room* returns.
 - Click a trigger of the game, then **Remove**, and the room no longer has
   it. What it started (a scene, a warp) no longer comes from it.
 - **Apply now** saves, builds and reloads the room. The changes are part of
   the mod, next to the room's other changes.
 
-`python3 port/tools/scripttool.py dump ZONE/ROOM` prints the same list.
+`python3 port/tools/scripttool.py dump ZONE/ROOM` prints the same list
+(`dump event/11` for an event file, `events` for a list of them).
 
 To play a mod without the editor: `vagrantstory --mod FOLDER/game`.
 To build a mod from a terminal:
@@ -209,6 +216,12 @@ To build a mod from a terminal:
     `<=`, `>`, `>=`), `{"item": 467}` (Ashley has it). `"not": true` in a
     condition turns it round. New triggers are asked before the game's own,
     and the first that fits wins.
+- `events` (next to `rooms`): changes to event files, as in a room's
+  `scripts` but without `script`:
+
+  ```json
+  "events": [{"event": 2, "scripts": [{"text": 0, "to": "Here I go."}]}]
+  ```
 - `zones`: `music` is a music number (0 is silence).
 
 ## Models
@@ -228,8 +241,10 @@ build stops with a message if the zone has no room left.
   the script and scenes Start can skip cannot be added, nor new actors: a
   script moves those the room already has.
 - Actors move in a straight line, through walls and over gaps.
-- A room's entry script, texts included, can be at most 6144 bytes. The
-  build stops with a message above that.
+- A room's entry script or an event file, texts included, can be at most
+  6144 bytes. The build stops with a message above that. The disc's 411
+  empty event files cannot be filled, and a new trigger cannot start an
+  event file.
 - A room holds up to 16 triggered scripts, 32767 bytes together, and 15
   triggers. The build stops above that. The game's own rooms have at most
   3880 bytes of triggered scripts; above that the build prints a note, as

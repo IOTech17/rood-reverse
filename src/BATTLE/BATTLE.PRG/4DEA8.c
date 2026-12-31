@@ -35,6 +35,10 @@
 #include <stddef.h>
 #include <abs.h>
 #include <inline_c.h>
+
+#ifdef PLATFORM_PC
+int pc_mod_read(unsigned int lba, void* out, unsigned int capacity); /* port/include/psxsys/pc_mods.h */
+#endif
 #undef VS_4DEA8_INCLUDE
 
 typedef struct {
@@ -6720,6 +6724,10 @@ int updateEvent(void)
                 nextEvtQueued = 0;
             }
 
+#ifdef PLATFORM_PC
+            /* A mod's event file (port/src/mods.c), as loadMpd does for rooms. */
+            pc_mod_read(D_800F4BF0.lba, evtBuffer, 0x1800);
+#endif
             initEvent(evtBuffer);
 
             eventState = eventRunning;
