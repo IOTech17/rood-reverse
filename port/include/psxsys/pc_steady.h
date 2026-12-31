@@ -44,6 +44,13 @@ void pc_steady_joint_again(const void* m);
 void pc_steady_object(const void* m);
 /* m is a copy of the joint from. */
 void pc_steady_joint_copy(const void* m, const void* from);
+/* An actor's body moves by its animation's track (half units), cut to whole
+ * units before the joints hang on it: the whole actor shakes. Adds the part
+ * cut from offset, the place used, to m's record, seen through camera.
+ * angles: x, y, z (4096 = a turn); size and scale[3]: 4096 = 1; flat: not the
+ * height (its shadow). Drawn at another scale, it stays on whole units. */
+void pc_steady_root(const void* m, const void* camera, const short* position, const short* angles, const short* scale,
+    const short* track, int size, const short* offset, int flat);
 /* The joint of the points projected next; NULL: none. */
 void pc_steady_joint_use(const void* m);
 

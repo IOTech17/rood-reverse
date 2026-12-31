@@ -1026,7 +1026,19 @@ void func_800B4B14(D_800F4538_t* actor)
     setVector(&center, scratch->offset.vx, groundY, scratch->offset.vz);
     gte_ldv0(&center);
     gte_rtv0tr2();
+#ifdef PLATFORM_PC
+    pc_steady_joint(&shadowMatrix, NULL);
+#endif
     gte_stlvnl(&trans);
+#ifdef PLATFORM_PC
+    shadowMatrix.t[0] = trans.vx;
+    shadowMatrix.t[1] = trans.vy;
+    shadowMatrix.t[2] = trans.vz;
+    pc_steady_root(&shadowMatrix, &VS_SCRATCH->viewMatrix, &actor->unk0.position.vx,
+        &actor->unk0.unk24, &actor->unk0.unk2C, &actor->unk704.unk148.vx,
+        actor->unk183C, &scratch->offset.vx, 1);
+    pc_steady_joint_use(&shadowMatrix);
+#endif
 
     gte_SetRotMatrix(&shadowMatrix);
     gte_SetTransVector(&trans);
@@ -1045,6 +1057,9 @@ void func_800B4B14(D_800F4538_t* actor)
         gte_stsz3(&sz[i], &sz[i + 1], &sz[i + 2]);
         pc_steady_get(&exact[i], 3);
     }
+#ifdef PLATFORM_PC
+    pc_steady_joint_use(NULL);
+#endif
 
     // The original shifts unk1864.unk0 right by 16 without masking off the top byte.
     light = actor->unk1864.unk0;

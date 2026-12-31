@@ -171,6 +171,38 @@ void pc_steady_object(const void* m)
     record(m, NULL, 0.0f);
 }
 
+void pc_steady_root(const void* m, const void* camera, const short* position, const short* angles, const short* scale,
+    const short* track, int size, const short* offset, int flat)
+{
+    const MATRIX* view = camera;
+    double s[3], c[3], v[3], at[3], part[3];
+    int i;
+    if (joint_find(m) == NULL || !pc_steady_on || scale[0] != 4096 || scale[1] != 4096 || scale[2] != 4096) {
+        return;
+    }
+    for (i = 0; i < 3; ++i) {
+        s[i] = sin(angles[i] * 3.14159265358979 / 2048.0);
+        c[i] = cos(angles[i] * 3.14159265358979 / 2048.0);
+        v[i] = track[i] * size / 8192.0;
+    }
+    /* as RotMatrixYXZ: z first, then x, then y */
+    at[0] = c[2] * v[0] - s[2] * v[1];
+    at[1] = s[2] * v[0] + c[2] * v[1];
+    at[2] = s[0] * at[1] + c[0] * v[2];
+    at[1] = c[0] * at[1] - s[0] * v[2];
+    part[0] = position[0] + c[1] * at[0] + s[1] * at[2] - offset[0];
+    part[1] = flat ? 0.0 : position[1] + at[1] - offset[1];
+    part[2] = position[2] - s[1] * at[0] + c[1] * at[2] - offset[2];
+    for (i = 0; i < 3; ++i) {
+        if (!(fabs(part[i]) < 3.5)) {
+            return; /* placed by something else */
+        }
+    }
+    for (i = 0; i < 3; ++i) {
+        joint(m)->cut[i] += (float)((view->m[i][0] * part[0] + view->m[i][1] * part[1] + view->m[i][2] * part[2]) / 4096.0);
+    }
+}
+
 void pc_steady_joint_copy(const void* m, const void* from)
 {
     const Joint* j = pc_steady_on ? joint_find(from) : NULL;

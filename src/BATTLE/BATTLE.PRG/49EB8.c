@@ -132,6 +132,13 @@ void func_800B28A8(D_800F4538_t* actor, MATRIX* camera, int mode)
     }
 
     actor->bones[0] = scratch->matrix;
+#ifdef PLATFORM_PC
+    if (mode != 1) {
+        pc_steady_root(&actor->bones[0], camera, &actor->unk0.position.vx,
+            &actor->unk0.unk24, &actor->unk0.unk2C, &actor->unk704.unk148.vx,
+            actor->unk183C, &scratch->offset.vx, 0);
+    }
+#endif
     scratch->position.vx = scratch->position.vy = 0;
 
     for (i = 1; i < actor->unk0.nBones; ++i) {
