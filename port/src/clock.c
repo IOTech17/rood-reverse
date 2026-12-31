@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "pc_clock.h"
 #include "pc_platform.h"
+#include "pc_times.h"
 
 #include <errno.h>
 #include <time.h>
@@ -53,9 +54,13 @@ void pc_clock_sleep_until(int64_t targetNs)
         return;
     }
     targetNs += realOffsetNs; /* back to CLOCK_MONOTONIC */
+    int64_t from = pc_times_on ? monotonic_ns() : 0;
     ts.tv_sec = (time_t)(targetNs / 1000000000LL);
     ts.tv_nsec = (long)(targetNs % 1000000000LL);
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
+    }
+    if (pc_times_on) {
+        pc_times_waited += monotonic_ns() - from;
     }
 }
 

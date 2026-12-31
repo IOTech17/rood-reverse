@@ -36,6 +36,7 @@
 #include "pc_hud.h"
 #include "pc_letters.h"
 #include "pc_platform.h"
+#include "pc_times.h"
 #include "pc_texpack.h"
 
 #include <stddef.h>
@@ -638,13 +639,60 @@ static const char* const movieFs =
     "    outColour = vec4(float(byteAt(b, y)), float(byteAt(b + 1, y)), float(byteAt(b + 2, y)), 255.0) / 255.0;\n"
     "}\n";
 
+/* --times: the time since the last mark went to this part. The marks of one
+ * picture are read when their turn in the ring comes again. */
+#define MARKS 1024
+#define MARK_RING 4
+static PC_HOST struct MarkSet {
+    GLuint query[MARKS];
+    uint8_t part[MARKS];
+    int count, batches;
+}* marks; /* MARK_RING, heap */
+static PC_HOST int markAt;
+
+static void gl_mark(int part)
+{
+    struct MarkSet* m = marks + markAt;
+    if (marks == NULL || m->count == MARKS) {
+        return;
+    }
+    if (m->query[0] == 0) {
+        gl_GenQueries(MARKS, m->query);
+    }
+    m->part[m->count] = (uint8_t)part;
+    gl_QueryCounter(m->query[m->count++], GL_TIMESTAMP);
+}
+
+void pc_gpu_gl_times(void)
+{
+    int64_t parts[PC_TIME_PARTS] = { 0 };
+    GLuint64 last = 0, at;
+    if (!pc_times_on || (marks == NULL && (marks = calloc(MARK_RING, sizeof *marks)) == NULL)) {
+        return;
+    }
+    gl_mark(PC_TIME_PICTURE);
+    markAt = (markAt + 1) % MARK_RING;
+    struct MarkSet* m = marks + markAt;
+    for (int i = 0; i < m->count; ++i, last = at) {
+        gl_GetQueryObjectui64v(m->query[i], GL_QUERY_RESULT, &at);
+        parts[m->part[i]] += i > 0 ? (int64_t)(at - last) : 0;
+    }
+    if (m->count > 0) {
+        pc_times_gpu(parts, m->batches, 0);
+    }
+    m->count = m->batches = 0;
+    gl_mark(PC_TIME_DRAW);
+}
+
 static void gl_upload(int x, int y, int w, int h)
 {
+    gl_mark(PC_TIME_DRAW);
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
     gl_PixelStorei(GL_UNPACK_ALIGNMENT, 2);
     gl_PixelStorei(GL_UNPACK_ROW_LENGTH, PC_VRAM_W);
     gl_TexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RED_INTEGER, GL_UNSIGNED_SHORT, &pc_vram[y][x]);
     gl_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    gl_mark(PC_TIME_UPLOAD);
 }
 
 static int gl_init(int s, int exact)
@@ -881,6 +929,12 @@ static void gl_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
     int sx = b->clip[0] * scale, sy = b->clip[1] * scale;
     int sw = (b->clip[2] - b->clip[0] + 1) * scale, sh = (b->clip[3] - b->clip[1] + 1) * scale;
     int exactBlended = exactColours && b->blend == 3 ? 2 : exactColours;
+    if (marks != NULL) {
+        ++marks[markAt].batches;
+    }
+    if (b->blend == 4) {
+        gl_mark(PC_TIME_DRAW);
+    }
     if (b->checkMask) {
         mask_prepass(sx, sy, sw, sh, b->setMask);
     }
@@ -926,6 +980,9 @@ static void gl_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
     gl_Disable(GL_SCISSOR_TEST);
     gl_Disable(GL_BLEND);
     gl_Disable(GL_STENCIL_TEST);
+    if (b->blend == 4) {
+        gl_mark(PC_TIME_BLUR);
+    }
 }
 
 static void flush(void)
@@ -1397,11 +1454,15 @@ void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h)
 void pc_gpu_gl_finish(unsigned* fbo, int* s)
 {
     flush();
+    if (smooth_text()) {
+        pc_letters_prepare();
+    }
     *s = scale;
     if (pc_gpu_backend != &pc_gpu_backend_gl) {
         *fbo = 0;
         return;
     }
+    gl_mark(PC_TIME_DRAW);
     if (targetFbo != flatFbo) {
         gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
         gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, flatFbo);

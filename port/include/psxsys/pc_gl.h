@@ -75,6 +75,9 @@
     X(void, StencilOp, (GLenum, GLenum, GLenum))                                                   \
     X(void, StencilMask, (GLuint))                                                                 \
     X(void, ClearStencil, (GLint))                                                                 \
+    X(void, GenQueries, (GLsizei, GLuint*))                                                        \
+    X(void, QueryCounter, (GLuint, GLenum))                                                        \
+    X(void, GetQueryObjectui64v, (GLuint, GLenum, GLuint64*))                                      \
     X(GLenum, GetError, (void))                                                                    \
     X(void, GetIntegerv, (GLenum, GLint*))                                                         \
     X(const GLubyte*, GetString, (GLenum))

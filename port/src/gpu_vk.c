@@ -17,6 +17,7 @@
 #include "pc_gpu_backend.h"
 #include "pc_gpu_gl.h"
 #include "pc_platform.h"
+#include "pc_times.h"
 
 #ifdef PC_VULKAN
 #define VK_NO_PROTOTYPES
@@ -45,7 +46,8 @@
     X(DestroyFence) X(WaitForFences) X(ResetFences) X(CmdPipelineBarrier) X(CmdCopyBufferToImage)                      \
     X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdResolveImage) X(CmdBlitImage) X(CmdBeginRenderPass)                   \
     X(CmdEndRenderPass) X(CmdClearAttachments) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers)     \
-    X(CmdPushConstants) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdDraw)
+    X(CmdPushConstants) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdDraw)                          \
+    X(CreateQueryPool) X(DestroyQueryPool) X(CmdResetQueryPool) X(CmdWriteTimestamp) X(GetQueryPoolResults)
 #define DECLARE(n) static PC_HOST PFN_vk##n vk##n;
 INSTANCE_FUNCTIONS(DECLARE)
 DEVICE_FUNCTIONS(DECLARE)
@@ -54,6 +56,7 @@ DEVICE_FUNCTIONS(DECLARE)
 enum {
     SLOTS = 3,
     SLOT_BYTES = 16 << 20, /* vertices and uploads of one command buffer */
+    MARKS = 1024,          /* --times: timestamps of one command buffer */
     SETS_MAX = 1024,       /* texture pack images changed in one command buffer */
     PACK_MAX = 4096,
     PIPE_MASK = 18, /* after the 6 blends x 3 stencil uses */
@@ -86,6 +89,9 @@ typedef struct {
     size_t used;
     VkDescriptorPool sets;
     int setCount;
+    VkQueryPool times; /* --times */
+    int marks, batches, passes;
+    uint8_t* part; /* what the time up to each mark went to; heap */
 } Slot;
 
 typedef struct {
@@ -207,6 +213,34 @@ static int make_image(Image* i, VkFormat format, int w, int h, int levels, VkSam
     return TRY(vkCreateImageView(device, &v, NULL, &i->view));
 }
 
+/* --times: the time since the last mark went to this part. */
+static void mark(int part)
+{
+    if (pc_times_on && slot->marks < MARKS) {
+        slot->part[slot->marks] = (uint8_t)part;
+        vkCmdWriteTimestamp(slot->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->times, (uint32_t)slot->marks++);
+    }
+}
+
+static void read_marks(Slot* s)
+{
+    uint64_t at[MARKS];
+    static PC_HOST float period;
+    int64_t parts[PC_TIME_PARTS] = { 0 };
+    if (period == 0) {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(physical, &p);
+        period = p.limits.timestampPeriod;
+    }
+    if (s->marks > 1 && vkGetQueryPoolResults(device, s->times, 0, (uint32_t)s->marks, sizeof at, at, sizeof at[0],
+            VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        for (int i = 1; i < s->marks; ++i) {
+            parts[s->part[i]] += (int64_t)((double)(at[i] - at[i - 1]) * period);
+        }
+        pc_times_gpu(parts, s->batches, s->passes);
+    }
+}
+
 static void end_pass(void)
 {
     if (inPass) {
@@ -223,6 +257,7 @@ static void submit(void)
         return;
     }
     end_pass();
+    mark(PC_TIME_DRAW);
     s.commandBufferCount = 1;
     s.pCommandBuffers = &slot->cb;
     if (TRY(vkEndCommandBuffer(slot->cb)) && TRY(vkQueueSubmit(queue, 1, &s, slot->fence))) {
@@ -252,6 +287,9 @@ static int record(size_t size)
             return 0;
         }
         s->pending = 0;
+        if (pc_times_on) {
+            read_marks(s);
+        }
     }
     vkResetCommandPool(device, s->pool, 0);
     vkResetDescriptorPool(device, s->sets, 0);
@@ -263,6 +301,11 @@ static int record(size_t size)
         return 0;
     }
     slot = s;
+    if (pc_times_on) {
+        s->marks = s->batches = s->passes = 0;
+        vkCmdResetQueryPool(s->cb, s->times, 0, MARKS);
+        mark(PC_TIME_DRAW);
+    }
     return 1;
 }
 
@@ -333,6 +376,7 @@ static void begin_pass(void)
     b.renderArea.extent = (VkExtent2D) { (uint32_t)target.w, (uint32_t)target.h };
     vkCmdBeginRenderPass(slot->cb, &b, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdSetViewport(slot->cb, 0, 1, &v);
+    ++slot->passes;
     inPass = 1;
 }
 
@@ -361,8 +405,10 @@ static void vk_upload(int x, int y, int w, int h)
     c.imageSubresource = (VkImageSubresourceLayers) { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     c.imageOffset = (VkOffset3D) { x, y, 0 };
     c.imageExtent = (VkExtent3D) { (uint32_t)w, (uint32_t)h, 1 };
+    mark(PC_TIME_DRAW);
     use_to(&vram);
     vkCmdCopyBufferToImage(slot->cb, slot->buffer, vram.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    mark(PC_TIME_UPLOAD);
 }
 
 /* A rectangle of the target drawn from an image: the native VRAM's copy
@@ -408,6 +454,7 @@ static void from_target(Image* to, VkRect2D r)
         return;
     }
     end_pass();
+    mark(PC_TIME_DRAW);
     use_from(&target);
     use_to(to);
     if (samples == VK_SAMPLE_COUNT_1_BIT) {
@@ -419,6 +466,7 @@ static void from_target(Image* to, VkRect2D r)
         vkCmdResolveImage(slot->cb, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->image,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     }
+    mark(PC_TIME_COPY);
 }
 
 static void vk_keep(int x0, int y0, int x1, int y1)
@@ -519,6 +567,10 @@ static void vk_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
         vkCmdDraw(slot->cb, 4, 1, 0, 0);
     }
     begin_pass();
+    ++slot->batches;
+    if (b->blend == 4) {
+        mark(PC_TIME_DRAW);
+    }
     set = pack_set(b->repTex, b->refPal);
     vkCmdSetScissor(slot->cb, 0, 1, &r);
     vkCmdSetBlendConstants(slot->cb, constant);
@@ -531,6 +583,9 @@ static void vk_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
         vkCmdBindPipeline(slot->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[(blend + 1) * 3 + stencilUse]);
         vkCmdPushConstants(slot->cb, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(slot->cb, (uint32_t)count, 1, 0, 0);
+    }
+    if (b->blend == 4) {
+        mark(PC_TIME_BLUR);
     }
 }
 
@@ -819,7 +874,11 @@ static int make_slot(Slot* s)
     VkCommandPoolCreateInfo p = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, family };
     VkCommandBufferAllocateInfo a = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
     VkFenceCreateInfo f = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    if (!TRY(vkCreateCommandPool(device, &p, NULL, &s->pool))) {
+    VkQueryPoolCreateInfo q = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+    q.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    q.queryCount = MARKS;
+    if (!TRY(vkCreateCommandPool(device, &p, NULL, &s->pool))
+        || (pc_times_on && ((s->part = malloc(MARKS)) == NULL || !TRY(vkCreateQueryPool(device, &q, NULL, &s->times))))) {
         return 0;
     }
     a.commandPool = s->pool;
@@ -845,11 +904,12 @@ void pc_gpu_vk_limits(int* most, int* size, char* name, int nameSize)
 /* The first format usable as the stencil, and the sample count. */
 static void choose_formats(void)
 {
-    static const VkFormat st[] = { VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT };
+    /* only a stencil if possible: a quarter of the memory, 72 MB instead of 288 at 6x with 4 samples */
+    static const VkFormat st[] = { VK_FORMAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT };
     VkPhysicalDeviceProperties p;
     VkSampleCountFlags can;
     vkGetPhysicalDeviceProperties(physical, &p);
-    for (size_t i = 0; i < SDL_arraysize(st); ++i) { /* one of the two always is */
+    for (size_t i = 0; i < SDL_arraysize(st); ++i) { /* one of the last two always is */
         VkFormatProperties f;
         vkGetPhysicalDeviceFormatProperties(physical, st[i], &f);
         if (f.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
@@ -900,7 +960,8 @@ static int vk_init(int s, int exact)
         || !make_image(&target, colourFormat, w, h, 1, samples,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | copied, colour)
         || !make_image(&stencil, stencilFormat, w, h, 1, samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+            stencilFormat == VK_FORMAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT
+                                               : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
         || !make_image(&tmp, colourFormat, w, h, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_SAMPLED_BIT | copied, colour)
         || !make_image(&kept, colourFormat, w, h, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_SAMPLED_BIT | copied, colour)
         || !make_image(&none, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
@@ -1036,6 +1097,7 @@ SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH)
         vkCmdPushConstants(slot->cb, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(slot->cb, 4, 1, 0, 0);
         vkCmdEndRenderPass(slot->cb);
+        mark(PC_TIME_PICTURE);
         use_read(&pic);
         submit();
     }
@@ -1057,6 +1119,8 @@ void pc_gpu_vk_close(void)
     picTexture = NULL;
     pc_gpu_gl_on = 0;
     for (int i = 0; i < SLOTS; ++i) {
+        vkDestroyQueryPool(device, slots[i].times, NULL);
+        free(slots[i].part);
         vkDestroyCommandPool(device, slots[i].pool, NULL);
         vkDestroyFence(device, slots[i].fence, NULL);
         vkDestroyBuffer(device, slots[i].buffer, NULL);

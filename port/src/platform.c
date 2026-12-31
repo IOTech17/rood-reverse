@@ -13,6 +13,7 @@
 #include "pc_gte.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_times.h"
 #include "pc_settings.h"
 #include "pc_mods.h"
 #include "pc_texpack.h"
@@ -290,6 +291,8 @@ static void usage(const char* argv0)
         "  --disc-extract PATH OUT\n"
         "                     copy a file of the disc (e.g. MAP/MAP009.MPD) and exit\n"
         "  --window-shot F FILE  save the whole window (editor included) at frame F (PPM)\n"
+        "  --times FILE       what each picture costs, for port/tools/bench.py; also\n"
+        "                     allows --deterministic in a window: no waiting\n"
         "  --deterministic    with --headless: virtual time, so a run depends only\n"
         "                     on its input (reproducible tests), at full CPU speed\n"
         "  --fast             with --deterministic: test mode that skips drawing\n"
@@ -882,6 +885,11 @@ int main(int argc, char** argv)
             }
         } else if (strcmp(argv[i], "--steady-textures") == 0) {
             pc_steady_on = 1;
+        } else if (strcmp(argv[i], "--times") == 0 && i + 1 < argc) {
+            if (!pc_times_open(argv[++i])) {
+                pc_log("--times: cannot write %s", argv[i]);
+                return 1;
+            }
         } else if (strcmp(argv[i], "--smooth-text") == 0) {
             pc_letters_on = 1;
         } else if (strcmp(argv[i], "--hud-4-3") == 0) {
@@ -1069,7 +1077,7 @@ int main(int argc, char** argv)
         }
     }
     if (deterministic) {
-        if (!headless) {
+        if (!headless && !pc_times_on) {
             pc_log("--deterministic needs --headless (sound and window run on real time)");
             return 2;
         }

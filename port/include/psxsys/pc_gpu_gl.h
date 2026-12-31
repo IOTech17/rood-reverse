@@ -70,6 +70,7 @@ void pc_gpu_gl_dirty(int x0, int y0, int x1, int y1);
 /* Draws what is queued; then the target's framebuffer and its scale, for
  * the presentation of the display area. */
 void pc_gpu_gl_finish(unsigned* fbo, int* scale);
+void pc_gpu_gl_times(void); /* --times: the picture is complete */
 
 /* A 24-bit display (movies) at VRAM (x, y), w x h pixels, decoded from the
  * native VRAM into a picture; its framebuffer (rows as the target's). */

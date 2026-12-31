@@ -25,6 +25,7 @@
 #include "pc_iso9660.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_times.h"
 #include "pc_present_gl.h"
 #include "pc_state.h"
 
@@ -486,6 +487,7 @@ static void show_frame(int w, int h)
             save_window_shot();
             shotPath = NULL;
         }
+        pc_gpu_gl_times();
         SDL_GL_SwapWindow(window);
         return;
     }
@@ -593,6 +595,7 @@ void pc_window_present(void)
         return;
     }
     if (!pc_state_trying) {
+        pc_times_picture(pc_frames_shown());
         pc_window_poll_input();
     }
     int fresh;
