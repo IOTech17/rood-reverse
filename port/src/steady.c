@@ -585,16 +585,40 @@ void pc_steady_channel(int eye, const void* channel, int first, double ease1, do
     }
 }
 
-void pc_steady_eyes(const int* lookAt, const int* lookAtChannel, const int* position, const int* positionChannel)
+static PC_HOST double sway[2][3];
+
+void pc_steady_sway(int flags, double offset)
+{
+    int i, k;
+    if (flags < 0) {
+        memset(sway, 0, sizeof sway);
+        return;
+    }
+    for (k = 0; k < 2; ++k) {
+        for (i = 0; i < 3 && (flags >> k & 1); ++i) {
+            sway[k][i] += offset * 4096.0 * ((flags >> (2 + 2 * i) & 3) - 1);
+        }
+    }
+}
+
+void pc_steady_eyes(const int* lookAt, const int* lookAtChannel, const int* position, const int* positionChannel,
+    const int* attached, int swaying)
 {
     const int32_t* given[2] = { lookAt, position };
     const int32_t* own[2] = { lookAtChannel, positionChannel };
+    double heading;
     int i, k;
     for (k = 0; k < 2; ++k) {
         place(&track[k], own[k], eyes[k].at);
+    }
+    heading = atan2(eyes[0].at[0] - eyes[1].at[0], eyes[0].at[2] - eyes[1].at[2]);
+    for (k = 0; k < 2; ++k) {
+        double s = sin(heading), c = cos(heading);
+        double by[3] = { sway[k][0] * c + sway[k][2] * s, sway[k][1], sway[k][2] * c - sway[k][0] * s };
         for (i = 0; i < 3; ++i) {
+            double whole = (double)given[k][i] - own[k][i], fixed = attached != NULL ? attached[i] : 0;
             eyes[k].whole[i] = given[k][i];
-            eyes[k].at[i] += given[k][i] - own[k][i];
+            eyes[k].at[i] += swaying && fabs(fixed + by[i] - whole) < 6.0 * 4096.0 ? fixed + by[i] : whole;
         }
     }
 }

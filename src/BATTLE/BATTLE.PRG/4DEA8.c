@@ -43,8 +43,9 @@ void pc_steady_roll(int whole, double exact);
 double pcEvaluateEasing(int mode, int frame, int duration);
 void pc_steady_channel(int eye, const void* channel, int first, double ease1, double ease2,
     double ease3, double easeMomentum);
+void pc_steady_sway(int flags, double offset);
 void pc_steady_eyes(const int* lookAt, const int* lookAtChannel, const int* position,
-    const int* positionChannel);
+    const int* positionChannel, const int* attached, int swaying);
 #endif
 #undef VS_4DEA8_INCLUDE
 
@@ -4593,7 +4594,10 @@ static void applyCameraState(void)
 #ifdef PLATFORM_PC
     if (cameraFollowsAshley == 0) {
         pc_steady_eyes((int*)&cameraLookAt, (int*)&scriptCamera->lookAt.current,
-            (int*)&cameraPos, (int*)&scriptCamera->eye.current);
+            (int*)&cameraPos, (int*)&scriptCamera->eye.current,
+            scriptCamera->attachedActor != 0x2000 ? (int*)&scriptCamera->attachedPosition
+                                                  : NULL,
+            scriptCamera->shakeCount);
     }
 #endif
     setCameraLookAt(&cameraLookAt);
@@ -5776,6 +5780,17 @@ static int stepShakeEntry(ShakeEntry* entry)
              >> 12)
             * CAMERA_SCRATCH->i1)
         >> 12;
+#ifdef PLATFORM_PC
+    {
+        double at = 1.5707963267949 * entry->elapsed / entry->duration;
+        double swell = entry->envelope == 1   ? __builtin_cos(at)
+                       : entry->envelope == 2 ? __builtin_sin(2.0 * at)
+                       : entry->envelope == 3 ? __builtin_sin(at)
+                                              : 1.0;
+        pc_steady_sway(entry->flags,
+            __builtin_sin(4.0 * at * entry->cycles) * entry->amplitude * swell);
+    }
+#endif
 
     if (entry->elapsed == entry->duration) {
         entry->duration = 0;
@@ -5794,6 +5809,9 @@ static void updateCameraShake(void)
     short i = 0;
     CameraScratch* scratch;
     ShakeEntry* entry = scriptCamera->shakeEntries;
+#ifdef PLATFORM_PC
+    pc_steady_sway(-1, 0);
+#endif
     clear->s2.vx = clear->s2.vy = clear->s2.vz = 0;
     clear->s1.vx = clear->s1.vy = clear->s1.vz = 0;
     scratch = CAMERA_SCRATCH;
