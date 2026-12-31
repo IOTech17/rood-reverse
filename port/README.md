@@ -41,6 +41,7 @@ opens at the next start with software drawing chosen.
 | `texture_filter` | `off`, `bilinear`, `trilinear` | `--texture-filter [TYPE]` |
 | `anisotropy` | 0, 2, 4, 8, 16 (with a texture filter) | `--anisotropy` |
 | `steady_textures` | `on`, `off`: textures follow the 3D surfaces exactly, without bending or shaking | `--steady-textures` |
+| `smooth_text` | `on`, `off`: letters, text boxes and lines at the picture's resolution (above 1x, without PS1 colours) | `--smooth-text` |
 | `ps1_colours` | `on`, `off` | `--ps1-colours` |
 | `dither` | `on`, `off` (software only) | `--dither` |
 | `aspect` | `4:3` to `4:1` | `--aspect` |

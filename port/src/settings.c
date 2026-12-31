@@ -104,6 +104,9 @@ int pc_settings_set(PcSettings* s, const char* key, const char* v)
     if (strcmp(key, "steady_textures") == 0) {
         return set_flag(&s->steadyTextures, v);
     }
+    if (strcmp(key, "smooth_text") == 0) {
+        return set_flag(&s->smoothText, v);
+    }
     if (strcmp(key, "ps1_colours") == 0) {
         return set_flag(&s->ps1Colours, v);
     }
@@ -193,10 +196,10 @@ int pc_settings_save(const PcSettings* s)
 #define FLAG(v) ((v) ? "on" : "off")
     fprintf(f, "# Vagrant Story PC port. Change these with the setup window (--setup) or by hand.\n"
         "disc = %s\nrenderer = %s\nscale = %d\nantialias = %d\ntexture_filter = %s\nanisotropy = %d\n"
-        "steady_textures = %s\nps1_colours = %s\n"
+        "steady_textures = %s\nsmooth_text = %s\nps1_colours = %s\n"
         "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\ntexture_pack = %s\nmod = %s\n",
         s->disc, rendererNames[s->renderer], s->scale, s->antialias, filterNames[s->textureFilter], s->anisotropy,
-        FLAG(s->steadyTextures), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), s->texturePack, s->mod);
+        FLAG(s->steadyTextures), FLAG(s->smoothText), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), s->texturePack, s->mod);
     ok = !ferror(f);
     ok = fclose(f) == 0 && ok && rename(temp, path) == 0;
     if (!ok) {

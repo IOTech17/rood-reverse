@@ -361,6 +361,8 @@ void picture_step()
                                             "2x or 4x bring a slight change, 8x and 16x almost none.");
     check("Steady textures", &settings->steadyTextures,
         "Textures follow walls and floors exactly. Off: they bend and shake as the view moves, as on the PS1.");
+    check("Smooth text", &settings->smoothText,
+        "Letters, text boxes and lines at the picture's resolution. Not at 1x or with PS1 colours.");
     check("PS1 colours", &settings->ps1Colours, "The console's 32 shades per colour, with visible steps. Off: smooth shades.");
     ImGui::EndDisabled();
 

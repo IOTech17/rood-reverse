@@ -34,6 +34,7 @@
 #include "pc_gpu.h"
 #include "pc_gte.h"
 #include "pc_hud.h"
+#include "pc_letters.h"
 #include "pc_platform.h"
 #include "pc_texpack.h"
 
@@ -330,6 +331,24 @@ static void hires_source(PcGlPrim* q, const int* r)
     q->textured = 2;
 }
 
+/* --smooth-text: one letter of the font (texels u0, v0 to u1, v1, inclusive)
+ * is drawn from its enlarged picture: textured 5. */
+static int smooth_text(void) { return pc_letters_on && scale > 1 && !exactColours; }
+
+static void letter(PcGlPrim* q, int u0, int v0, int u1, int v1)
+{
+    if (smooth_text() && q->textured == 1 && q->texDepth == 0 && q->texPageX == PC_FONT_X && q->texPageY == 0
+        && u0 % PC_LETTER == 0 && v0 % PC_LETTER == 0 && u1 - u0 == PC_LETTER - 1 && v1 - v0 == PC_LETTER - 1
+        && v1 < PC_FONT_H && u1 < PC_FONT_W && pc_letters_texture() != 0) {
+        q->textured = 5;
+        primTex = pc_letters_texture();
+        primRep[0] = (uint16_t)u0;
+        primRep[1] = (uint16_t)v0;
+        primRep[2] = PC_FONT_W;
+        primRep[3] = PC_FONT_H;
+    }
+}
+
 /* Whether to read a primitive's texels at the target's resolution. */
 static int hires_wanted(const PcGlPrim* p)
 {
@@ -528,9 +547,17 @@ static const char* const drawFs =
     "            t8 = floor(sum / cover + 0.5);\n"
     "        }\n"
     "        if (w == 0u && fInfo.x < 3u) discard;\n"
+    "        if (fInfo.x == 5u) w = at(int(fPage.z) + 8, int(fPage.w));\n" /* all of a letter alike */
     "        uint stp = w >> 15;\n"
     "        if ((pass == 1 && stp != 0u) || (pass == 2 && stp == 0u)) discard;\n"
-    "        if (fInfo.x >= 3u) {\n" /* the pack's colours at the texel's place in its upload */
+    "        if (fInfo.x == 5u) {\n" /* a letter: how much it covers, through its palette */
+    "            vec2 a = vec2(fRep.xy) + clamp(uv + 0.5 - vec2(fRep.xy), 0.1, 11.9);\n"
+    "            float l = textureGrad(repTex, a / vec2(fRep.zw), duvX / vec2(fRep.zw), duvY / vec2(fRep.zw)).r * 15.0;\n"
+    "            if (l < 0.5) discard;\n"
+    "            int e = max(int(l), 1);\n"
+    "            vec3 low = rgb8(at(int(fPage.z) + e, int(fPage.w))), high = rgb8(at(int(fPage.z) + min(e + 1, 15), int(fPage.w)));\n"
+    "            t8 = mix(low, high, clamp(l - float(e), 0.0, 1.0));\n"
+    "        } else if (fInfo.x >= 3u) {\n" /* the pack's colours at the texel's place in its upload */
     "            int k = fInfo.z == 0u ? 4 : fInfo.z == 1u ? 2 : 1;\n"
     "            vec2 a = vec2(float(px * k + t.x), float(py)) + clamp(uv + 0.5 - uvN, 0.002, 0.998);\n"
     "            vec4 r = fromPack((a - vec2(fRep.xy)) / vec2(fRep.zw), duvX, duvY);\n"
@@ -933,7 +960,11 @@ static uint32_t tile_bits(int x0, int y0, int x1, int y1)
     return bits;
 }
 
-void pc_gpu_gl_dirty(int x0, int y0, int x1, int y1) { dirtyTiles |= tile_bits(x0, y0, x1, y1); }
+void pc_gpu_gl_dirty(int x0, int y0, int x1, int y1)
+{
+    dirtyTiles |= tile_bits(x0, y0, x1, y1);
+    pc_letters_dirty(x0, y0, x1, y1);
+}
 
 /* Before a textured primitive: the tiles it samples, refreshed if the
  * native VRAM changed there (what is queued is drawn first, with the
@@ -1124,6 +1155,8 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
         } else if (!drawn && pc_texpack_on) {
             replace_texture(&q, src);
         }
+        letter(&q, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u) - 1,
+            max3(a->v, b->v, c->v) - 1);
     }
     p = &q;
     mark_blocks(min3(a->x, b->x, c->x) < p->clipX0 ? p->clipX0 : min3(a->x, b->x, c->x),
@@ -1179,6 +1212,7 @@ void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h)
             } else if (!drawn && pc_texpack_on) {
                 replace_texture(&q, src);
             }
+            letter(&q, a->u, a->v, a->u + w - 1, a->v + h - 1);
         }
         p = &q;
         mark_blocks(a->x < p->clipX0 ? p->clipX0 : a->x, a->y < p->clipY0 ? p->clipY0 : a->y,
@@ -1216,6 +1250,25 @@ void pc_gpu_gl_line(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b)
         return;
     }
     q.textured = 0;
+    if (smooth_text() && steps > 0) {
+        /* one PS1 pixel wide, whatever the direction, on the screen */
+        float wide = p->hud ? 1.0f : 3.0f * (float)pc_aspect_w / (4.0f * (float)pc_aspect_h);
+        float len = hypotf((float)dx * wide, (float)dy), nx = -(float)dy / len * 0.5f / wide,
+              ny = (float)dx * wide / len * 0.5f;
+        /* both end pixels are part of it: half a pixel further */
+        float ex = (float)dx / len * 0.5f, ey = (float)dy / len * 0.5f;
+        float x0 = (float)a->x - ex, y0 = (float)a->y - ey, x1 = (float)b->x + ex, y1 = (float)b->y + ey;
+        mark_blocks((a->x < b->x ? a->x : b->x) - 1, (a->y < b->y ? a->y : b->y) - 1,
+            (a->x > b->x ? a->x : b->x) + 1, (a->y > b->y ? a->y : b->y) + 1, 1);
+        begin(&q, 6);
+        put(&q, x0 + nx, y0 + ny, 0, 0, a->r, a->g, a->b);
+        put(&q, x1 + nx, y1 + ny, 0, 0, b->r, b->g, b->b);
+        put(&q, x0 - nx, y0 - ny, 0, 0, a->r, a->g, a->b);
+        put(&q, x1 + nx, y1 + ny, 0, 0, b->r, b->g, b->b);
+        put(&q, x1 - nx, y1 - ny, 0, 0, b->r, b->g, b->b);
+        put(&q, x0 - nx, y0 - ny, 0, 0, a->r, a->g, a->b);
+        return;
+    }
     for (int i = 0; i <= steps; ++i) { /* gpu.c draw_line's pixels */
         int x = steps ? a->x + (dx * i + (dx >= 0 ? steps / 2 : -steps / 2)) / steps : a->x;
         int y = steps ? a->y + (dy * i + (dy >= 0 ? steps / 2 : -steps / 2)) / steps : a->y;

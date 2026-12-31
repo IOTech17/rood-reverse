@@ -9,6 +9,7 @@
 #include "pc_gpu.h"
 #include "pc_gpu_gl.h"
 #include "pc_hud.h"
+#include "pc_letters.h"
 #include "pc_gte.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
@@ -276,6 +277,8 @@ static void usage(const char* argv0)
         "                     floors and walls, which stay clearer in the distance\n"
         "  --steady-textures  textures follow the 3D surfaces exactly: no bending, no jitter\n"
         "                     (with --gl or --vulkan)\n"
+        "  --smooth-text      letters, text boxes and lines at the picture's resolution\n"
+        "                     (with --gl or --vulkan, above --scale 1)\n"
         "  --aspect W:H       picture shape, e.g. 16:9 (3D shows more of the world; default 4:3)\n"
         "  --hud-4-3          with --aspect and --gl: the HUD, menus, text boxes, the title\n"
         "                     and movies keep their 4:3 shape\n"
@@ -710,6 +713,7 @@ static void apply_settings(const PcSettings* s)
     pc_gpu_gl_filter = s->textureFilter;
     pc_gpu_gl_aniso = s->anisotropy > 1 ? s->anisotropy : 1;
     pc_steady_on = s->steadyTextures;
+    pc_letters_on = s->smoothText;
     pc_gpu_dither_enabled = s->dither;
     pc_aspect_w = s->aspectW;
     pc_aspect_h = s->aspectH;
@@ -878,6 +882,8 @@ int main(int argc, char** argv)
             }
         } else if (strcmp(argv[i], "--steady-textures") == 0) {
             pc_steady_on = 1;
+        } else if (strcmp(argv[i], "--smooth-text") == 0) {
+            pc_letters_on = 1;
         } else if (strcmp(argv[i], "--hud-4-3") == 0) {
             pc_hud_on = 1;
         } else if (strcmp(argv[i], "--gl-exact") == 0 || strcmp(argv[i], "--ps1-colours") == 0) {
