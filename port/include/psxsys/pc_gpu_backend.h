@@ -23,7 +23,7 @@ typedef struct {
 #define PC_GPU_BATCH_MAX (3 * 8192)
 
 /* The state a batch of triangles is drawn with: blend (-1 opaque, 0-3 a
- * mode), twoPass (a textured semi-transparent batch: its opaque texels,
+ * mode, 4 the screen blur), twoPass (a textured semi-transparent batch: its opaque texels,
  * then its translucent ones), texture window, drawing area. */
 typedef struct {
     int blend, twoPass;

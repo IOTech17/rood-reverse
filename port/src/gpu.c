@@ -248,8 +248,22 @@ void pc_hud(const void* nextPrim, int x)
     pc_hud_x = x;
 }
 
+/* The screen blur's packets this frame. The game lays a drawing of the scene
+ * over the picture three times, two PS1 pixels apart: finer pixels show three
+ * outlines. The renderer draws them as one smooth blur instead. */
+static PC_HOST uintptr_t blurFrom, blurTo;
+static PC_HOST int blurDrawn;
+
+void pc_gpu_blur(const void* from, const void* to)
+{
+    blurFrom = (uintptr_t)from;
+    blurTo = (uintptr_t)to;
+    blurDrawn = 0;
+}
+
 void pc_hud_drawn(void)
 {
+    blurFrom = blurTo = 0;
     hudCount = 0;
     pc_hud_x = -1;
 }
@@ -463,7 +477,7 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     g->clipY1 = st.clipY1;
     g->setMask = st.setMask;
     g->checkMask = st.checkMask;
-    g->steady = 0;
+    g->steady = g->blur = 0;
     g->tileU = g->tileV = 0;
     g->hud = hudAt >= 0;
     g->hudSpan = 0;
@@ -903,6 +917,14 @@ static int exec_rect(const uint32_t* w, int avail)
     if (pc_gpu_gl_on) {
         PcGlPrim g;
         gl_prim(&p, &g);
+        if ((uintptr_t)w >= blurFrom && (uintptr_t)w < blurTo && pc_gpu_gl_blurs()) {
+            if (!blurDrawn) {
+                blurDrawn = 1;
+                g.texPageX = 704;
+                pc_gpu_gl_blur(&g, st.offsetX, st.offsetY);
+            }
+            return k;
+        }
         if (!p.textured || st.texDepth == 2) { /* 2: the picture behind, copied (fading rows) */
             hud_span(&g);
         }

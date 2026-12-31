@@ -72,6 +72,10 @@ extern int pc_gpu_wire_on;
 void pc_gpu_wire_frame(void);
 const int16_t* pc_gpu_wire_edges(int* count);
 
+/* The game built its screen blur: the packets from..to (gpu_gl.c draws them as
+ * one). */
+void pc_gpu_blur(const void* from, const void* to);
+
 /* Executes `words` 32-bit words of GP0 commands (one OT packet body). */
 void pc_gpu_exec(const uint32_t* words, int count);
 

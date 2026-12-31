@@ -30,6 +30,10 @@ void setScreenBlurDepth(int arg0)
     }
 }
 
+#ifdef PLATFORM_PC
+void pc_gpu_blur(const void* from, const void* to); /* port/include/psxsys/pc_gpu.h */
+#endif
+
 /** Draws the blur: the screen is redrawn over itself, shifted by 2 pixels. */
 void drawScreenBlur(void)
 {
@@ -40,6 +44,9 @@ void drawScreenBlur(void)
     int y;
     u_long* temp_s4;
     u_long* var_t2;
+#ifdef PLATFORM_PC
+    void* blurFrom = vs_scratch.nextPrim;
+#endif
 
     temp_s4 = vs_scratch.depthOt;
 
@@ -97,6 +104,10 @@ void drawScreenBlur(void)
             }
         }
     }
+
+#ifdef PLATFORM_PC
+    pc_gpu_blur(blurFrom, vs_scratch.nextPrim);
+#endif
 
     var_s0 = screenEffects->blurDepth - 3;
     var_t2 = vs_scratch.nextPrim;

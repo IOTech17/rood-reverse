@@ -32,6 +32,7 @@
 #include "pc_gl.h"
 #include "pc_gpu_backend.h"
 #include "pc_gpu.h"
+#include "pc_gte.h"
 #include "pc_hud.h"
 #include "pc_platform.h"
 #include "pc_texpack.h"
@@ -461,7 +462,31 @@ static const char* const drawFs =
     "        total += textureGrad(repTex, p + along * (float(i) - float(n - 1) * 0.5) / size, along / size, across / size);\n"
     "    return total / float(n);\n"
     "}\n"
+    /* The screen blur (pc_gpu_blur). The game lays the drawing over the
+     * picture at 0, 0 (colour x 0.75), at -2, -2 (half of that, half of what
+     * is there) and at 2, 2 (a quarter of it, added). Here each of the three
+     * is the average of the 2 x 2 PS1 pixels around its place, so that they
+     * join: the same strength, no outlines side by side. The drawing's mask
+     * bit is set where something is drawn: it is how much of a pixel is
+     * covered, and the colours are weighted with it already. */
+    "vec4 layer(vec2 p) {\n"
+    "    vec4 total = vec4(0.0);\n"
+    "    for (int k = 0; k < 16; ++k) {\n"
+    "        vec2 o = (vec2(float(k & 3), float(k >> 2)) - 1.5) * 0.5;\n"
+    "        o.x *= float(fPage.z) / 256.0;\n"
+    "        vec2 at = clamp(p + o, vec2(0.0), vec2(319.99, 223.99));\n"
+    "        total += texelFetch(hires, ivec2((vec2(fPage.xy) + at) * float(scaleI)), 0);\n"
+    "    }\n"
+    "    return total / 16.0;\n"
+    "}\n"
+    "vec4 blurred(vec2 p) {\n"
+    "    vec2 d = vec2(2.0 * float(fPage.z) / 256.0, 2.0);\n"
+    "    vec4 a = layer(p), b = layer(p + d), c = layer(p - d);\n"
+    "    vec3 sum = a.rgb * 0.75 * (1.0 - 0.5 * b.a) + b.rgb * 0.375 + c.rgb * 0.1875;\n"
+    "    return vec4(sum, (1.0 - a.a) * (1.0 - 0.5 * b.a));\n"
+    "}\n"
     "void main() {\n"
+    "    if ((fInfo.y & 8u) != 0u) { outColour = blurred(uvq.xy + 0.5); return; }\n"
     "    vec3 dX = dFdx(uvq), dY = dFdy(uvq), c = col;\n" /* before any discard: for the pack's mipmaps */
     "    vec2 uv = uvq.xy, duvX = dX.xy, duvY = dY.xy;\n"
     "    bool persp = (fInfo.y & 4u) != 0u;\n"
@@ -488,6 +513,13 @@ static const char* const drawFs =
     "        int px = int(fPage.x), py = int(fPage.y) + t.y;\n"
     "        uint i;\n"
     "        uint w = word(ivec2(uvN), i);\n"
+    /* Drawn VRAM at the target's resolution: which texels are transparent
+     * or translucent too, or the edges keep the PS1's steps. */
+    "        vec4 drawn = fInfo.x == 2u ? texelFetch(hires, ivec2((vec2(fPage.xy) + uv + 0.5) * float(scaleI)), 0) : vec4(0.0);\n"
+    "        if (fInfo.x == 2u && scaleI > 1) {\n"
+    "            uvec3 five = uvec3(drawn.rgb * 255.0 + 0.5) >> 3;\n"
+    "            w = five.r | five.g << 5 | five.b << 10 | (drawn.a >= 0.5 ? 32768u : 0u);\n"
+    "        }\n"
     "        vec3 t8 = rgb8(w);\n"
     "        if ((smoothTex & 15) != 0 && fInfo.x == 1u) {\n"
     "            int n = smoothed(uv, duvX, duvY);\n"
@@ -514,7 +546,7 @@ static const char* const drawFs =
     "            }\n"
     "            t8 = floor(c8 * (248.0 / 255.0) + 0.5);\n" /* the native scale: 5 bits x 8 */
     "        }\n"
-    "        if (fInfo.x == 2u) t8 = floor(texelFetch(hires, ivec2((vec2(fPage.xy) + uv + 0.5) * float(scaleI)), 0).rgb * 255.0 + 0.5);\n"
+    "        if (fInfo.x == 2u) t8 = floor(drawn.rgb * 255.0 + 0.5);\n"
     "        c = (fInfo.y & 1u) != 0u ? t8 : min(floor(t8 * c / 128.0), vec3(255.0));\n"
     "        mask |= stp;\n"
     "    }\n"
@@ -765,6 +797,10 @@ static void set_blend(int mode)
         gl_BlendEquationSeparate(GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD);
         gl_BlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
         break;
+    case 4: /* the screen blur: alpha is what stays of the picture, whose mask bit stays */
+        gl_BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        gl_BlendFuncSeparate(GL_ONE, GL_SRC_ALPHA, GL_ZERO, GL_ONE);
+        break;
     default:
         gl_BlendColor(0.25f, 0.25f, 0.25f, 1.0f);
         gl_BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
@@ -932,7 +968,7 @@ static void refresh_textures(const PcGlPrim* p)
 static void begin(const PcGlPrim* p, int verts)
 {
     int blend = p->semi ? p->blendMode : -1;
-    int twoPass = p->semi && p->textured;
+    int twoPass = p->semi && p->textured && !p->blur;
     int texWin[4] = { p->texWinMaskX, p->texWinMaskY, p->texWinOffX, p->texWinOffY };
     int clip[4] = { p->clipX0, p->clipY0, p->clipX1, p->clipY1 };
     unsigned rep = p->textured >= 3 ? primTex : 0, pal = p->textured == 4 ? primPal : 0;
@@ -978,7 +1014,7 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     o->page[2] = (uint16_t)p->clutX;
     o->page[3] = (uint16_t)p->clutY;
     o->info[0] = (uint16_t)p->textured;
-    o->info[1] = (uint16_t)(p->raw | (p->hud ? 2 : 0));
+    o->info[1] = (uint16_t)(p->raw | (p->hud ? 2 : 0) | (p->blur ? 8 : 0));
     o->info[2] = (uint16_t)p->texDepth;
     o->info[3] = (uint16_t)p->setMask;
     if (p->textured >= 3) {
@@ -1153,6 +1189,21 @@ void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h)
         }
         box(p, a->x, a->y, w, h, a->u, a->v, a->r, a->g, a->b);
     }
+}
+
+int pc_gpu_gl_blurs(void) { return scale > 1 && !exactColours; }
+
+void pc_gpu_gl_blur(const PcGlPrim* p, int x, int y)
+{
+    PcGlPrim q = *p;
+    int src[4] = { p->texPageX, p->texPageY, p->texPageX + 319, p->texPageY + 223 };
+    hires_source(&q, src);
+    q.blur = q.semi = 1;
+    q.blendMode = 4;
+    q.clutX = 256 * 4 * pc_aspect_h / (3 * pc_aspect_w); /* as wide as high in a wide picture */
+    set_box(0, 0, 319, 223);
+    mark_blocks(x, y, x + 319, y + 223, 1);
+    box(&q, x, y, 320, 224, 0, 0, 128, 128, 128);
 }
 
 void pc_gpu_gl_line(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b)

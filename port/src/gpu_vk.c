@@ -56,7 +56,7 @@ enum {
     SLOT_BYTES = 16 << 20, /* vertices and uploads of one command buffer */
     SETS_MAX = 1024,       /* texture pack images changed in one command buffer */
     PACK_MAX = 4096,
-    PIPE_MASK = 15, /* after the 5 blends x 3 stencil uses */
+    PIPE_MASK = 18, /* after the 6 blends x 3 stencil uses */
     PIPE_COPY,
     PIPE_MOVE,
     PIPE_PICTURE,
@@ -755,6 +755,11 @@ static int make_pipeline(int which, VkShaderModule vert, VkShaderModule frag)
         at.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         at.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
         at.alphaBlendOp = VK_BLEND_OP_ADD;
+        if (mode == 4) { /* the screen blur, as the GL end's */
+            at.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            at.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            at.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        }
     }
     cb.attachmentCount = 1;
     cb.pAttachments = &at;
