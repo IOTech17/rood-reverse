@@ -1,0 +1,11 @@
+The start of this file is the AppImage launcher (type2-runtime, release
+20251108, https://github.com/AppImage/type2-runtime), used unchanged. It
+contains:
+
+  the launcher itself   https://github.com/AppImage/type2-runtime/blob/main/LICENSE
+  musl libc             https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT
+  squashfuse 0.5.2      https://github.com/vasi/squashfuse/blob/master/LICENSE
+  libfuse               GNU LGPL 2.1: launcher-libfuse-LGPL-2.1.txt
+                        (source: https://github.com/libfuse/libfuse)
+  libzstd               launcher-zstd.txt
+  zlib                  zlib1g.txt
