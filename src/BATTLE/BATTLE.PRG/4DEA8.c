@@ -38,6 +38,8 @@
 
 #ifdef PLATFORM_PC
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity); /* port/include/psxsys/pc_mods.h */
+void pc_steady_zoom(int whole, double exact); /* port/include/psxsys/pc_steady.h */
+void pc_steady_roll(int whole, double exact);
 #endif
 #undef VS_4DEA8_INCLUDE
 
@@ -5287,6 +5289,12 @@ static void stepAngleTween(AngleTween* tween)
         tween->start
         + ((tween->delta * evaluateEasing(tween->ease, tween->elapsed, tween->duration))
             >> 0xC);
+#ifdef PLATFORM_PC
+    if (tween == &scriptCamera->roll) {
+        pc_steady_roll(tween->value, tween->start
+            + tween->delta * (double)evaluateEasing(tween->ease, tween->elapsed, tween->duration) / ONE);
+    }
+#endif
 
     if (tween->elapsed >= tween->duration) {
         tween->duration = 0;
@@ -5694,6 +5702,11 @@ static void stepProjectionTween(ProjectionTween* tween)
     CAMERA_SCRATCH->i1 = evaluateEasing(tween->ease, tween->elapsed, tween->duration);
 
     tween->value = tween->start + ((tween->delta * CAMERA_SCRATCH->i1) >> 0xC);
+#ifdef PLATFORM_PC
+    if (tween == &scriptCamera->projectionDistance) {
+        pc_steady_zoom(tween->value, tween->start + tween->delta * (double)CAMERA_SCRATCH->i1 / ONE);
+    }
+#endif
 
     if (tween->elapsed == tween->duration) {
         tween->duration = 0;

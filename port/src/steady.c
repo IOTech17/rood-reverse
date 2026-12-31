@@ -244,21 +244,105 @@ static void cross(const double a[3], const double b[3], double out[3])
     }
 }
 
-void pc_steady_view(const void* m, const int* position, const int* lookAt, int roll, int scale)
+PC_HOST int pc_steady_zoom_whole;
+PC_HOST double pc_steady_zoom_exact;
+static PC_HOST int rollWhole, orbitAt[3], orbitFrom[3];
+static PC_HOST double rollExact, orbitWay[3];
+
+void pc_steady_zoom(int whole, double exact)
+{
+    pc_steady_zoom_whole = whole;
+    pc_steady_zoom_exact = exact;
+}
+
+void pc_steady_roll(int whole, double exact)
+{
+    rollWhole = whole;
+    rollExact = exact;
+}
+
+void pc_steady_orbit(const int* at, const int* from, int yaw, int pitch, int distance)
+{
+    double y = yaw * 3.14159265358979 / 2048.0, p = pitch * 3.14159265358979 / 2048.0;
+    memcpy(orbitAt, at, sizeof orbitAt);
+    memcpy(orbitFrom, from, sizeof orbitFrom);
+    orbitWay[0] = sin(y) * cos(p);
+    orbitWay[1] = sin(p);
+    orbitWay[2] = cos(y) * cos(p);
+    for (int i = 0; distance < 0 && i < 3; ++i) {
+        orbitWay[i] = -orbitWay[i];
+    }
+}
+
+static double exact_roll(int roll)
+{
+    return (roll == rollWhole ? rollExact : roll) * 3.14159265358979 / 2048.0;
+}
+
+/* at, turned to the exact direction if the game rounded it from its angles.
+ * The distance stays: VectorNormal's is up to 0.3 % longer than asked. */
+static void orbit(const int* at, const int* from, double out[3])
+{
+    int known = memcmp(at, orbitAt, sizeof orbitAt) == 0 && memcmp(from, orbitFrom, sizeof orbitFrom) == 0, i;
+    double to[3], length, along = 0;
+    for (i = 0; i < 3; ++i) {
+        out[i] = at[i];
+        to[i] = (double)at[i] - from[i];
+        along += to[i] * orbitWay[i];
+    }
+    length = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    for (i = 0; known && along > length * 0.9999 && i < 3; ++i) {
+        out[i] = from[i] + orbitWay[i] * length;
+    }
+}
+
+static PC_HOST double sky[2], lookYaw, lookPitch;
+
+void pc_steady_sky_scroll(int x, int y, int yaw, int pitch, int turnX, int turnY, int offsetX, int offsetY)
+{
+    double left = remainder(lookYaw - yaw, 4096.0), up = remainder(lookPitch - pitch, 4096.0);
+    if (!(fabs(left) < 2.0 && fabs(up) < 2.0)) {
+        left = up = 0; /* the sky's own angles */
+    }
+    sky[0] = (yaw + left) * turnX / 4096.0 - offsetX - x;
+    sky[1] = offsetY - (pitch + up) * turnY / 4096.0 - y;
+}
+
+void pc_steady_sky(const void* cmd, const short xy[4][2], int x, int y, int roll)
+{
+    double c = cos(exact_roll(roll)), s = sin(exact_roll(roll));
+    PcSteady v[4];
+    int i;
+    for (i = 0; i < 4; ++i) {
+        double at[2] = { x + (i & 1) * 32 + sky[0], y + (i >> 1) * 32 - sky[1] };
+        v[i].sxy = (uint32_t)(uint16_t)xy[i][1] << 16 | (uint16_t)xy[i][0];
+        v[i].x = (float)(c * at[0] - s * at[1]);
+        v[i].y = (float)(s * at[0] + c * at[1]);
+        v[i].q = 1.0f;
+    }
+    pc_steady_poly(cmd, &v[0], &v[1], &v[2], &v[3]);
+}
+
+void pc_steady_view(const void* m, const int* wholePosition, const int* wholeLookAt, int roll, int scale)
 {
     static const double vertical[3] = { 0, 1, 0 };
     const MATRIX* used = m;
-    double c = cos(roll * 3.14159265358979 / 2048.0), s = sin(roll * 3.14159265358979 / 2048.0);
+    double c = cos(exact_roll(roll)), s = sin(exact_roll(roll)), position[3], lookAt[3];
     double axis[3][3], view[3][3], inverse[3][3], turn[3][3], move[3], det = 0, length = 0;
     int i, j, k;
     if (!pc_steady_on) {
         return;
     }
+    orbit(wholePosition, wholeLookAt, position);
+    orbit(wholeLookAt, wholePosition, lookAt);
+    lookYaw = atan2(position[0] - lookAt[0], position[2] - lookAt[2]) * 2048.0 / 3.14159265358979;
+    lookPitch = atan2(position[1] - lookAt[1], hypot(position[0] - lookAt[0], position[2] - lookAt[2])) * 2048.0
+              / 3.14159265358979;
     memset(pc_steady_turn, 0, sizeof pc_steady_turn);
     memset(pc_steady_move, 0, sizeof pc_steady_move);
     for (i = 0; i < 3; ++i) {
         pc_steady_turn[i][i] = 1.0f;
-        axis[2][i] = (i == 0 ? 1.0 : -1.0) * ((double)position[i] - lookAt[i]);
+        axis[2][i] = (i == 0 ? 1.0 : -1.0) * (position[i] - lookAt[i]);
         length += axis[2][i] * axis[2][i];
     }
     for (i = 0; i < 3; ++i) {

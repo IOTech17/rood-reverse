@@ -459,6 +459,10 @@ void setBackgroundOffset(int arg0, int arg1)
     backgroundOffsetY = arg1;
 }
 
+#ifdef PLATFORM_PC
+void pc_steady_sky(const void* cmd, const short xy[4][2], int x, int y, int roll); /* port/include/psxsys/pc_steady.h */
+#endif
+
 void renderBackground(BackgroundLayout* arg0, int arg1, int arg2, int arg3)
 {
     void* buffer = VS_SCRATCH->nextPrim;
@@ -497,6 +501,13 @@ void renderBackground(BackgroundLayout* arg0, int arg1, int arg2, int arg3)
                 (screenY + sinStep) / ONE, (screenX - sinStep) / ONE,
                 (screenY + cosStep) / ONE, (screenX + cosStep - sinStep) / ONE,
                 (screenY + sinStep + cosStep) / ONE);
+#ifdef PLATFORM_PC
+            {
+                short at[4][2] = { { prim->x0, prim->y0 }, { prim->x1, prim->y1 },
+                    { prim->x2, prim->y2 }, { prim->x3, prim->y3 } };
+                pc_steady_sky(&prim->r0, at, x, y, VS_SCRATCH->camera.angles.vz);
+            }
+#endif
             setRGB0(prim, tile->colors[0].r, tile->colors[0].g, tile->colors[0].b);
             setRGB1(prim, tile->colors[1].r, tile->colors[1].g, tile->colors[1].b);
             setRGB2(prim, tile->colors[2].r, tile->colors[2].g, tile->colors[2].b);

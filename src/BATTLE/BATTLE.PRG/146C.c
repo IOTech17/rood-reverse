@@ -327,6 +327,9 @@ int pc_editor_camera(int* position, int* lookAt); /* port/include/psxsys/pc_edit
 int pc_editor_spawns(int zone, int room, const void* list, int count, void* out);
 void pc_steady_view(const void* m, const int* position, const int* lookAt, int roll,
     int scale); /* port/include/psxsys/pc_steady.h */
+void pc_steady_sky_scroll(int x, int y, int yaw, int pitch, int turnX, int turnY,
+    int offsetX, int offsetY);
+void pc_steady_orbit(const int* at, const int* from, int yaw, int pitch, int distance);
 int pc_mod_size(unsigned int lba);                           /* port/include/psxsys/pc_mods.h */
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
 int pc_room_reload_take(void);
@@ -8181,6 +8184,10 @@ void computeSphericalOffset(
     outPosition->vx = (outPosition->vx * angles->distance) + basePosition->vx;
     outPosition->vz = (outPosition->vz * angles->distance) + basePosition->vz;
     outPosition->vy = (outPosition->vy * angles->distance) + basePosition->vy;
+#ifdef PLATFORM_PC
+    pc_steady_orbit((int*)outPosition, (int*)basePosition, angles->yaw, angles->pitch,
+        angles->distance);
+#endif
 }
 
 void setCameraPositionFromAngles(SphericalValues* spherical)
@@ -8202,6 +8209,10 @@ void setCameraLookAtFromAngles(SphericalValues* spherical)
                                 + vs_scratch.camera.position.vz;
     vs_scratch.camera.lookAt.vy = (vs_scratch.camera.lookAt.vy * spherical->distance)
                                 + vs_scratch.camera.position.vy;
+#ifdef PLATFORM_PC
+    pc_steady_orbit((int*)&vs_scratch.camera.lookAt, (int*)&vs_scratch.camera.position,
+        spherical->yaw, spherical->pitch, -spherical->distance);
+#endif
 }
 
 void getCameraPosition(VECTOR* outPosition)
@@ -17848,6 +17859,11 @@ void func_8008EC48(VECTOR* arg0)
                   - backgroundOffsetX;
             int y = (VS_SCRATCH->camera.angles.vx * backgroundParallaxY) / ONE;
             y = backgroundOffsetY - y;
+#ifdef PLATFORM_PC
+            pc_steady_sky_scroll(x, y, VS_SCRATCH->camera.angles.vy,
+                VS_SCRATCH->camera.angles.vx, backgroundParallaxX, backgroundParallaxY,
+                backgroundOffsetX, backgroundOffsetY);
+#endif
             renderBackground(backgroundLayout, x, y, backgroundTexturePage);
         }
     } else if (D_800F1DC6 != 0) {

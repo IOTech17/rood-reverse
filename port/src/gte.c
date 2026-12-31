@@ -211,7 +211,7 @@ static void keep_exact(int v)
     }
     /* The GTE enlarges at most (almost) twice: what is nearer than H / 2 is
      * drawn as if it were there, and scenes are staged with that. */
-    q = at[2] * 2.0 > h ? h / at[2] : 131071.0 / 65536.0;
+    q = at[2] * 2.0 > h ? ((int)h == pc_steady_zoom_whole ? pc_steady_zoom_exact : h) / at[2] : 131071.0 / 65536.0;
     o->sxy = D[14];
     o->q = (float)q;
     o->y = (float)(at[1] * q + (int32_t)C[25] / 65536.0);

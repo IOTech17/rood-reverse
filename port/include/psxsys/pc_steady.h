@@ -59,13 +59,28 @@ void pc_steady_root(const void* m, const void* camera, const short* position, co
 /* The joint of the points projected next; NULL: none. */
 void pc_steady_joint_use(const void* m);
 
+/* What the game rounded before that, used while the whole values are still the
+ * ones given: a zoom's distance to the screen and a roll on their way in a
+ * scene, and a camera at an angle and a distance from a point (at = from +
+ * distance * direction; angles 4096 = a turn; distance < 0: looking from it). */
+void pc_steady_zoom(int whole, double exact);
+void pc_steady_roll(int whole, double exact);
+void pc_steady_orbit(const int* at, const int* from, int yaw, int pitch, int distance);
 /* The game rounds the camera's place and direction to whole units and its
  * view to 1/4096. m: the view just built from position and lookAt (world
  * units * 4096), roll (4096 = a turn) and scale (4096 = 1), as
  * vs_battle_updateViewMatrix does. All exact corners are then moved from
  * that view to the unrounded one, by the same small turn and shift. */
 void pc_steady_view(const void* m, const int* position, const int* lookAt, int roll, int scale);
+/* The cloudy sky is a picture that slides a pixel for each 4096th of a turn.
+ * scroll: x, y, the place the game rounded, from its angles (yaw, pitch), the
+ * pixels in a turn and an offset; then each tile's polygon, at x, y before
+ * the roll. */
+void pc_steady_sky_scroll(int x, int y, int yaw, int pitch, int turnX, int turnY, int offsetX, int offsetY);
+void pc_steady_sky(const void* cmd, const short xy[4][2], int x, int y, int roll);
 extern float pc_steady_turn[3][3], pc_steady_move[3];
+extern int pc_steady_zoom_whole;
+extern double pc_steady_zoom_exact;
 
 /* steady.c <-> gte.c: the last result (MAC1-3) with the part cut off,
  * and what to add to the points projected next. */
