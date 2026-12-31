@@ -7,6 +7,7 @@
 #include "psx_types.h"
 #include <libgte.h>
 
+#include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,7 +109,7 @@ typedef struct {
     float cut[3];
 } Joint;
 
-#define JOINTS 16384 /* by address / 32, a MATRIX */
+#define JOINTS 65536 /* by address / 32, a MATRIX: the PS1's 2 MB */
 
 static PC_HOST Joint* joints;
 
@@ -128,7 +129,7 @@ static const Joint* joint_find(const void* m)
     return j->at == (uint32_t)(uintptr_t)m && memcmp(j->t, ((const MATRIX*)m)->t, sizeof j->t) == 0 ? j : NULL;
 }
 
-void pc_steady_joint(const void* m, const void* parent)
+static void record(const void* m, const void* parent, float average)
 {
     const Joint* from;
     Joint j;
@@ -139,10 +140,27 @@ void pc_steady_joint(const void* m, const void* parent)
     from = joint_find(parent);
     j.at = (uint32_t)(uintptr_t)m;
     pc_steady_last(j.t, j.cut);
-    for (i = 0; from != NULL && i < 3; ++i) {
-        j.cut[i] += from->cut[i];
+    for (i = 0; i < 3; ++i) {
+        if (j.cut[i] != 0.0f) { /* 0: nothing to cut, so no average either */
+            j.cut[i] -= average;
+        }
+        if (from != NULL) {
+            j.cut[i] += from->cut[i];
+        }
     }
     *joint(m) = j;
+}
+
+/* >> cuts half a unit on average: that much stays, the scenes are staged
+ * with it. */
+void pc_steady_joint(const void* m, const void* parent)
+{
+    record(m, parent, 0.5f);
+}
+
+void pc_steady_object(const void* m)
+{
+    record(m, NULL, 0.0f);
 }
 
 void pc_steady_joint_copy(const void* m, const void* from)
@@ -162,5 +180,76 @@ void pc_steady_joint_use(const void* m)
         memcpy(pc_steady_shift, j->cut, sizeof pc_steady_shift);
     } else {
         memset(pc_steady_shift, 0, sizeof pc_steady_shift);
+    }
+}
+
+PC_HOST float pc_steady_turn[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, pc_steady_move[3];
+
+static void cross(const double a[3], const double b[3], double out[3])
+{
+    double length;
+    int i;
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+    length = sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+    for (i = 0; i < 3; ++i) {
+        out[i] /= length;
+    }
+}
+
+void pc_steady_view(const void* m, const int* position, const int* lookAt, int roll, int scale)
+{
+    static const double vertical[3] = { 0, 1, 0 };
+    const MATRIX* used = m;
+    double c = cos(roll * 3.14159265358979 / 2048.0), s = sin(roll * 3.14159265358979 / 2048.0);
+    double axis[3][3], view[3][3], inverse[3][3], turn[3][3], move[3], det = 0, length = 0;
+    int i, j, k;
+    if (!pc_steady_on) {
+        return;
+    }
+    memset(pc_steady_turn, 0, sizeof pc_steady_turn);
+    memset(pc_steady_move, 0, sizeof pc_steady_move);
+    for (i = 0; i < 3; ++i) {
+        pc_steady_turn[i][i] = 1.0f;
+        axis[2][i] = (i == 0 ? 1.0 : -1.0) * ((double)position[i] - lookAt[i]);
+        length += axis[2][i] * axis[2][i];
+    }
+    for (i = 0; i < 3; ++i) {
+        axis[2][i] /= sqrt(length);
+    }
+    cross(axis[2], vertical, axis[0]);
+    cross(axis[0], axis[2], axis[1]);
+    for (j = 0; j < 3; ++j) {
+        double sign = j == 0 ? -1.0 : 1.0, x = axis[0][j] * sign * 9.0 / 8.0, y = axis[1][j] * sign;
+        view[0][j] = (c * x - s * y) * scale / 4096.0;
+        view[1][j] = (s * x + c * y) * scale / 4096.0;
+        view[2][j] = axis[2][j] * sign * scale / 4096.0;
+    }
+    for (i = 0; i < 3; ++i) {
+        for (j = 0; j < 3; ++j) {
+            int a = (j + 1) % 3, b = (j + 2) % 3, d = (i + 1) % 3, e = (i + 2) % 3;
+            inverse[i][j] = ((double)used->m[a][d] * used->m[b][e] - (double)used->m[a][e] * used->m[b][d]) / 16777216.0;
+        }
+        det += inverse[i][0] * used->m[0][i] / 4096.0;
+    }
+    for (i = 0; i < 3; ++i) {
+        move[i] = 0;
+        for (j = 0; j < 3; ++j) {
+            turn[i][j] = 0;
+            for (k = 0; k < 3; ++k) {
+                turn[i][j] += view[i][k] * inverse[k][j] / det; /* view = turn * used */
+            }
+            if (!(fabs(turn[i][j] - (i == j)) < 0.01)) {
+                return; /* looking straight up or down: the view as it is */
+            }
+            move[i] -= view[i][j] * position[j] / 4096.0 + turn[i][j] * used->t[j];
+        }
+    }
+    for (i = 0; i < 3; ++i) {
+        for (j = 0; j < 3; ++j) {
+            pc_steady_turn[i][j] = (float)turn[i][j];
+        }
+        pc_steady_move[i] = (float)move[i];
     }
 }

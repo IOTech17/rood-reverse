@@ -325,6 +325,8 @@ D_800F19CC_t* D_800F19CC;
 #ifdef PLATFORM_PC
 int pc_editor_camera(int* position, int* lookAt); /* port/include/psxsys/pc_editor.h */
 int pc_editor_spawns(int zone, int room, const void* list, int count, void* out);
+void pc_steady_view(const void* m, const int* position, const int* lookAt, int roll,
+    int scale); /* port/include/psxsys/pc_steady.h */
 int pc_mod_size(unsigned int lba);                           /* port/include/psxsys/pc_mods.h */
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
 int pc_room_reload_take(void);
@@ -8285,6 +8287,8 @@ void vs_battle_updateViewMatrix(void)
     scratch->viewMatrix.t[1] = scratch->viewMatrix.t[1] * scratch->camera.farClip / ONE;
     scratch->viewMatrix.t[2] = scratch->viewMatrix.t[2] * scratch->camera.farClip / ONE;
 #ifdef PLATFORM_PC
+    pc_steady_view(&scratch->viewMatrix, (int*)&scratch->camera.position,
+        (int*)&scratch->camera.lookAt, scratch->camera.angles.vz, scratch->camera.farClip);
     if (pcFreeCamera) {
         scratch->camera.position = pcGamePosition;
         scratch->camera.lookAt = pcGameLookAt;

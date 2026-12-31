@@ -20,6 +20,8 @@
 #else
 #define pc_steady_get(out, n)
 #define pc_steady_poly(cmd, a, b, c, d)
+#define pc_steady_object(m)
+#define pc_steady_joint_use(m)
 #endif
 
 typedef struct {
@@ -809,10 +811,12 @@ void func_8009723C(void* arg0, int arg1)
 
         SetRotMatrix(&obj->matrix);
         SetTransMatrix(&obj->matrix);
+        pc_steady_joint_use(&obj->matrix);
         mesh = (const MeshHeader*)((u_char*)arg0 + obj->meshOffset);
         func_80097388(&ctx, mesh, vertexScale, subdivLevel, arg1);
     }
 
+    pc_steady_joint_use(NULL);
     VS_SCRATCH->nextPrim = ctx.nextPrim;
 }
 
@@ -957,6 +961,7 @@ void func_800983F8(void* arg0)
             SetTransMatrix(&tempMatrix);
             setVector(&pos, obj->pos[0], obj->pos[1], obj->pos[2]);
             rotTrans(&pos, &trans);
+            pc_steady_object(&obj->matrix);
             obj->matrix.t[0] = trans.vx;
             obj->matrix.t[1] = trans.vy;
             obj->matrix.t[2] = trans.vz;
@@ -984,6 +989,7 @@ void func_800985AC(VECTOR* pos, VECTOR* rot, MATRIX* out)
     func_800989B8(&VS_SCRATCH->viewMatrix, out);
     setVector(&translation, pos->vx, pos->vy, pos->vz);
     rotTrans(&translation, &trans);
+    pc_steady_object(out);
     out->t[0] = trans.vx;
     out->t[1] = trans.vy;
     out->t[2] = trans.vz;

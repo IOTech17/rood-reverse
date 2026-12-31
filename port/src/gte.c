@@ -193,7 +193,7 @@ PC_HOST float pc_steady_shift[3];
 
 static void keep_exact(int v)
 {
-    double h = C[26] & 0xFFFF, at[3], q;
+    double h = C[26] & 0xFFFF, in_view[3], at[3], q;
     int32_t in[3];
     PcSteady* o = &steady[2];
     int r;
@@ -201,9 +201,13 @@ static void keep_exact(int v)
     steady[1] = steady[2];
     vec(v, in);
     for (r = 0; r < 3; ++r) {
-        at[r] = (int32_t)C[5 + r]
+        in_view[r] = (int32_t)C[5 + r]
               + ((double)mat(0, r, 0) * in[0] + (double)mat(0, r, 1) * in[1] + (double)mat(0, r, 2) * in[2]) / 4096.0
               + pc_steady_shift[r];
+    }
+    for (r = 0; r < 3; ++r) {
+        at[r] = pc_steady_turn[r][0] * in_view[0] + pc_steady_turn[r][1] * in_view[1] + pc_steady_turn[r][2] * in_view[2]
+              + pc_steady_move[r];
     }
     /* The GTE enlarges at most (almost) twice: what is nearer than H / 2 is
      * drawn as if it were there, and scenes are staged with that. */
@@ -229,9 +233,7 @@ void pc_steady_last(int32_t t[3], float cut[3])
     int r;
     for (r = 0; r < 3; ++r) {
         t[r] = (int32_t)D[25 + r];
-        /* >> cuts half a unit on average, unless there is nothing to cut:
-         * that much stays, the scenes are staged with it. */
-        cut[r] = lost[r] != 0.0f ? lost[r] - 0.5f : 0.0f;
+        cut[r] = lost[r];
     }
 }
 

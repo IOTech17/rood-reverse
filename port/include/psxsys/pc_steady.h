@@ -36,13 +36,23 @@ void pc_steady_face_poly(const void* cmd, int n, uint32_t s0, uint32_t s1, uint3
  * camera's). The cut part is kept by the matrix's address and used only while
  * its translation is the one recorded. */
 void pc_steady_joint(const void* m, const void* parent);
+/* The same for a room object, which has no parent. */
+void pc_steady_object(const void* m);
 /* m is a copy of the joint from. */
 void pc_steady_joint_copy(const void* m, const void* from);
 /* The joint of the points projected next; NULL: none. */
 void pc_steady_joint_use(const void* m);
 
-/* steady.c <-> gte.c: the last result (MAC1-3) with the part cut off (less
- * its average), and what to add to the points projected next. */
+/* The game rounds the camera's place and direction to whole units and its
+ * view to 1/4096. m: the view just built from position and lookAt (world
+ * units * 4096), roll (4096 = a turn) and scale (4096 = 1), as
+ * vs_battle_updateViewMatrix does. All exact corners are then moved from
+ * that view to the unrounded one, by the same small turn and shift. */
+void pc_steady_view(const void* m, const int* position, const int* lookAt, int roll, int scale);
+extern float pc_steady_turn[3][3], pc_steady_move[3];
+
+/* steady.c <-> gte.c: the last result (MAC1-3) with the part cut off,
+ * and what to add to the points projected next. */
 void pc_steady_last(int32_t t[3], float cut[3]);
 extern float pc_steady_shift[3];
 
