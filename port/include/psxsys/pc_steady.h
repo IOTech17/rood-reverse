@@ -36,7 +36,11 @@ void pc_steady_face_poly(const void* cmd, int n, uint32_t s0, uint32_t s1, uint3
  * camera's). The cut part is kept by the matrix's address and used only while
  * its translation is the one recorded. */
 void pc_steady_joint(const void* m, const void* parent);
-/* The same for a room object, which has no parent. */
+/* m placed a second time in a frame, a few units aside (the light edge scenes
+ * give a character is a flat copy behind it): keeps the first one's cut, so
+ * that the two stay as many whole units apart as on the PS1. */
+void pc_steady_joint_again(const void* m);
+/* The same as pc_steady_joint for a room object, which has no parent. */
 void pc_steady_object(const void* m);
 /* m is a copy of the joint from. */
 void pc_steady_joint_copy(const void* m, const void* from);

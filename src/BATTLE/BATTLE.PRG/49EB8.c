@@ -61,7 +61,12 @@ void func_800B28A8(D_800F4538_t* actor, MATRIX* camera, int mode)
     *(long long*)&scratch->position = *(long long*)&scratch->offset;
     gte_ldv0(VS_SCRATCH_AT(SVECTOR*, 0x3A8));
     gte_rtv0tr2();
-    pc_steady_joint(&actor->bones[0], NULL);
+#ifdef PLATFORM_PC
+    if (mode == 1) {
+        pc_steady_joint_again(&actor->bones[0]);
+    } else
+#endif
+        pc_steady_joint(&actor->bones[0], NULL);
     setVector(&scratch->rotation, actor->unk704.unk0[0].vx >> 1,
         actor->unk704.unk0[0].vy >> 1, actor->unk704.unk0[0].vz >> 1);
     gte_stlvnl(VS_SCRATCH_AT(MATRIX*, 0x3C0)->t);

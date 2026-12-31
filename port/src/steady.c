@@ -158,6 +158,14 @@ void pc_steady_joint(const void* m, const void* parent)
     record(m, parent, 0.5f);
 }
 
+void pc_steady_joint_again(const void* m)
+{
+    float cut[3];
+    if (pc_steady_on && joints != NULL && joint(m)->at == (uint32_t)(uintptr_t)m) {
+        pc_steady_last(joint(m)->t, cut);
+    }
+}
+
 void pc_steady_object(const void* m)
 {
     record(m, NULL, 0.0f);
