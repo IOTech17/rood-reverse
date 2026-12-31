@@ -24,6 +24,7 @@
 #define pc_steady_vertices(first, n)
 #define pc_steady_face(i0, i1, i2, i3)
 #define pc_steady_face_poly(cmd, n, s0, s1, s2, s3)
+#define pc_steady_joint_use(m)
 #endif
 
 #define MAX_OTZ 1984
@@ -807,6 +808,7 @@ int func_800B3A68(void* entity, MATRIX* bones, UNUSED int nearClip, void* model)
 
         gte_SetRotMatrix(bone);
         gte_SetTransMatrix(bone);
+        pc_steady_joint_use(bone);
 
         // The original prefetches 3 vertices ahead and uses rtpt on a 2-vertex tail;
         // each group also transforms at least one vertex even if endVertex <= index.
@@ -881,6 +883,7 @@ int func_800B3A68(void* entity, MATRIX* bones, UNUSED int nearClip, void* model)
         ++groups;
     } while (--groupCount != 0);
 
+    pc_steady_joint_use(NULL);
     return visibleMask;
 }
 

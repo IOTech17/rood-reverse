@@ -11,6 +11,13 @@
 #include "vs_inline_c.h"
 #include <inline_c.h>
 
+#ifdef PLATFORM_PC
+#include "pc_steady.h"
+#else
+#define pc_steady_joint(m, parent)
+#define pc_steady_joint_copy(m, from)
+#endif
+
 void func_800B1A68(D_800F45E0_t* object, MATRIX* camera)
 {
     D_1F80035C_t* scratch = VS_SCRATCH_AT(D_1F80035C_t*, 0x35C);
@@ -24,6 +31,7 @@ void func_800B1A68(D_800F45E0_t* object, MATRIX* camera)
         scratch->offset.vz);
     gte_ldv0(&scratch->position);
     gte_rtv0tr2();
+    pc_steady_joint(&object->bones[0], NULL);
     attachment = object->unk16C.actorId;
 
     if (attachment >= 4) {
@@ -44,6 +52,7 @@ void func_800B1A68(D_800F45E0_t* object, MATRIX* camera)
             (anchors[0].vy + anchors[1].vy) / 2, (anchors[0].vz + anchors[1].vz) / 2);
         gte_ldv0(&scratch->position);
         gte_rtv0tr2();
+        pc_steady_joint(&object->bones[0], NULL);
         setVector(&scratch->rotation, object->unk10C.vx + object->unk0.unk24,
             object->unk10C.vy + object->unk0.facing,
             object->unk10C.vz + object->unk0.unk28);
@@ -95,6 +104,7 @@ composed:
 
     *(D_800F2458.bones + 1) = scratch->matrix;
     object->bones[1] = scratch->matrix;
+    pc_steady_joint_copy(&object->bones[1], &object->bones[0]);
 
     if (!object->unk0.visible
         || !func_800B3A68(
@@ -158,6 +168,7 @@ void func_800B217C(vs_WepModels* weapon, MATRIX* source)
 
     *D_800F2458.bones = scratch->matrix;
     weapon->unk20[0] = scratch->matrix;
+    pc_steady_joint_copy(&weapon->unk20[0], source);
     scratch->position.vx = scratch->position.vy = 0;
 
     for (i = 1; i < weapon->nBones; ++i) {
@@ -169,6 +180,7 @@ void func_800B217C(vs_WepModels* weapon, MATRIX* source)
         setVector(&scratch->position, -scratch->model->skeleton[parentBone].length, 0, 0);
         gte_ldv0(&scratch->position);
         gte_rtv0tr2();
+        pc_steady_joint(&weapon->unk20[i], scratch->parent);
         scratch->rotation.vx = weapon->unkBoneInfo[i].vx;
         scratch->rotation.vy = weapon->unkBoneInfo[i].vy;
         scratch->rotation.vz = weapon->unkBoneInfo[i].vz;

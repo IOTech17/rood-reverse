@@ -4,6 +4,9 @@
 #include "pc_platform.h"
 #include "pc_steady.h"
 
+#include "psx_types.h"
+#include <libgte.h>
+
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,4 +100,67 @@ int pc_steady_find(const uint32_t* cmd, int n, const uint32_t* xy, PcSteady* out
     }
     memcpy(out, r->v, (size_t)n * sizeof *out);
     return 1;
+}
+
+typedef struct {
+    uint32_t at; /* the matrix's address */
+    int32_t t[3];
+    float cut[3];
+} Joint;
+
+#define JOINTS 16384 /* by address / 32, a MATRIX */
+
+static PC_HOST Joint* joints;
+
+static Joint* joint(const void* m)
+{
+    return &joints[(uint32_t)(uintptr_t)m / 32 % JOINTS];
+}
+
+/* m's record, or NULL if its translation is no longer that one. */
+static const Joint* joint_find(const void* m)
+{
+    const Joint* j;
+    if (m == NULL || joints == NULL) {
+        return NULL;
+    }
+    j = joint(m);
+    return j->at == (uint32_t)(uintptr_t)m && memcmp(j->t, ((const MATRIX*)m)->t, sizeof j->t) == 0 ? j : NULL;
+}
+
+void pc_steady_joint(const void* m, const void* parent)
+{
+    const Joint* from;
+    Joint j;
+    int i;
+    if (!pc_steady_on || (joints == NULL && (joints = calloc(JOINTS, sizeof *joints)) == NULL)) {
+        return;
+    }
+    from = joint_find(parent);
+    j.at = (uint32_t)(uintptr_t)m;
+    pc_steady_last(j.t, j.cut);
+    for (i = 0; from != NULL && i < 3; ++i) {
+        j.cut[i] += from->cut[i];
+    }
+    *joint(m) = j;
+}
+
+void pc_steady_joint_copy(const void* m, const void* from)
+{
+    const Joint* j = pc_steady_on ? joint_find(from) : NULL;
+    if (j != NULL) {
+        Joint copy = *j;
+        copy.at = (uint32_t)(uintptr_t)m;
+        *joint(m) = copy;
+    }
+}
+
+void pc_steady_joint_use(const void* m)
+{
+    const Joint* j = pc_steady_on ? joint_find(m) : NULL;
+    if (j != NULL) {
+        memcpy(pc_steady_shift, j->cut, sizeof pc_steady_shift);
+    } else {
+        memset(pc_steady_shift, 0, sizeof pc_steady_shift);
+    }
 }

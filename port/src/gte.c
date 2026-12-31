@@ -134,6 +134,9 @@ static void set_mac_ir(int64_t m1, int64_t m2, int64_t m3, int sf, int lm)
     D[11] = (uint32_t)clampi((int32_t)D[27], lo, 0x7FFF);
 }
 
+/* --steady-textures: what the last multiplication's >> 12 cut off. */
+static PC_HOST float lost[3];
+
 void pc_gte_mvmva(int sf, int lm, int mx, int v, int cv)
 {
     int32_t in[3];
@@ -153,6 +156,11 @@ void pc_gte_mvmva(int sf, int lm, int mx, int v, int cv)
              + (int64_t)mat(mx, r, 2) * in[2];
     }
     set_mac_ir(m[0], m[1], m[2], sf, lm);
+    if (pc_steady_on) {
+        for (r = 0; r < 3; ++r) {
+            lost[r] = (float)(m[r] & 4095) / 4096.0f;
+        }
+    }
 }
 
 static void push_sz(uint32_t z)
@@ -181,6 +189,7 @@ static void push_rgb(int32_t r, int32_t g, int32_t b)
 /* --steady-textures: the results of the last three projections before their
  * rounding, beside the SXY registers. */
 static PC_HOST PcSteady steady[3];
+PC_HOST float pc_steady_shift[3];
 
 static void keep_exact(int v)
 {
@@ -193,7 +202,8 @@ static void keep_exact(int v)
     vec(v, in);
     for (r = 0; r < 3; ++r) {
         at[r] = (int32_t)C[5 + r]
-              + ((double)mat(0, r, 0) * in[0] + (double)mat(0, r, 1) * in[1] + (double)mat(0, r, 2) * in[2]) / 4096.0;
+              + ((double)mat(0, r, 0) * in[0] + (double)mat(0, r, 1) * in[1] + (double)mat(0, r, 2) * in[2]) / 4096.0
+              + pc_steady_shift[r];
     }
     /* The GTE enlarges at most (almost) twice: what is nearer than H / 2 is
      * drawn as if it were there, and scenes are staged with that. */
@@ -211,6 +221,17 @@ void pc_steady_get(PcSteady* out, int n)
 {
     if (pc_steady_on) {
         memcpy(out, &steady[3 - n], (size_t)n * sizeof *out);
+    }
+}
+
+void pc_steady_last(int32_t t[3], float cut[3])
+{
+    int r;
+    for (r = 0; r < 3; ++r) {
+        t[r] = (int32_t)D[25 + r];
+        /* >> cuts half a unit on average, unless there is nothing to cut:
+         * that much stays, the scenes are staged with it. */
+        cut[r] = lost[r] != 0.0f ? lost[r] - 0.5f : 0.0f;
     }
 }
 

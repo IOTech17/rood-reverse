@@ -30,6 +30,22 @@ void pc_steady_vertices(int first, int n);
 void pc_steady_face(unsigned i0, unsigned i1, unsigned i2, unsigned i3);
 void pc_steady_face_poly(const void* cmd, int n, uint32_t s0, uint32_t s1, uint32_t s2, uint32_t s3);
 
+/* Models hang on joints, each placed from its parent's and cut to a whole
+ * unit: the further down the chain, the further off. m: a joint's matrix,
+ * whose translation is the GTE's last result, from parent's (NULL: from the
+ * camera's). The cut part is kept by the matrix's address and used only while
+ * its translation is the one recorded. */
+void pc_steady_joint(const void* m, const void* parent);
+/* m is a copy of the joint from. */
+void pc_steady_joint_copy(const void* m, const void* from);
+/* The joint of the points projected next; NULL: none. */
+void pc_steady_joint_use(const void* m);
+
+/* steady.c <-> gte.c: the last result (MAC1-3) with the part cut off (less
+ * its average), and what to add to the points projected next. */
+void pc_steady_last(int32_t t[3], float cut[3]);
+extern float pc_steady_shift[3];
+
 /* gpu.c: the corners recorded for the polygon at cmd; 0 if there are none
  * or its places (xy) are others. */
 int pc_steady_find(const uint32_t* cmd, int n, const uint32_t* xy, PcSteady* out);
