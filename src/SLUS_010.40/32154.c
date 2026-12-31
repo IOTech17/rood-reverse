@@ -98,6 +98,10 @@ static MATRIX* multiplyMatrix3x3(MATRIX* m0, MATRIX* m1, MATRIX* out)
     int i;
     int j;
 
+    // The original multiplies on the GTE and leaves m0 as its rotation matrix, which
+    // some callers use next (the sky's position in func_80098648).
+    gte_SetRotMatrix(m0);
+
     for (i = 0; i < 3; ++i) {
         for (j = 0; j < 3; ++j) {
             int p0 = m0->m[i][0] * m1->m[0][j];
