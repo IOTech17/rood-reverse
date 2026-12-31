@@ -27,6 +27,8 @@ bool fromGame = true; // take the game's camera at the next frame
 float pos[3];
 float yaw, pitch; // radians: yaw 0 looks along +z, pitch > 0 looks up
 bool looking;     // right mouse button held over the Game panel
+float gameEye[3], gameLook[3]; // the game's camera at its last view
+bool gameSeen;
 bool followSelected; // QA: VS_EDITOR_CAMERA=selected
 
 const float kOne = 4096.0f; // the game's camera vectors are world units * ONE
@@ -54,6 +56,18 @@ bool camera_moved()
     bool moved = (on && fromGame) || memcmp(last, now, sizeof now) != 0;
     memcpy(last, now, sizeof now);
     return moved;
+}
+
+bool camera_view(int eye[3], int look[3])
+{
+    float d[3];
+    dir(d);
+    bool free = on && !fromGame;
+    for (int k = 0; k < 3; ++k) {
+        eye[k] = (int)lrintf(free ? pos[k] : gameEye[k]);
+        look[k] = (int)lrintf(free ? pos[k] + d[k] * 1024.0f : gameLook[k]);
+    }
+    return free || gameSeen;
 }
 
 void camera_test(const char* e)
@@ -152,6 +166,11 @@ void camera_test_setup()
 extern "C" PC_EDITOR_API int pc_editor_camera(int* position, int* lookAt)
 {
     using namespace ed;
+    for (int k = 0; k < 3; ++k) {
+        gameEye[k] = (float)position[k] / kOne;
+        gameLook[k] = (float)lookAt[k] / kOne;
+    }
+    gameSeen = true;
     if (!on || !pc_editor_is_open()) {
         return 0;
     }

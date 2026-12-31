@@ -71,6 +71,9 @@ void preview_dirty();
 // m, t (vs_scratch.viewMatrix) and ctrl (GTE 24..26).
 bool preview_view(int16_t m[9], int32_t t[3], uint32_t ctrl[3]);
 bool camera_moved(); // since the last call
+// Where the view is and a point it looks at, 1024 units ahead: the free
+// camera's, or the game's. False before the game made a view.
+bool camera_view(int eye[3], int look[3]);
 void camera_test(const char* xyzyp);
 void edits_undo();
 void edits_redo();
@@ -210,6 +213,7 @@ void script_remove(const ScriptPlace& p, const std::string& command, bool on);
 std::vector<ScriptAdded> script_added(const ScriptPlace& p); // the commands added before the one at p.at
 void script_add(const ScriptPlace& p, const std::string& command, const std::map<std::string, int>& settings);
 void script_added_set(int step, const std::string& key, int v);
+int script_added_move(int step, int by); // -1 before, 1 after the next one there; its new number
 std::vector<int> scripts_new(long zone, long room);
 void script_new(long zone, long room, int script, bool on); // off: with all that was added to it
 bool trigger_removed(long zone, long room, int i);
@@ -218,6 +222,7 @@ std::vector<TriggerAdded> triggers_added(long zone, long room);
 void trigger_add(long zone, long room, const std::string& json); // the recipe's form (scripttool.py)
 void change_drop(int step);
 bool ashley_tile(int* x, int* z);
+bool ashley_at(int at[3]); // world position
 // Shared with the other windows (builder.cpp): a shell-quoted string, the
 // path of a port/tools script next to modbuild.py ("" if not found), and the
 // room Ashley is in.
@@ -248,6 +253,8 @@ void scripts_draw(const PcEditorHost& host, ImVec2 origin, ImVec2 size, int game
 extern const char* const kScripts;
 // QA (builder.cpp tokens scriptset:, scripttext:): false while the room is read.
 bool scripts_test_edit(const char* token);
+// A command's plain name, from its name in recipes (that, if not known).
+std::string script_title(const std::string& name);
 // QA: moves actor i to a game-picture point as a drag would.
 bool markers_test_move(const PcEditorHost& host, int actor, float sx, float sy);
 

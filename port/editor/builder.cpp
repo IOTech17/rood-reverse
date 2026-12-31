@@ -1100,21 +1100,6 @@ int fromZone = 9, fromRoom = 0;
 char fromObjects[64] = "";
 char modelPath[512] = "";
 
-bool ashley_at(int at[3])
-{
-    std::vector<SceneObject> s;
-    scene_collect(s);
-    for (const SceneObject& o : s) {
-        if (o.kind == SK_ACTOR && o.label == "Ashley") {
-            at[0] = o.x;
-            at[1] = o.y;
-            at[2] = o.z;
-            return true;
-        }
-    }
-    return false;
-}
-
 bool current_room(long* z, long* r) { return read_num("vs_battle_spawnPoint.zndId", z) && read_num("vs_battle_spawnPoint.mpdId", r); }
 
 std::vector<int> parse_list(const char* s)
@@ -1340,7 +1325,7 @@ std::string step_text(const Step& s)
         if (s.kind == "script-new") {
             out = "new " + out;
         } else if (s.kind == "script-remove") {
-            snprintf(b, sizeof b, ", remove %s at %04x", s.command.c_str(), s.scriptAt);
+            snprintf(b, sizeof b, ", remove \"%s\" at %04x", script_title(s.command).c_str(), s.scriptAt);
             out += b;
         } else if (s.kind == "script-text") {
             out += ", text " + std::to_string(s.scriptAt) + ": " + s.text;
@@ -1348,7 +1333,7 @@ std::string step_text(const Step& s)
                 c = (unsigned char)c < 0x20 ? ' ' : c;
             }
         } else {
-            out += (s.kind == "script-add" ? ", add " : ", ") + s.command + (s.settings.empty() ? "" : ":");
+            out += (s.kind == "script-add" ? ", add \"" : ", \"") + script_title(s.command) + "\"" + (s.settings.empty() ? "" : ":");
             for (const auto& v : s.settings) {
                 out += " " + v.first + " " + std::to_string(v.second);
             }
@@ -2061,6 +2046,20 @@ void script_added_set(int step, const std::string& key, int v)
     dirty = true;
 }
 
+int script_added_move(int step, int by)
+{
+    const Step a = steps[step];
+    for (int i = step + by; i >= 0 && i < (int)steps.size(); i += by) {
+        const Step& s = steps[i];
+        if (s.kind == a.kind && s.zone == a.zone && s.room == a.room && s.script == a.script && s.scriptAt == a.scriptAt) {
+            std::swap(steps[step], steps[i]);
+            dirty = true;
+            return i;
+        }
+    }
+    return step;
+}
+
 std::vector<int> scripts_new(long zone, long room)
 {
     std::vector<int> out;
@@ -2129,6 +2128,21 @@ void trigger_add(long zone, long room, const std::string& json)
 }
 
 void change_drop(int step) { drop_step(&steps[step]); }
+
+bool ashley_at(int at[3])
+{
+    std::vector<SceneObject> s;
+    scene_collect(s);
+    for (const SceneObject& o : s) {
+        if (o.kind == SK_ACTOR && o.label == "Ashley") {
+            at[0] = o.x;
+            at[1] = o.y;
+            at[2] = o.z;
+            return true;
+        }
+    }
+    return false;
+}
 
 bool ashley_tile(int* x, int* z)
 {

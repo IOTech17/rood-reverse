@@ -52,8 +52,9 @@ folder without its `game` subfolder.
 The **Scripts** window (under the Game panel) lists the room's triggers
 and scripts: what starts each one, its conditions, and its commands.
 Trigger tiles are drawn over the Game panel; the selected one is yellow.
-You can change the settings of commands for sounds, music, effects and
-animations, the size and place of text boxes, and the texts:
+You can change the settings of commands for actors, the camera, tests and
+jumps, sounds, music, effects and animations, the size and place of text
+boxes, and the texts:
 
 - **Chart** tab: the script as a flow chart, from what starts it to its
   end, with a box for each run of commands and a line for each way it can
@@ -61,7 +62,7 @@ animations, the size and place of text boxes, and the texts:
   time). Click a command to change it, as in the Commands tab; the mod's
   changes are in yellow. Drag with the right or middle button to move the
   chart, Ctrl + wheel to zoom.
-- **Commands** tab: pick a kind in the list (sound, music, ...), click a
+- **Commands** tab: pick a kind in the list (*Actors*, *Camera*, ...), click a
   command and change its settings. Orange means changed; *Undo* brings the
   game's own value back.
 - **Texts** tab: write your own words. Keep the codes at the start, such as
@@ -75,6 +76,25 @@ animations, the size and place of text boxes, and the texts:
 - **Add a command before this one** puts a command before the selected one.
   **Add a message** adds a box with a new text and all the commands it
   needs; write its words under *Texts*.
+- **Actors**: *Move an actor to a point* walks an actor there (*relative* 1:
+  so far from where the actor is); *Wait for an actor* lets the script go on
+  when the move is done. The arrow next to *Actor* lists those in the room;
+  *Take Ashley's place* fills in where he stands.
+- **Camera**: the camera looks from its place at its *view point*. Turn on
+  the *Free camera* (Display window), find a good view and press **Add this
+  view**: the scene is seen from there. To glide to a second view, add *Next
+  view point* and *Next camera place* there, then *View point: move
+  straight* and *Camera: move straight*, then *Wait for the camera*. The
+  camera goes back to Ashley when the script ends.
+- **Tests and jumps**: *If a story flag...* runs what comes after it only if
+  the test holds; *Else go on at* says where the script goes on otherwise.
+  An added test skips what you add after it at the same place. For more, add
+  *A mark* where the script has to go on and pick it in the test, or in a
+  *Jump ahead*. A jump only goes ahead, and cannot leave or enter a part
+  that runs beside the script or a scene Start can skip. The game's own
+  tests and jumps can lead elsewhere too.
+- **Earlier** and **Later** move an added command among those added at the
+  same place.
 - **New script** makes an empty script. **Make a trigger** says what starts
   it: Ashley steps on tiles, or presses Cross facing a tile. *Once per
   visit* lets it run again only after he left the room. A step trigger
@@ -151,15 +171,30 @@ To build a mod from a terminal:
     the game's own script; `command` must be the command found there.
     `scripttool.py dump ZONE/ROOM` lists both, with the settings' names
     and values.
+  - Tests and jumps have a setting `to`: the place where they go on (for a
+    test, if it does not hold; for `ifSwitch`, if it does). It has to come
+    after them.
   - `{"script": 0, "text": 0, "to": "|!0||f32|My words"}` replaces a text.
     The game's letters, digits and common signs can be used; `\n` starts a
     new line. The number after the script's last text adds one.
   - `{"script": 0, "at": 16, "command": "playSound", "remove": true}`
-    removes a command. For one without a name in the dump, `command` is its
-    number, such as `"0x23"`.
+    removes a command. `command` can also be its number, such as `"0x65"`
+    (for one without a name in the dump, the only way).
   - `{"script": 0, "before": 16, "add": "playSound", "set": {"sound": 5}}`
     adds a command before the one at that place. Several at the same place
     keep the recipe's order. Settings left out get a usual value.
+  - An added `ifFlag`, `ifFlags` or `jump` without `to` skips the rest of
+    what is added at its place. `"to": -1` leads to an added `mark` with
+    number 1, `-2` to mark 2:
+
+    ```json
+    {"script": 3, "before": 16, "add": "ifFlag", "set": {"flag": 700, "test": 2, "value": 0, "to": -1}},
+    {"script": 3, "before": 16, "add": "moveActor", "set": {"relative": 1, "x": 256, "frames": 40}},
+    {"script": 3, "before": 16, "add": "waitActor"},
+    {"script": 3, "before": 16, "add": "mark", "set": {"number": 1}}
+    ```
+
+    `test` is 0 `<=`, 1 `>=`, 2 `=`, 3 `!=`, 4 `<`, 5 `>`, 6 has a bit of.
   - `{"script": 3, "new": true}` makes an empty script with a free number
     (0 to 15). Its end is at 16, so commands go `"before": 16`.
   - Places are always those of the game's own script, whatever else the
@@ -189,9 +224,10 @@ build stops with a message if the zone has no room left.
 - `clear` guesses which heights a piece made. Where it guesses wrong,
   paint the walk map by hand (Floor tab).
 - Copies between zones take texture space in the target zone.
-- Scripts: 33 kinds of command can be added (sound, music, effects,
-  animations, text boxes, waits, story flags). Moves of actors and the
-  camera, jumps and conditions cannot be added yet.
+- Scripts: 76 kinds of command can be added. Loops, parts that run beside
+  the script and scenes Start can skip cannot be added, nor new actors: a
+  script moves those the room already has.
+- Actors move in a straight line, through walls and over gaps.
 - A room's entry script, texts included, can be at most 6144 bytes. The
   build stops with a message above that.
 - A room holds up to 16 triggered scripts, 32767 bytes together, and 15

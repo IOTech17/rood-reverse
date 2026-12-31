@@ -11,12 +11,15 @@
         K id name|args             its conditions (args hex, "-" for none)
         S label                    a script
         C offset op name args      its commands (op -1: not a command)
+        N title                    the command in plain words
+        R around                   the parts and skippable scenes around it: a
+                                   jump leads to a command with the same ones
         E name group               an editable command: its name in recipes
         F key value min max label  its settings
         Q text                     a command that steers the script, in words
         W target label             where it can go on (-1: nowhere)
         X index text               the script's texts (JSON strings)
-        A name group               a command that can be added, then its settings (F)
+        A name group               a command that can be added, then N and F
 
 The command set comes from the decompilation (src/BATTLE/BATTLE.PRG/
 4DEA8.c: opcodeLengths, normalOpcodeTable), so this file holds no game
@@ -68,10 +71,11 @@ CONDITIONS = {1: (3, "player on tile"), 2: (5, "player in rectangle"), 3: (4, "f
 # Command -> (name in recipes, group, settings). The names are fixed here, not
 # taken from the decompilation, so a rename there never breaks a shared mod.
 # A setting: (key, byte (1 = the first after the command), type, min, max,
-# label); type u8, s8, u16, or (shift, bits) for a part of a byte. What the
-# bytes mean: the comment above each command in 4DEA8.c.
+# label); type u8, s8, u16, s16, s15 (an s16 without its lowest bit), flag and
+# flag2 (story flags of a test), or (shift, bits) for a part of a byte. What
+# the bytes mean: the comment above each command in 4DEA8.c.
 
-_ACTOR = ("actor", 1, "u16", 0, 65535, "Actor")
+_ACTOR = ("actor", 1, "u16", 0, 65535, "Actor (0 Ashley, 4097 on the room's)")
 _GROUP = ("group", 1, "u8", 0, 5, "Group (1 general, 2 rain, 3 loaded file)")
 _BLEND = "Blend frames"
 _BANK = "Animation set (0 own, 1 event, 2 own from 100)"
@@ -149,6 +153,113 @@ EDITABLE = {
     0xAA: ("actorTrail", "effect", [("on", 1, "u8", 0, 1, "1 start, 0 stop"), ("actor", 2, "u16", 0, 65535, "Actor"),
                                     ("bone", 4, "u8", 0, 255, "Bone")]),
 }
+
+# Moves of actors and the camera. A tile is 128 units, y is negative upwards.
+_TURN = "(256 a turn)"
+_OVER = "Over frames (0 at once, 255 usual speed)"
+_EASE = "0 even, 1 slows down, 2 both, 3 speeds up"
+
+
+def _xyz(at, what=""):
+    return [(k, at + 2 * i, "s16", -32768, 32767, what + n) for i, (k, n) in enumerate(
+        (("x", "x (128 a tile)"), ("y", "y (negative is up)"), ("z", "z (128 a tile)")))]
+
+
+def _place(y):
+    return [_ACTOR, ("relative", 3, (0, 1), 0, 1, "0 a place in the room, 1 from where the actor is"),
+            ("x", 3, "s15", -16384, 16383, "x (128 a tile)"), ("y", 5, "s16", -32768, 32767, y),
+            ("z", 7, "s16", -32768, 32767, "z (128 a tile)")]
+
+
+def _tile(at=3):
+    return [("x", at, "u8", 0, 255, "Tile x"), ("level", at + 1, "u8", 0, 255, "Level (0 the floor)"),
+            ("z", at + 2, "u8", 0, 255, "Tile z")]
+
+
+EDITABLE.update({
+    0x23: ("setActorFlags", "actor", [_ACTOR, ("enabled", 3, (0, 1), 0, 1, "1 in the scene"),
+                                      ("visible", 3, (1, 1), 0, 1, "1 seen, 0 hidden"),
+                                      ("frozen", 3, (2, 1), 0, 1, "1 stands frozen")]),
+    0x25: ("moveActorToTile", "actor", [_ACTOR] + _tile() + [
+        ("facing", 6, "u8", 0, 255, "Facing " + _TURN), ("frames", 7, "u8", 0, 255, _OVER),
+        ("turnFrames", 8, "u8", 0, 255, "Turn, " + _OVER.lower())]),
+    0x26: ("moveActor", "actor", _place("y (negative is up, -32768 the ground)") + [
+        ("facing", 9, "u8", 0, 255, "Facing (256 a turn, 255 the way it goes)"), ("frames", 10, "u8", 0, 255, _OVER),
+        ("turnFrames", 11, "u8", 0, 255, "Turn, " + _OVER.lower())]),
+    0x27: ("slideActorToTile", "actor", [_ACTOR] + _tile() + [("frames", 6, "u8", 0, 255, _OVER)]),
+    0x28: ("slideActor", "actor", _place("y (negative is up)") + [("frames", 9, "u8", 0, 255, _OVER)]),
+    0x2B: ("turnActor", "actor", [_ACTOR, ("facing", 3, "u8", 0, 255, "Facing " + _TURN),
+                                  ("way", 4, "s8", -1, 1, "0 the short way, 1 or -1 one way round"),
+                                  ("frames", 5, "u8", 0, 255, _OVER)]),
+    0x2C: ("turnActorToActor", "actor", [_ACTOR, ("target", 3, "u16", 0, 65535, "Towards actor"),
+                                         ("frames", 5, "u8", 0, 255, _OVER)]),
+    0x2D: ("turnActorToTile", "actor", [_ACTOR] + _tile() + [("frames", 6, "u8", 0, 255, _OVER)]),
+    0x2E: ("scaleActor", "actor", [_ACTOR] + [(k, at, "s16", -32768, 32767, "Size in %s (4096 normal)" % k)
+                                              for k, at in (("x", 3), ("y", 5), ("z", 7))]
+           + [("frames", 9, "u8", 0, 255, "Over frames")]),
+    0x2F: ("removeActor", "actor", [_ACTOR]),
+    0x30: ("waitActor", "actor", [_ACTOR, ("until", 3, "u16", 0, 65535,
+                                           "Until done: 8 moving, 16 turning, 128 animation (add them up)")]),
+    0x31: ("tintActor", "actor", [_ACTOR] + [(k, at, "u8", 0, 255, k.capitalize() + " (128 normal; all 0: the room's light)")
+                                             for k, at in (("red", 3), ("green", 4), ("blue", 5))]),
+    0x33: ("rotateActor", "actor", [_ACTOR, ("relative", 3, "u8", 0, 255, "0 to these angles, 1 by them")]
+           + [(k, at, "s16", -32768, 32767, "Turn about %s (4096 a turn)" % k) for k, at in (("x", 4), ("y", 6), ("z", 8))]
+           + [("frames", 10, "u8", 0, 255, _OVER)]),
+    0x38: ("lookAtActor", "actor", [_ACTOR, ("target", 3, "u16", 0, 65535, "Head towards actor (8192 no more)"),
+                                    ("speed", 5, "u8", 0, 255, "Speed (0 at once)")]),
+    0x39: ("lookAtPoint", "actor", [_ACTOR] + _xyz(3) + [("speed", 9, "u8", 0, 255, "Speed (0 at once)")]),
+    0x3F: ("drawWeapon", "actor", [_ACTOR, ("mode", 3, "u8", 0, 2, "0 sheathe, 1 draw, 2 the other way")]),
+    0x71: ("fadeActor", "actor", [_ACTOR, ("mode", 3, "u8", 0, 2, "1 out, 2 in")]),
+    0xE0: ("waitCamera", "camera", [("until", 1, "u8", 0, 255,
+                                     "Until done: 1 view point, 2 camera, 4 roll, 8 zoom, 128 shake (add them up)")]),
+    0xE2: ("rollCamera", "camera", [("angle", 1, "s16", -32768, 32767, "Angle (4096 a turn)"),
+                                    ("easing", 3, (0, 4), 0, 7, _EASE), ("way", 3, (4, 4), 0, 15, "0 one way, 1 the short way, 2 the other"),
+                                    ("frames", 4, "u8", 0, 255, "Over frames (0 at once)")]),
+    0xE8: ("attachCamera", "camera", [("actor", 1, "u16", 0, 65535, "To actor (8192 let go)")]),
+    0xE9: ("cameraBack", "camera", [("facing", 1, "u8", 0, 255, "Behind Ashley: 0-7 in eighths of a turn, 255 as before"),
+                                    ("zoom", 2, "u8", 0, 2, "0 as before, 1 normal, 2 far")]),
+    0xEA: ("zoomCamera", "camera", [("zoom", 1, "u8", 0, 255, "Zoom (128 normal, more is closer)"),
+                                    ("easing", 2, "u8", 0, 7, _EASE), ("frames", 3, "u8", 0, 255, "Over frames (0 at once)")]),
+    0xEF: ("shakeCamera", "camera", [("count", 1, "u8", 0, 255, "Shakes"), ("strength", 2, "u8", 0, 255, "Strength (0 stop)"),
+                                     ("frames", 5, "u8", 0, 255, "Over frames")]),
+})
+for _base, _pre, _what in ((0xC0, "view", "View point"), (0xD0, "camera", "Camera")):
+    _frames = ("frames", 2, "u8", 0, 255, "Over frames")
+    _off = [("actor", 1, "u16", 0, 65535, "From actor (0 Ashley, 4097 on the room's)"),
+            ("part", 3, "u8", 0, 255, "253 its feet, 251 over its head, or a bone")] + _xyz(4, "Away by ")
+    EDITABLE.update({
+        _base: (_pre + "Point", "camera", _xyz(1)),
+        _base + 1: (_pre + "Cut", "camera", []),
+        _base + 2: (_pre + "Move", "camera", [("easing", 1, "u8", 0, 7, _EASE), _frames]),
+        _base + 3: (_pre + "Arc", "camera", [("easing", 1, "u8", 0, 7, _EASE), _frames]),
+        _base + 4: (_pre + "Orbit", "camera", [("way", 1, (0, 4), 0, 15, "0 the short way, 1 or 15 one way round"),
+                                               ("easing", 1, (4, 4), 0, 7, "Turn: " + _EASE),
+                                               ("easingHeight", 2, (4, 4), 0, 7, "Height: " + _EASE),
+                                               ("easingDistance", 2, (0, 4), 0, 7, "Distance: " + _EASE),
+                                               ("frames", 3, "u8", 0, 255, "Over frames")]),
+        _base + 7: (_pre + "PointByActor", "camera", _off),
+        _base + 8: (_pre + "FollowActor", "camera", _off + [("frames", 10, "u8", 0, 255, "For frames")]),
+        _base + 10: (_pre + "PointByActorFacing", "camera", _off),
+    })
+
+# Tests and jumps. Where one goes ("to") is no setting of its bytes: see
+# edit_event.
+_FLAG = ("flag", 1, "flag", 0, 1023, "Story flag")
+_VALUE = ("value", 3, "u8", 0, 255, "Value")
+EDITABLE.update({
+    0x40: ("ifFlag", "flow", [_FLAG, ("test", 1, (4, 4), 0, 6, "0 <=, 1 >=, 2 =, 3 !=, 4 <, 5 >, 6 has a bit of"), _VALUE]),
+    0x41: ("ifFlags", "flow", [_FLAG, ("test", 1, (4, 4), 0, 5, "0 <=, 1 >=, 2 =, 3 !=, 4 <, 5 >"),
+                               ("other", 2, "flag2", 0, 1023, "The other flag")]),
+    0x42: ("jumpElse", "flow", []),
+    0x44: ("mark", "flow", [("number", 1, "u8", 0, 255, "Number")]),
+    0x45: ("jump", "flow", []),
+    0x46: ("switchFlag", "flow", [("flag", 1, "u16", 0, 1023, "Story flag")]),
+    0x47: ("ifSwitch", "flow", [("value", 1, "u8", 0, 255, "Value")]),
+    0x49: ("setCounter", "flow", [("counter", 1, "u8", 0, 255, "Counter (255 for ever)"),
+                                  ("times", 2, "u8", 0, 255, "Times")]),
+})
+AIMED = {0x40, 0x41, 0x42, 0x45, 0x47}  # a recipe can say where they go on
+MARK = 0x44  # does nothing in the game; an added one is a place for added jumps
 SHOW_TEXT, TEXT_BOXES = 0x11, (0x10, 0x13)
 _BOX = ("box", 1, "u8", 0, 7, "Text box")
 EDITABLE[SHOW_TEXT] = ("showText", "text", [_BOX, ("text", 2, "u8", 0, 255, "Text"),
@@ -167,7 +278,15 @@ ADDABLE = {bytes.fromhex(h)[0]: bytes.fromhex(h) for h in (
     "1000040338660803022000", "11000001", "1200", "1400", "220010000008", "320010000008", "24001000807f00",
     "54001000", "800101807f", "81001000", "8201007f1e", "840100", "850001", "8601", "9b01000000", "9c0100801e",
     "8f017f1e1e", "900001", "9901", "92017f00", "937f1e", "94001e", "95001e", "96", "9d00", "9e",
-    "7710008000", "a001000010", "a900", "50704001", "f01e", "5eff2d", "5801")}
+    "7710008000", "a001000010", "a900", "50704001", "f01e", "5eff2d", "5801",
+    "2300004700", "250000000000800000", "260000010000000000" "ff1eff", "2700000000001e", "280000010000000000" "1e",
+    "2b000000001e", "2c000002101e", "2d00000000001e", "2e00000010001000101e", "2f0220", "300000080000",
+    "310000808080", "3300000100000004" "00001e", "380000022000", "39000000000000000000", "3f000001", "71022002",
+    "c0000000000000", "c1", "c2021e", "c3021e", "c420221e", "c70000fd0000000000" "00", "c80000fd0000000000001e",
+    "ca0000fd000000000000",
+    "d0000000000000", "d1", "d2021e", "d3021e", "d420221e", "d70000fd000000000000", "d80000fd0000000000001e",
+    "da0000fd000000000000", "e003", "e2000012" "1e00", "e80020", "e9ff00", "ea80021e", "ef0203930114",
+    "402000010000", "412000000000", "450000", "4401")}
 # Commands that steer the script (skipped parts, jumps, loops, parallel
 # parts, ends): the ones around them count on them, so none can be removed.
 FLOW = {0x0D, 0x0E, 0x0F, 0x40, 0x41, 0x42, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0xF4, 0xF5, 0xF6, 0xF7}
@@ -203,8 +322,12 @@ def get_setting(cmd, setting):
     _, at, kind = setting[:3]
     if kind == "u16":
         return cmd[at] | cmd[at + 1] << 8
+    if kind in ("s16", "s15"):
+        return struct.unpack_from("<h", cmd, at)[0] >> (kind == "s15")
     if kind == "flag":
         return (cmd[at] & 0xF) << 6 | cmd[at + 1] >> 2
+    if kind == "flag2":
+        return (cmd[at] & 3) << 8 | cmd[at + 1]
     if kind == "u8":
         return cmd[at]
     if kind == "s8":
@@ -218,6 +341,10 @@ def put_setting(cmd, setting, v):
         raise ValueError("%s is a number %d to %d, not %r" % (key, lo, hi, v))
     if kind == "u16":
         cmd[at], cmd[at + 1] = v & 0xFF, v >> 8
+    elif kind in ("s16", "s15"):
+        struct.pack_into("<h", cmd, at, v if kind == "s16" else v << 1 | cmd[at] & 1)
+    elif kind == "flag2":
+        cmd[at], cmd[at + 1] = cmd[at] & 0xFC | v >> 8, v & 0xFF
     elif kind == "flag":
         cmd[at] = cmd[at] & 0xF0 | v >> 6
         cmd[at + 1] = (v & 63) << 2 | cmd[at + 1] & 3
@@ -226,6 +353,230 @@ def put_setting(cmd, setting, v):
     else:
         mask = ((1 << kind[1]) - 1) << kind[0]
         cmd[at] = cmd[at] & ~mask & 0xFF | v << kind[0]
+
+
+# --- plain names --------------------------------------------------------------
+
+TITLES = {int(line[:2], 16): line[3:] for line in """\
+0A Wait for the event file
+0C Wait for the picture file
+0D Start can skip from here
+0E End of the part Start can skip
+0F End of what runs after a skip
+10 Open a text box
+11 Show a text
+12 Close a text box
+13 Open a text box by an actor
+14 Close a text box and wait
+15 Wait for a button
+16 Load a picture file
+17 Show a picture
+18 Move or fade a picture
+19 Remove the picture file
+1A Wait for the pictures
+1B Put a flag's number in the texts
+1C Let the player choose a text box
+1D How fast a text box opens
+1E Actor dies
+1F Note an actor's tile in flags
+20 Put an actor in the room
+21 Walk an actor to a tile
+22 Play an animation
+23 Show, hide or freeze an actor
+24 Set an actor's sound
+25 Move an actor to a tile
+26 Move an actor to a point
+27 Slide an actor to a tile
+28 Slide an actor to a point
+29 Attach an actor to another
+2A Walk an actor to a point
+2B Turn an actor
+2C Turn an actor to another
+2D Turn an actor to a tile
+2E Change an actor's size
+2F Take an actor away
+30 Wait for an actor
+31 Light an actor with a colour
+32 Play an animation next
+33 Turn an actor about any axis
+34 Turn an actor's head
+35 Play an animation from a frame
+36 Play an animation next, from a frame
+37 Set the walking animation
+38 Look at an actor
+39 Look at a point
+3A Load event animations
+3B Wait for the animations
+3C Remove event animations
+3D Choose event animations
+3E Outline an actor with a colour
+3F Draw or sheathe a weapon
+40 If a story flag...
+41 If two story flags...
+42 Skip the "no" part
+43 Nothing
+44 A mark (does nothing)
+45 Jump ahead
+46 Choose by a story flag
+47 If the chosen flag is...
+48 End of a skip's reset
+49 Set a loop's counter
+4A Again (loop)
+4B Leave the loop
+4C Jump ahead (not used)
+50 Change a story flag
+51 Change a story flag by another
+52 Count an item into a flag
+53 Bring back a room's enemies
+54 Play a weapon's sound
+55 Wake or stop all actors
+56 Note the buttons in a flag
+57 Heal an actor fully
+58 Show or hide bars and map
+59 Open a menu
+5A Start or stop the timer
+5B Say who speaks in a text box
+5C Change an actor's weapon models
+5D Make an actor sway
+5E Wait for a time or a button
+5F Set up an easing
+60 Start or stop a cloudstone
+61 Set how far fog starts
+62 First person drawing
+63 Nothing (status)
+64 Show a room object
+65 Hide a room object
+66 Swap two room objects
+67 Block or free a tile
+68 Go to another room
+69 Fade the screen out
+6A Fade the screen in
+6B Set the wipe's angle
+6C Set the screen fade
+6D Screen, room, actors on or off
+6E Wait for the screen fade
+6F Nothing (unknown)
+70 Colour the room or actors
+71 Actor vanishes or appears
+72 Ashley draws or sheathes
+73 Show or hide the background
+74 Load a background
+75 Wait for the background
+76 Remove the background
+77 Set the weather
+78 Freeze the weather
+79 Run or pause a room task
+7A Control the weather's sound
+7B Shift the background
+7C Hide walls in the way
+7D Move an object in depth
+7E Background follows the camera
+80 Play a sound
+81 Play an actor's sound
+82 Fade a sound
+83 Stop all sounds
+84 Stop a sound
+85 Load a sound file
+86 Wait for the sound file
+87 Remove a sound file
+88 Choose the sound file
+89 Load the area's music
+8F Change to another music
+90 Load a music
+91 Remove a music
+92 Play a music
+93 Fade the music
+94 Change the music's speed
+95 Change the music's pitch
+96 Stop the music
+97 Wait until the music is silent
+98 Remember the music
+99 Wait for the music file
+9A Wait for a bar of the music
+9B Change a sound's pitch
+9C Move a sound left or right
+9D Load a music's instruments
+9E Wait for the instruments
+9F Play a music next
+A0 Start an effect
+A1 Next stage of the effect
+A2 Wait for the effect
+A3 Wait a frame if skipping
+A4 Wait until the effect is ready
+A5 Stop the effect
+A6 Let an effect's stage run again
+A8 Lead the music to a part
+A9 Vibrate the controller
+AA Trail behind an actor
+B1 Set the door he came by
+B2 Note a distance and angle in flags
+B3 Wake or stop an actor
+B4 Show found items
+B5 Take an item away
+B6 Note a distance in a flag
+B7 Special scene command
+B8 Wait for the screen effects
+B9 Screen effect setting
+BA Screen effect setting
+BB Blur the screen
+BC Load the screen effects
+BD Nothing
+BE Remove the screen effects
+BF Screen effect setting
+C0 Next view point
+C1 View point: cut
+C2 View point: move straight
+C3 View point: move in an arc
+C4 View point: go round the camera
+C5 View point: turn by an angle
+C7 Next view point, by an actor
+C8 View point: follow an actor
+C9 View point: keep its distance
+CA Next view point, before an actor
+CB View point: move over the ground
+D0 Next camera place
+D1 Camera: cut
+D2 Camera: move straight
+D3 Camera: move in an arc
+D4 Camera: go round the view point
+D5 Camera: turn by an angle
+D7 Next camera place, by an actor
+D8 Camera: follow an actor
+D9 Camera: keep its distance
+DA Next camera place, before an actor
+DB Camera: move over the ground
+DE Stop the camera
+DF Camera glides between moves
+E0 Wait for the camera
+E1 Screen effect on or off
+E2 Tilt the camera
+E3 Turn the screen effect
+E4 Screen effect setting
+E5 Screen effect setting
+E6 Screen effect setting
+E7 Screen effect setting
+E8 Tie the camera to an actor
+E9 Camera back to Ashley
+EA Zoom the camera
+EB Nearest thing drawn
+EC Farthest thing drawn
+ED Screen effect setting
+EF Shake the camera
+F0 Wait
+F1 Set the frame rate
+F2 Play the menu's sound
+F3 Scan lines on or off
+F4 Wait for or stop a part
+F5 Start a part beside this
+F6 End of a part
+F7 Next event file
+FE End of the scene
+FF End of the scene""".split("\n")}
+
+
+def title(op, table):
+    """A command in plain words."""
+    return TITLES.get(op, table[op][1])
 
 
 # --- texts --------------------------------------------------------------------
@@ -435,9 +786,35 @@ def own_copy(triggered, number):
     return bytes(data + triggered[at:end])
 
 
-def command_name(op):
-    """A command's name in recipes: its opcode when it has none."""
-    return EDITABLE[op][0] if op in EDITABLE else "0x%02X" % op
+def is_named(op, name):
+    """Whether a recipe's name is this command's: its name or its opcode (a
+    command had no name before it could be edited)."""
+    return name == "0x%02X" % op or op in EDITABLE and name == EDITABLE[op][0]
+
+
+def jump_target(at, op, args):
+    """Where a command of JUMPS leads (args: its bytes after the first)."""
+    far = struct.unpack_from("<h", args, JUMPS[op] - 1)[0]
+    return at - far if op == LOOP else at + far
+
+
+def regions(own):
+    """{offset: what a jump must not leave or enter} for a script's own
+    commands: the parts that run beside it (0xF5) and the skippable scenes
+    (0x0D to 0x0E, then what runs after a skip) around each command."""
+    spans, skip = [], None
+    for k, (at, op, args) in enumerate(own):
+        after = own[k + 1][0] if k + 1 < len(own) else at + 1
+        if op == 0x0D:
+            skip = after
+        elif op == 0x0E:
+            if skip is not None:
+                spans.append((skip, after))
+            spans.append((after, jump_target(at, op, args)))
+            skip = None
+        elif op == 0xF5:
+            spans.append((after, jump_target(at, op, args)))
+    return {at: tuple(i for i, (a, b) in enumerate(spans) if a <= at < b) for at, _, _ in own}
 
 
 def apply_settings(cmd, values, exists, where):
@@ -456,8 +833,7 @@ def edit_event(event, edits, table, exists=None):
     own = trim_padding(decode_script(event[:script_end(event, 0, len(event))], SCRIPT_START, table))
     commands = {p: bytearray([op]) + a for p, op, a in own}
     texts = event_texts(event)
-    own_texts = len(texts)
-    changed, removed, added = set(), set(), {}
+    changed, removed, added, aims = set(), set(), {}, {}
     for e in edits:
         if "text" in e:
             i = e["text"]
@@ -476,25 +852,30 @@ def edit_event(event, edits, table, exists=None):
             if e.get("before") not in commands:
                 raise ValueError("no command at %s to add %s before" % (e.get("before"), e["add"]))
             cmd = bytearray(ADDABLE[op])
-            apply_settings(cmd, e.get("set", {}), exists, "before %d" % e["before"])
-            added.setdefault(e["before"], []).append(cmd)
+            values = dict(e.get("set", {}))
+            to = values.pop("to", e["before"]) if op in AIMED else None
+            apply_settings(cmd, values, exists, "before %d" % e["before"])
+            added.setdefault(e["before"], []).append((cmd, to))
         elif "at" in e:
             at, cmd = e["at"], commands.get(e["at"])
-            if cmd is None or command_name(cmd[0]) != e["command"] or not (e.get("remove") or cmd[0] in EDITABLE):
+            if cmd is None or not is_named(cmd[0], e["command"]) or not (e.get("remove") or cmd[0] in EDITABLE):
                 raise ValueError("no %s command at %s" % (e["command"], at))
             if not e.get("remove"):
-                apply_settings(cmd, e["set"], exists, "at %d" % at)
+                values = dict(e["set"])
+                if "to" in values and cmd[0] in AIMED:
+                    aims[at] = values.pop("to")
+                apply_settings(cmd, values, exists, "at %d" % at)
             elif cmd[0] in FLOW or cmd[0] in END:
                 raise ValueError("%s at %d steers the script and cannot be removed" % (table[cmd[0]][1], at))
             else:
                 removed.add(at)
         elif not e.get("new"):
             raise ValueError("a script change needs text, at, add or new: %s" % json.dumps(e))
-    for cmd in list(commands.values()) + sum(added.values(), []):
+    for cmd in list(commands.values()) + [c for cs in added.values() for c, _ in cs]:
         if cmd[0] == SHOW_TEXT and cmd[2] >= len(texts):
             raise ValueError("showText names text %d, the script has %d" % (cmd[2], len(texts)))
-    if added or removed:
-        event = rebuild_script(event, own, commands, added, removed)
+    if added or removed or aims:
+        event = rebuild_script(event, own, commands, added, removed, aims)
     else:
         data = bytearray(event)
         for at, cmd in commands.items():
@@ -505,28 +886,50 @@ def edit_event(event, edits, table, exists=None):
     return event, fit_notes(event, texts, changed, table) if changed else []
 
 
-def rebuild_script(event, own, commands, added, removed):
+def rebuild_script(event, own, commands, added, removed, aims):
     """The event with commands added before and removed at offsets of its own
     script. A jump to a command lands on what was added before it, so that
-    always runs with it; a jump to a removed one, on the next."""
-    body, start, place = b"", {}, {}
-    for at, _, _ in own:
-        start[at] = SCRIPT_START + len(body)
-        for cmd in added.get(at, []):
+    always runs with it; a jump to a removed one, on the next. aims: new
+    targets of the game's own jumps. An added one leads to a command after
+    it, to the command it was added before (past the rest added there), or to
+    an added mark: -1 is mark 1."""
+    body, start, place, marks, jumps = bytearray(), {}, {}, {}, []
+    for at, op, args in own:
+        start[at] = len(body)
+        for cmd, to in added.get(at, []):
+            if to is not None:
+                jumps.append((len(body), cmd[0], at, to, "before"))
+            if cmd[0] == MARK:
+                if cmd[1] in marks:
+                    raise ValueError("there are two marks %d" % cmd[1])
+                marks[cmd[1]] = (len(body), at)
             body += cmd
+        place[at] = len(body)
         if at not in removed:
-            place[at] = SCRIPT_START + len(body)
+            if op in JUMPS:
+                jumps.append((len(body), op, at, aims.get(at, jump_target(at, op, args)),
+                              "at" if at in aims else ""))
             body += commands[at]
-    body = bytearray(body)
-    for at, op, _ in own:
-        if op in JUMPS:
-            cmd = commands[at]
-            far = struct.unpack_from("<h", cmd, JUMPS[op])[0]
-            back = op == LOOP
-            to = abs(start[at - far if back else at + far] - place[at])
-            if to > 0x7FFF:
-                raise ValueError("the script is too long")
-            struct.pack_into("<h", body, place[at] - SCRIPT_START + JUMPS[op], to)
+    around = regions(own)
+    for p, op, at, to, new in jumps:
+        what = "%s %s %d" % (EDITABLE[op][0] if op in EDITABLE else "a jump", new, at)
+        if isinstance(to, bool) or not isinstance(to, int):
+            raise ValueError('%s: "to" is a place in the script, or -1 for mark 1' % what)
+        if to < 0:
+            if -to not in marks:
+                raise ValueError("%s goes to mark %d, which the script does not have" % (what, -to))
+            end, home = marks[-to]
+        elif to not in start:
+            raise ValueError("%s goes to %d, where no command is" % (what, to))
+        else:
+            end, home = place[to] if new and to == at else start[to], to
+        if new and end <= p:
+            raise ValueError("%s goes back: a jump goes to a command after it" % what)
+        if new and around[home] != around[at]:
+            raise ValueError("%s leaves or enters a part that runs beside the script, or a scene Start can skip" % what)
+        if abs(end - p) > 0x7FFF:
+            raise ValueError("the script is too long")
+        struct.pack_into("<h", body, p + JUMPS[op], abs(end - p))
     body += bytes(-len(body) % 4)
     length, strings, shapes, vibration = event_header(event)
     d = SCRIPT_START + len(body) - strings
@@ -834,8 +1237,10 @@ def room_json(mpd, table):
     return json.dumps(out)
 
 
-def setting_lines(cmd):
-    return ["F %s %d %d %d %s" % (s[0], get_setting(cmd, s), s[3], s[4], s[5]) for s in editable(cmd)[2]]
+def setting_lines(cmd, to=None):
+    """to: where the command leads (a jump that can be aimed)."""
+    out = ["F %s %d %d %d %s" % (s[0], get_setting(cmd, s), s[3], s[4], s[5]) for s in editable(cmd)[2]]
+    return out + (["F to %d -255 65535 Goes on at" % to] if to is not None else [])
 
 
 def ways(at, op, args, after):
@@ -858,8 +1263,7 @@ def ways(at, op, args, after):
         return plain[op](), []
     if op not in JUMPS:
         return None
-    far = struct.unpack_from("<h", args, JUMPS[op] - 1)[0]
-    to = at - far if op == LOOP else at + far
+    to = jump_target(at, op, args)
     if op in (0x40, 0x41):
         flag, test = (args[0] & 0xF) << 6 | args[1] >> 2, args[0] >> 4
         other = "%d" % args[2] if op == 0x40 else "flag %d" % ((args[1] & 3) << 8 | args[2])
@@ -889,9 +1293,13 @@ def room_lines(mpd, table):
     for label, data, at, end in room_blobs(parts):
         out.append("S " + label)
         cmds = trim_padding(decode_script(data[:script_end(data, at, end)], at + 0x10, table))
+        around = regions(cmds)
         for k, (p, op, args) in enumerate(cmds):
             out.append("C %d %d %s %s" % (p - at, -1 if op is None else op, "??" if op is None else table[op][1],
                                           args.hex() or "-"))
+            if op is not None:
+                out.append("N " + title(op, table))
+            out.append("R " + ("-".join(map(str, around[p])) or "-"))
             if op is None or op in FLOW or op in END:
                 out.append("L")  # cannot be removed
             after = cmds[k + 1][0] - at if k + 1 < len(cmds) else -1
@@ -901,12 +1309,13 @@ def room_lines(mpd, table):
                 out += ["W %d %s" % w for w in way[1]]
             if op in EDITABLE:
                 out.append("E %s %s" % editable(bytes([op]) + args)[:2])
-                out += setting_lines(bytes([op]) + args)
+                out += setting_lines(bytes([op]) + args, jump_target(p - at, op, args) if op in AIMED else None)
         for i, t in enumerate(event_texts(data[at:end])):
             out.append("X %d %s" % (i, json.dumps(decode_text(t), ensure_ascii=False)))
     for op, cmd in ADDABLE.items():
         out.append("A %s %s" % EDITABLE[op][:2])
-        out += setting_lines(cmd)
+        out.append("N " + TITLES[op])
+        out += setting_lines(cmd, 0 if op in AIMED else None)
     return "\n".join(out)
 
 
@@ -931,11 +1340,13 @@ def dump(disc, z, r, table):
             if op is None:
                 print("  %04x  ?? %s" % (p - at, args[:16].hex(" ")))
             else:
-                print("  %04x  %02X %-28s %s" % (p - at, op, table[op][1], args.hex(" ")))
+                print("  %04x  %-34s %02X %-28s %s" % (p - at, title(op, table), op, table[op][1], args.hex(" ")))
                 if op in EDITABLE:
                     name, _, settings = editable(bytes([op]) + args)
-                    print("        at %d %s: %s" % (p - at, name, ", ".join(
-                        "%s %d" % (s[0], get_setting(bytes([op]) + args, s)) for s in settings)))
+                    values = ["%s %d" % (s[0], get_setting(bytes([op]) + args, s)) for s in settings]
+                    if op in AIMED:
+                        values.append("to %d" % jump_target(p - at, op, args))
+                    print("        at %d %s: %s" % (p - at, name, ", ".join(values)))
         for i, t in enumerate(event_texts(data[at:end])):
             print("  text %d %s" % (i, json.dumps(decode_text(t), ensure_ascii=False)))
 
@@ -972,6 +1383,9 @@ def verify(disc, table):
                     if op is None:
                         bad += 1
                         unknown[data[p]] = unknown.get(data[p], 0) + 1
+                    elif op not in TITLES and table[op][1] != "invalidOpcode":
+                        bad += 1
+                        print("room %d/%d: no plain name for %02X %s" % (z, r, op, table[op][1]))
                     elif table[op][1] == "invalidOpcode":
                         unknown[op] = unknown.get(op, 0) + 1
                     elif op in EDITABLE:  # its values in range, and written back the same

@@ -25,6 +25,7 @@
 
 #include "editor_internal.h"
 #include "imgui.h"
+#include "imgui_internal.h" // ImHashStr (QA: a list shown open)
 
 namespace ed {
 
@@ -48,6 +49,8 @@ struct Setting {
 struct Command {
     int offset, op;
     std::string name, args;
+    std::string title;           // in plain words
+    std::string around;          // the parts and scenes a jump must stay in
     std::string editName, group; // empty: its settings cannot be changed
     std::vector<Setting> settings;
     bool locked = false; // steers the script: cannot be removed
@@ -83,8 +86,12 @@ struct {
 const int kTriggersMax = 15; // in a room (4DEA8.c requestEvent)
 const char* const kNewText = "|!0||f32|Your text";
 int groupFilter;             // kGroups index
-const char* const kGroups[] = { "All commands", "sound", "music", "effect", "animation", "text",
-    "other" };
+const char* const kGroups[] = { "", "actor", "camera", "flow", "text", "animation", "sound", "music",
+    "effect", "other" };
+const char* const kGroupNames[] = { "All commands", "Actors", "Camera", "Tests and jumps", "Texts", "Animations",
+    "Sounds", "Music", "Effects", "Other" };
+const char* const kTests[] = { "is at most", "is at least", "is", "is not", "is less than", "is more than",
+    "has a bit of" };
 const ImVec4 kChanged(0.95f, 0.75f, 0.35f, 1), kRemoved(0.85f, 0.45f, 0.4f, 1);
 bool windowVisible;          // drawn this frame (the overlay shows then)
 
@@ -178,6 +185,10 @@ void load(const PcEditorHost& host, long zone, long room)
                 c.group = group;
                 rs.addable.push_back(c);
                 last = &rs.addable.back();
+            } else if (line[0] == 'N' && last != nullptr) {
+                last->title = line + 2;
+            } else if (line[0] == 'R' && last != nullptr) {
+                last->around = line + 2;
             } else if (line[0] == 'Q' && last != nullptr) {
                 last->steer = line + 2;
             } else if (line[0] == 'W' && last != nullptr) {
@@ -348,6 +359,8 @@ Script script_at(int k)
     end.offset = 16;
     end.op = 0xFF;
     end.name = "endScene";
+    end.title = "End of the scene";
+    end.around = "-";
     end.locked = true;
     return { "New script " + std::to_string(number), number, { end }, {} };
 }
@@ -413,6 +426,7 @@ Command added_command(const ScriptAdded& a, int before)
         c = *from;
     }
     c.name = c.editName = a.command;
+    c.title = c.title.empty() ? a.command : c.title;
     c.offset = before;
     for (Setting& s : c.settings) {
         auto it = a.settings.find(s.key);
@@ -421,13 +435,72 @@ Command added_command(const ScriptAdded& a, int before)
     return c;
 }
 
+int value_of(const Script& sc, const Command& c, bool added, const char* key)
+{
+    for (const Setting& s : c.settings) {
+        if (s.key == key) {
+            return added ? s.value : setting_value(sc, c, s);
+        }
+    }
+    return 0;
+}
+
+// What a test, a jump or another command that steers the script does, in
+// words; "" for the rest.
+std::string steer_text(const Script& sc, const Command& c, bool added)
+{
+    auto value = [&](const char* key) { return value_of(sc, c, added, key); };
+    char b[128];
+    if (c.editName == "ifFlag" || c.editName == "ifFlags") {
+        bool two = c.editName == "ifFlags";
+        snprintf(b, sizeof b, "if flag %d %s %s%d", value("flag"), kTests[SDL_clamp(value("test"), 0, 6)],
+            two ? "flag " : "", value(two ? "other" : "value"));
+    } else if (c.editName == "switchFlag") {
+        snprintf(b, sizeof b, "choose by flag %d", value("flag"));
+    } else if (c.editName == "ifSwitch") {
+        snprintf(b, sizeof b, "if the chosen flag is %d", value("value"));
+    } else if (c.editName == "setCounter") {
+        snprintf(b, sizeof b, "counter %d = %d", value("counter"), value("times"));
+    } else if (added && c.editName == "jump") {
+        return "jump";
+    } else if (added && c.editName == "mark") {
+        snprintf(b, sizeof b, "mark %d", value("number"));
+    } else {
+        return c.steer;
+    }
+    return b;
+}
+
+std::string target_name(int to, int before)
+{
+    char b[32];
+    snprintf(b, sizeof b, to < 0 ? "mark %d" : to == before ? "%04x, past what is added" : "%04x", to < 0 ? -to : to);
+    return b;
+}
+
 // The settings of a command in words, else its bytes.
 std::string command_text(const Script& sc, const Command& c, bool added)
 {
     std::string out;
     int text = -1;
+    if (c.group == "flow") {
+        out = steer_text(sc, c, added);
+        for (const Setting& s : c.settings) {
+            if (s.key == "to") {
+                std::string to = target_name(added ? s.value : setting_value(sc, c, s), added ? c.offset : -1);
+                out = c.editName == "ifSwitch"           ? out + ": go to " + to
+                    : c.editName.rfind("if", 0) == 0 ? out + ", else go to " + to
+                                                     : "to " + to;
+            }
+        }
+        return out;
+    }
     for (const Setting& s : c.settings) {
         int v = added ? s.value : setting_value(sc, c, s);
+        if (s.key == "actor" && (v == 0 || v == 0x1000)) {
+            out += (out.empty() ? "" : ", ") + std::string("Ashley");
+            continue;
+        }
         out += (out.empty() ? "" : ", ") + s.key + " " + std::to_string(v);
         text = c.editName == "showText" && s.key == "text" ? v : text;
     }
@@ -445,7 +518,61 @@ std::string command_text(const Script& sc, const Command& c, bool added)
     return out;
 }
 
-// Before the selected command: one of the addable commands, or a message.
+// Settings that say a place, from where Ashley or the view is now.
+std::map<std::string, int> place_now(const std::string& command, bool added)
+{
+    int eye[3], look[3], at[3], x, z;
+    if (command == "viewPoint" || command == "cameraPoint") {
+        if (camera_view(eye, look)) {
+            const int* p = command == "viewPoint" ? look : eye;
+            return { { "x", p[0] }, { "y", p[1] }, { "z", p[2] } };
+        }
+    } else if (command == "moveActorToTile" || command == "slideActorToTile" || command == "turnActorToTile") {
+        if (ashley_tile(&x, &z)) {
+            return { { "x", x }, { "z", z } };
+        }
+    } else if (!added && (command == "moveActor" || command == "slideActor" || command == "lookAtPoint")) {
+        if (ashley_at(at)) {
+            std::map<std::string, int> out { { "x", at[0] }, { "y", at[1] }, { "z", at[2] } };
+            if (command != "lookAtPoint") {
+                out["relative"] = 0;
+            }
+            return out;
+        }
+    }
+    return {};
+}
+
+int free_mark(const Script& sc)
+{
+    int n = 1;
+    for (const Command& c : sc.commands) {
+        for (const ScriptAdded& a : script_added({ loadedZone, loadedRoom, sc.number, c.offset })) {
+            auto it = a.settings.find("number");
+            n = a.command == "mark" && it != a.settings.end() ? SDL_max(n, it->second + 1) : n;
+        }
+    }
+    return SDL_min(n, 255);
+}
+
+// A command as "Add" puts it: at the place the view or Ashley is now.
+void add_new(const Script& sc, int before, const std::string& name)
+{
+    std::map<std::string, int> set = place_now(name, true);
+    const Command* c = addable(name);
+    if (name == "mark") {
+        set["number"] = free_mark(sc);
+    }
+    for (const Setting& s : c != nullptr ? c->settings : std::vector<Setting>()) {
+        if (s.key == "to") {
+            set["to"] = before;
+        }
+    }
+    add_command(sc, before, name, set);
+}
+
+// Before the selected command: one of the addable commands, a message, or
+// the view as it is now.
 void add_ui(const Script& sc, int before)
 {
     ImGui::SeparatorText("Add a command before this one");
@@ -453,33 +580,120 @@ void add_ui(const Script& sc, int before)
         return;
     }
     addChoice = SDL_clamp(addChoice, 0, (int)loaded.addable.size() - 1);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11);
-    if (ImGui::BeginCombo("##add", loaded.addable[addChoice].editName.c_str())) {
-        for (size_t i = 0; i < loaded.addable.size(); ++i) {
-            std::string label = loaded.addable[i].editName + "  (" + loaded.addable[i].group + ")";
-            if (ImGui::Selectable(label.c_str(), addChoice == (int)i)) {
-                addChoice = (int)i;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 15);
+    static bool openList = SDL_getenv("VS_EDITOR_SCRIPT_ADD") != nullptr; // QA
+    if (openList) {
+        ImGui::OpenPopup(ImHashStr("##ComboPopup", 0, ImGui::GetID("##add")));
+        openList = false;
+    }
+    if (ImGui::BeginCombo("##add", loaded.addable[addChoice].title.c_str(), ImGuiComboFlags_HeightLarge)) {
+        for (int g = 1; g < IM_ARRAYSIZE(kGroups); ++g) {
+            ImGui::SeparatorText(kGroupNames[g]);
+            for (size_t i = 0; i < loaded.addable.size(); ++i) {
+                const Command& c = loaded.addable[i];
+                if (c.group == kGroups[g] && ImGui::Selectable(c.title.c_str(), addChoice == (int)i)) {
+                    addChoice = (int)i;
+                }
             }
         }
         ImGui::EndCombo();
     }
     ImGui::SameLine();
     if (ImGui::Button("Add")) {
-        add_command(sc, before, loaded.addable[addChoice].editName, {});
+        add_new(sc, before, loaded.addable[addChoice].editName);
     }
-    tooltip("Puts the command just before the selected one. Then select it to set it.");
+    tooltip("Puts the command just before the selected one, after those already added\n"
+            "there. Then select it to set it. A test runs what is added after it only\n"
+            "if it holds.");
     ImGui::SameLine();
     if (ImGui::Button("Add a message")) {
         add_message(sc, before, kNewText);
     }
     tooltip("A box with a new text, as the game shows for things Ashley checks:\n"
             "eight commands. Write the text under Texts.");
+    ImGui::SameLine();
+    if (ImGui::Button("Add this view")) {
+        for (const char* name : { "viewPoint", "viewCut", "cameraPoint", "cameraCut" }) {
+            add_new(sc, before, name);
+        }
+    }
+    tooltip("The scene is seen from where the Game panel's view is now (turn on the free\n"
+            "camera in the Display window to place it): four commands. The camera goes\n"
+            "back to Ashley by itself when the script ends.");
+}
+
+// Where a test or a jump goes on: a later command, or an added mark. Both
+// have to be in the same part of the script (Command::around).
+bool target_ui(const Script& sc, const Command& c, int added, int* to)
+{
+    bool changed = false;
+    auto entry = [&](int v, const std::string& label) {
+        if (ImGui::Selectable(label.c_str(), v == *to)) {
+            *to = v;
+            changed = true;
+        }
+    };
+    std::string around;
+    for (const Command& o : sc.commands) {
+        around = o.offset == c.offset ? o.around : around;
+    }
+    if (!ImGui::BeginCombo("##value", target_name(*to, added >= 0 ? c.offset : -1).c_str(), ImGuiComboFlags_HeightLarge)) {
+        return false;
+    }
+    for (const Command& o : sc.commands) {
+        if (o.offset < c.offset || o.around != around) {
+            continue;
+        }
+        for (const ScriptAdded& a : script_added({ loadedZone, loadedRoom, sc.number, o.offset })) {
+            auto n = a.settings.find("number");
+            if (a.command == "mark" && n != a.settings.end()
+                && (o.offset > c.offset || (added >= 0 && a.step > added))) {
+                entry(-n->second, "Mark " + std::to_string(n->second));
+            }
+        }
+        char at[32];
+        snprintf(at, sizeof at, "%04x  ", o.offset);
+        if (o.offset > c.offset) {
+            entry(o.offset, at + o.title);
+        } else if (added >= 0) {
+            entry(o.offset, at + o.title + " (past what is added here)");
+        }
+    }
+    ImGui::EndCombo();
+    return changed;
+}
+
+// The actors in the room now, by the number a command names them with.
+bool actor_ui(int* v)
+{
+    bool changed = false;
+    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+    if (!ImGui::BeginCombo("##actors", "", ImGuiComboFlags_NoPreview)) {
+        tooltip("Pick one of the actors in the room now.");
+        return false;
+    }
+    std::vector<SceneObject> all;
+    scene_collect(all);
+    for (const SceneObject& o : all) {
+        int slot;
+        size_t bracket = o.path.find('[');
+        if (o.kind != SK_ACTOR || bracket == std::string::npos || sscanf(o.path.c_str() + bracket, "[%d]", &slot) != 1) {
+            continue;
+        }
+        std::string label = o.label + "  (" + std::to_string(0x1000 | slot) + ")";
+        if (ImGui::Selectable(label.c_str(), *v == (0x1000 | slot))) {
+            *v = 0x1000 | slot;
+            changed = true;
+        }
+    }
+    ImGui::EndCombo();
+    return changed;
 }
 
 void settings_ui(const Script& sc, const Command& c, int added)
 {
-    char title[96];
-    snprintf(title, sizeof title, added >= 0 ? "%s, added before %04x" : "%s at %04x", c.name.c_str(), c.offset);
+    char title[128];
+    snprintf(title, sizeof title, added >= 0 ? "%s, added before %04x" : "%s at %04x", c.title.c_str(), c.offset);
     ImGui::SeparatorText(title);
     ScriptPlace place { loadedZone, loadedRoom, sc.number, c.offset };
     if (added >= 0) {
@@ -489,6 +703,14 @@ void settings_ui(const Script& sc, const Command& c, int added)
             return;
         }
         tooltip("Takes the added command out of the mod.");
+        for (int by = -1; by <= 1; by += 2) {
+            ImGui::SameLine();
+            if (ImGui::Button(by < 0 ? "Earlier" : "Later")) {
+                selAdded = script_added_move(added, by);
+                return;
+            }
+            tooltip("Changes places with the added command next to it.");
+        }
     } else if (script_removed(place)) {
         if (ImGui::Button("Put back")) {
             script_remove(place, c.editName, false);
@@ -513,10 +735,28 @@ void settings_ui(const Script& sc, const Command& c, int added)
     }
     for (const Setting& s : c.settings) {
         int v = added >= 0 ? s.value : setting_value(sc, c, s);
-        bool changed = added < 0 && v != s.value;
+        bool changed = added < 0 && v != s.value, edited;
         ImGui::PushID(s.key.c_str());
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
-        if (ImGui::InputInt("##value", &v, 1, 10)) {
+        if (s.key == "to") {
+            edited = target_ui(sc, c, added, &v);
+        } else if (s.key == "test") {
+            edited = ImGui::Combo("##value", &v, kTests, s.max + 1);
+        } else {
+            edited = ImGui::InputInt("##value", &v, 1, 10);
+        }
+        char tip[64];
+        snprintf(tip, sizeof tip, added >= 0 ? "%d to %d." : "%d to %d. The game's own: %d.", s.min, s.max, s.value);
+        if (s.key == "to") {
+            tooltip("A later command, or a mark added after this. Jumps never go back, so a\n"
+                    "script cannot hang on them.");
+        } else if (s.key != "test") {
+            tooltip(tip);
+        }
+        if (s.key == "actor" || (s.key == "target" && c.group == "actor")) {
+            edited = actor_ui(&v) || edited;
+        }
+        if (edited) {
             v = SDL_clamp(v, s.min, s.max);
             if (added >= 0) {
                 script_added_set(added, s.key, v);
@@ -524,9 +764,6 @@ void settings_ui(const Script& sc, const Command& c, int added)
                 script_setting_change(place, c.editName, s.key, v, s.value);
             }
         }
-        char tip[64];
-        snprintf(tip, sizeof tip, added >= 0 ? "%d to %d." : "%d to %d. The game's own: %d.", s.min, s.max, s.value);
-        tooltip(tip);
         ImGui::SameLine();
         if (changed) {
             ImGui::TextColored(kChanged, "%s", s.label.c_str());
@@ -536,9 +773,30 @@ void settings_ui(const Script& sc, const Command& c, int added)
             }
             tooltip("Back to the game's own value.");
         } else {
-            ImGui::TextUnformatted(s.label.c_str());
+            const char* label = s.label.c_str();
+            if (s.key == "to") { // the way that jumps
+                label = c.editName == "ifSwitch" ? "If so, go on at" : c.editName.rfind("if", 0) == 0 ? "Else go on at" : label;
+            }
+            ImGui::TextUnformatted(s.key == "test" ? "Test" : label);
         }
         ImGui::PopID();
+    }
+    std::map<std::string, int> now = place_now(c.editName, false);
+    if (!now.empty()) {
+        bool view = c.group == "camera";
+        if (ImGui::Button(view ? "Take it from the view" : "Take Ashley's place")) {
+            for (const Setting& s : c.settings) {
+                auto it = now.find(s.key);
+                if (it != now.end() && added >= 0) {
+                    script_added_set(added, s.key, SDL_clamp(it->second, s.min, s.max));
+                } else if (it != now.end()) {
+                    script_setting_change(place, c.editName, s.key, SDL_clamp(it->second, s.min, s.max), s.value);
+                }
+            }
+        }
+        tooltip(view ? "Where the Game panel's view is now. Turn on the free camera in the\n"
+                       "Display window to place it."
+                     : "Where Ashley stands now.");
     }
     if (added < 0) {
         add_ui(sc, c.offset);
@@ -607,7 +865,7 @@ void texts_ui(const Script& sc)
 void commands_ui(const Script& sc)
 {
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-    ImGui::Combo("##group", &groupFilter, kGroups, IM_ARRAYSIZE(kGroups));
+    ImGui::Combo("##group", &groupFilter, kGroupNames, IM_ARRAYSIZE(kGroupNames));
     tooltip("Show only the commands whose settings can be changed, by kind.");
     struct Row {
         Command c;
@@ -671,13 +929,13 @@ void commands_ui(const Script& sc)
                 if (c.op < 0) {
                     ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "not a command");
                 } else if (removed) {
-                    ImGui::TextColored(kRemoved, "%s (removed)", c.name.c_str());
+                    ImGui::TextColored(kRemoved, "%s (removed)", c.title.c_str());
                 } else if (changed || added >= 0) {
-                    ImGui::TextColored(kChanged, "%s", c.name.c_str());
+                    ImGui::TextColored(kChanged, "%s", c.title.c_str());
                 } else if (c.settings.empty()) {
-                    ImGui::TextDisabled("%s", c.name.c_str());
+                    ImGui::TextDisabled("%s", c.title.c_str());
                 } else {
-                    ImGui::TextUnformatted(c.name.c_str());
+                    ImGui::TextUnformatted(c.title.c_str());
                 }
                 ImGui::TableNextColumn();
                 std::string text = command_text(sc, c, added >= 0);
@@ -710,13 +968,14 @@ struct ChartRow {
     int added; // its change's number; -1: the game's own
 };
 struct ChartBox {
-    int offset; // of its first command; -1: what starts the script
+    int row; // of its first command, in the script with the mod's changes; -1: what starts the script
     std::vector<ChartRow> rows;
-    std::vector<std::pair<int, std::string>> ways;
+    std::vector<std::pair<int, std::string>> ways; // to a row
+    int key;                                       // tells it from the others while the script is edited
 };
 
 float chartZoom = 1;
-std::set<int> chartOpen; // boxes shown in full, by offset
+std::set<int> chartOpen; // boxes shown in full, by key
 const int kChartRows = 8;
 
 // The script cut at every place it jumps from or to. Boxes that only jump
@@ -724,41 +983,79 @@ const int kChartRows = 8;
 // that hides).
 std::vector<ChartBox> chart_boxes(const Script& sc, int* lost)
 {
-    std::set<int> starts;
-    for (size_t i = 0; i < sc.commands.size(); ++i) {
-        const Command& c = sc.commands[i];
-        if (i == 0 || !sc.commands[i - 1].ways.empty()) {
-            starts.insert(c.offset);
+    std::vector<ChartRow> rows;
+    std::map<int, int> first, own, marks; // offset -> row (first: with what is added before it), mark -> row
+    for (const Command& c : sc.commands) {
+        first[c.offset] = (int)rows.size();
+        for (const ScriptAdded& a : script_added({ loadedZone, loadedRoom, sc.number, c.offset })) {
+            rows.push_back({ added_command(a, c.offset), a.step });
+            if (a.command == "mark") {
+                marks[value_of(sc, rows.back().c, true, "number")] = (int)rows.size() - 1;
+            }
         }
-        for (const auto& w : c.ways) {
+        own[c.offset] = (int)rows.size();
+        rows.push_back({ c, -1 });
+    }
+    auto row_at = [](const std::map<int, int>& in, int k) {
+        auto it = in.find(k);
+        return it != in.end() ? it->second : -1;
+    };
+    std::set<int> starts { 0 };
+    for (int i = 0; i < (int)rows.size(); ++i) {
+        Command& c = rows[i].c;
+        bool added = rows[i].added >= 0, aimed = false;
+        int to = 0;
+        for (const Setting& s : c.settings) {
+            if (s.key == "to") {
+                aimed = true;
+                to = added ? s.value : setting_value(sc, c, s);
+            }
+        }
+        if (added && aimed) {
+            c.ways.clear();
+            if (c.editName != "jump") {
+                c.ways.push_back({ 0, "yes" });
+            }
+            c.ways.push_back({ 0, c.editName != "jump" ? "no" : "" });
+        }
+        for (auto& w : c.ways) {
+            if (aimed && &w == &c.ways.back()) { // the way that jumps
+                w.first = to < 0 ? row_at(marks, -to) : row_at(added && to == c.offset ? own : first, to);
+            } else if (added) {
+                w.first = i + 1;
+            } else if (w.first >= 0) {
+                w.first = row_at(first, w.first);
+            }
             if (w.first >= 0) {
                 starts.insert(w.first);
             }
         }
+        if (!c.ways.empty()) {
+            starts.insert(i + 1);
+        }
+        c.steer = steer_text(sc, c, added);
     }
     std::vector<ChartBox> all;
-    std::map<int, int> at; // offset -> box
-    for (const Command& c : sc.commands) {
-        if (starts.count(c.offset) != 0) {
+    std::map<int, int> at; // row -> box
+    for (int i = 0; i < (int)rows.size(); ++i) {
+        const Command& c = rows[i].c;
+        if (starts.count(i) != 0) {
             if (!all.empty() && all.back().ways.empty()) {
-                all.back().ways.push_back({ c.offset, "" });
+                all.back().ways.push_back({ i, "" });
             }
-            at[c.offset] = (int)all.size();
-            all.push_back({ c.offset, {}, {} });
+            at[i] = (int)all.size();
+            all.push_back({ i, {}, {}, c.offset * 256 + (rows[i].added >= 0 ? i - first[c.offset] : 255) });
         }
-        for (const ScriptAdded& a : script_added({ loadedZone, loadedRoom, sc.number, c.offset })) {
-            all.back().rows.push_back({ added_command(a, c.offset), a.step });
-        }
-        if (c.name != "nop" && (c.ways.empty() || !c.steer.empty())) {
-            all.back().rows.push_back({ c, -1 });
+        if (rows[i].added >= 0 || command_changed(sc, c) || (c.name != "nop" && (c.ways.empty() || !c.steer.empty()))) {
+            all.back().rows.push_back(rows[i]);
         }
         if (!c.ways.empty()) {
             all.back().ways = c.ways;
         }
     }
-    auto through = [&](int offset) { // past the boxes that only jump on
-        for (size_t n = 0; n < all.size() && offset >= 0; ++n) {
-            auto it = at.find(offset);
+    auto through = [&](int row) { // past the boxes that only jump on
+        for (size_t n = 0; n < all.size() && row >= 0; ++n) {
+            auto it = at.find(row);
             if (it == at.end()) {
                 return -1;
             }
@@ -766,34 +1063,34 @@ std::vector<ChartBox> chart_boxes(const Script& sc, int* lost)
             if (!b.rows.empty() || b.ways.size() != 1) {
                 break;
             }
-            offset = b.ways[0].first;
+            row = b.ways[0].first;
         }
-        return offset;
+        return row;
     };
     std::set<int> reached;
     std::vector<int> todo;
     if (!all.empty()) {
-        todo.push_back(through(all[0].offset));
+        todo.push_back(through(0));
     }
     while (!todo.empty()) {
-        int offset = todo.back();
+        int row = todo.back();
         todo.pop_back();
-        if (offset < 0 || !reached.insert(offset).second) {
+        if (row < 0 || !reached.insert(row).second) {
             continue;
         }
-        for (auto& w : all[at[offset]].ways) {
+        for (auto& w : all[at[row]].ways) {
             w.first = through(w.first);
             todo.push_back(w.first);
         }
     }
     std::vector<ChartBox> out;
-    out.push_back({ -1, {}, {} });
+    out.push_back({ -1, {}, {}, -1 });
     if (!all.empty()) {
-        out[0].ways.push_back({ through(all[0].offset), "" });
+        out[0].ways.push_back({ through(0), "" });
     }
     *lost = 0;
     for (ChartBox& b : all) {
-        if (reached.count(b.offset) != 0) {
+        if (reached.count(b.row) != 0) {
             out.push_back(std::move(b));
         } else {
             *lost += (int)b.rows.size();
@@ -899,16 +1196,16 @@ void chart_ui(const Script& sc)
     ImU32 blue = ImGui::GetColorU32(ImVec4(0.45f, 0.75f, 1.0f, 1));
     for (size_t i = 0; i < chart.size(); ++i) {
         const ChartBox& b = chart[i];
-        at[b.offset] = (int)i;
-        if (b.offset < 0) {
+        at[b.row] = (int)i;
+        if (b.row < 0) {
             for (const std::string& t : start) {
                 texts[i].push_back({ t, plain, nullptr, false });
             }
         }
-        bool open = chartOpen.count(b.offset) != 0 || (int)b.rows.size() <= kChartRows;
+        bool open = chartOpen.count(b.key) != 0 || (int)b.rows.size() <= kChartRows;
         for (size_t k = 0; k < b.rows.size(); ++k) {
             const ChartRow& r = b.rows[k];
-            bool steers = r.added < 0 && !r.c.steer.empty();
+            bool steers = !r.c.steer.empty();
             // A long box shows its start, its changes and how it ends.
             bool removed = r.added < 0 && script_removed({ loadedZone, loadedRoom, sc.number, r.c.offset });
             bool changed = r.added >= 0 || (!removed && command_changed(sc, r.c));
@@ -916,7 +1213,7 @@ void chart_ui(const Script& sc)
             if (!open && (int)k >= kChartRows - 2 && r.c.ways.empty() && !removed && !changed && !picked) {
                 continue;
             }
-            std::string words = steers ? r.c.steer : r.c.name;
+            std::string words = steers ? r.c.steer : r.c.title;
             if (!steers) {
                 std::string more = command_text(sc, r.c, r.added >= 0);
                 words += more.empty() || r.c.settings.empty() ? "" : "  " + more;
@@ -930,8 +1227,8 @@ void chart_ui(const Script& sc)
                                            : plain,
                 &r, false });
         }
-        if ((int)b.rows.size() > kChartRows) {
-            int hidden = (int)b.rows.size() - (int)texts[i].size();
+        int hidden = (int)b.rows.size() - (int)texts[i].size();
+        if ((int)b.rows.size() > kChartRows && (open || hidden > 0)) {
             texts[i].push_back({ open ? "show less" : "... " + std::to_string(hidden) + " more", dim, nullptr, true });
         }
         float w = line * 6;
@@ -1000,7 +1297,7 @@ void chart_ui(const Script& sc)
         if (b.x < clipFrom.x || b.y < clipFrom.y || a.x > clipTo.x || a.y > clipTo.y) {
             continue;
         }
-        bool first = chart[i].offset < 0;
+        bool first = chart[i].row < 0;
         draw->AddRectFilled(a, b, ImGui::GetColorU32(first ? ImGuiCol_Header : ImGuiCol_FrameBg), pad);
         draw->AddRect(a, b, (int)i == hovered ? blue : ImGui::GetColorU32(ImGuiCol_Border), pad);
         ImGui::PushID((int)i);
@@ -1015,8 +1312,8 @@ void chart_ui(const Script& sc)
                 bool isSelected = t.row != nullptr && t.row->c.offset == selCommand && t.row->added == selAdded;
                 if (ImGui::Selectable("##row", isSelected, 0, ImVec2(boxes[i].size.x, line))) {
                     if (t.more) {
-                        if (!chartOpen.insert(chart[i].offset).second) {
-                            chartOpen.erase(chart[i].offset);
+                        if (!chartOpen.insert(chart[i].key).second) {
+                            chartOpen.erase(chart[i].key);
                         }
                     } else {
                         selCommand = isSelected ? -1 : t.row->c.offset;
@@ -1159,6 +1456,24 @@ void trigger_form()
 
 } // namespace
 
+std::string script_title(const std::string& name)
+{
+    std::lock_guard<std::mutex> g(lock);
+    if (const Command* c = addable(name)) {
+        return c->title;
+    }
+    for (const Script& s : loaded.scripts) {
+        for (const Command& c : s.commands) {
+            char hex[8];
+            snprintf(hex, sizeof hex, "0x%02X", c.op);
+            if (c.editName == name || name == hex) {
+                return c.title;
+            }
+        }
+    }
+    return name;
+}
+
 bool scripts_test_edit(const char* token)
 {
     if (state != 2) {
@@ -1194,6 +1509,18 @@ bool scripts_test_edit(const char* token)
         trigger_remove(loadedZone, loadedRoom, at, !trigger_removed(loadedZone, loadedRoom, at));
         return true;
     }
+    // scriptaddset:SCRIPT:BEFORE:N:KEY:VALUE, the Nth command added there
+    int before = 0;
+    if (sscanf(token, "scriptaddset:%15[^:]:%d:%d:%31[^:]:%d", which, &before, &at, key, &v) == 5) {
+        int number = strcmp(which, "entry") == 0 ? -1 : atoi(which);
+        std::vector<ScriptAdded> all = script_added({ loadedZone, loadedRoom, number, before });
+        if (at < (int)all.size()) {
+            script_added_set(all[at].step, key, v);
+            selCommand = before;
+            selAdded = all[at].step;
+        }
+        return true;
+    }
     char what[16] = {};
     if (sscanf(token, "script%15[a-z]:%15[^:]:%d%n", what, which, &at, &n) == 3
         && (strcmp(what, "add") == 0 || strcmp(what, "remove") == 0 || strcmp(what, "message") == 0)) {
@@ -1214,7 +1541,7 @@ bool scripts_test_edit(const char* token)
                 char hex[8];
                 snprintf(hex, sizeof hex, "0x%02X", c.op);
                 if (*what == 'a') {
-                    add_command(sc, at, rest, {});
+                    add_new(sc, at, rest);
                 } else if (*what == 'm') {
                     add_message(sc, at, rest);
                 } else if (!c.locked) {
