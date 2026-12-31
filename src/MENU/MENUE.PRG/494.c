@@ -537,7 +537,10 @@ static int getRoundedLineCount(void)
 
 static void copyNextPageText(void)
 {
-    char buffer[1024];
+#ifdef PLATFORM_PC
+    static /* the text box prints it after this function has returned */
+#endif
+        char buffer[1024];
     int i;
     int nextPage;
     u_short* offsets;
