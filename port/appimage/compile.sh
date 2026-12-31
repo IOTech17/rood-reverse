@@ -64,6 +64,6 @@ cp "$SRC/port/editor/imgui/LICENSE.txt" "$APP/usr/share/licenses/DearImGui.txt"
 for p in libstdc++6 libgcc-s1; do
     if [ -e "/usr/share/doc/$p/copyright" ]; then cp -L "/usr/share/doc/$p/copyright" "$APP/usr/share/licenses/$p.txt"; fi
 done
-cp "$HERE/launcher.txt" "$APP/usr/share/licenses/"
+cp "$HERE/launcher.txt" "$HERE"/licenses/*.txt "$APP/usr/share/licenses/"
 if [ -e /usr/share/common-licenses/LGPL-2.1 ]; then cp -L /usr/share/common-licenses/LGPL-2.1 "$APP/usr/share/licenses/launcher-libfuse-LGPL-2.1.txt"; fi
 if [ -e /usr/share/doc/libzstd1/copyright ]; then cp -L /usr/share/doc/libzstd1/copyright "$APP/usr/share/licenses/launcher-zstd.txt"; fi
