@@ -189,7 +189,7 @@ static void push_rgb(int32_t r, int32_t g, int32_t b)
 /* --steady-textures: the results of the last three projections before their
  * rounding, beside the SXY registers. */
 static PC_HOST PcSteady steady[3];
-PC_HOST float pc_steady_shift[3];
+PC_HOST float pc_steady_shift[3], pc_steady_bend[3][3];
 
 static void keep_exact(int v)
 {
@@ -203,7 +203,7 @@ static void keep_exact(int v)
     for (r = 0; r < 3; ++r) {
         in_view[r] = (int32_t)C[5 + r]
               + ((double)mat(0, r, 0) * in[0] + (double)mat(0, r, 1) * in[1] + (double)mat(0, r, 2) * in[2]) / 4096.0
-              + pc_steady_shift[r];
+              + pc_steady_bend[r][0] * in[0] + pc_steady_bend[r][1] * in[1] + pc_steady_bend[r][2] * in[2] + pc_steady_shift[r];
     }
     for (r = 0; r < 3; ++r) {
         at[r] = pc_steady_turn[r][0] * in_view[0] + pc_steady_turn[r][1] * in_view[1] + pc_steady_turn[r][2] * in_view[2]
@@ -228,12 +228,15 @@ void pc_steady_get(PcSteady* out, int n)
     }
 }
 
-void pc_steady_last(int32_t t[3], float cut[3])
+void pc_steady_last(int32_t t[3], float cut[3], float v[3])
 {
+    int32_t in[3];
     int r;
+    vec(0, in);
     for (r = 0; r < 3; ++r) {
         t[r] = (int32_t)D[25 + r];
         cut[r] = lost[r];
+        v[r] = (float)in[r];
     }
 }
 

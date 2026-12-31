@@ -113,9 +113,14 @@ typedef struct {
     uint32_t at; /* the matrix's address */
     int32_t t[3];
     float cut[3];
+    int turned;        /* the rest is known */
+    float bend[3][3];  /* what the GTE's rounding took from the matrix */
+    float exact[3][3]; /* the unrounded matrix, before the joint's own scale */
 } Joint;
 
 #define JOINTS 65536 /* by address / 32, a MATRIX: the PS1's 2 MB */
+
+#define JOINTS_OF_ONE 41 /* D_800F4538_unkC54.unk0 */
 
 static PC_HOST Joint* joints;
 
@@ -139,19 +144,21 @@ static void record(const void* m, const void* parent, float average)
 {
     const Joint* from;
     Joint j;
+    float v[3];
     int i;
     if (!pc_steady_on || (joints == NULL && (joints = calloc(JOINTS, sizeof *joints)) == NULL)) {
         return;
     }
     from = joint_find(parent);
+    memset(&j, 0, sizeof j);
     j.at = (uint32_t)(uintptr_t)m;
-    pc_steady_last(j.t, j.cut);
+    pc_steady_last(j.t, j.cut, v);
     for (i = 0; i < 3; ++i) {
         if (j.cut[i] != 0.0f) { /* 0: nothing to cut, so no average either */
             j.cut[i] -= average;
         }
         if (from != NULL) {
-            j.cut[i] += from->cut[i];
+            j.cut[i] += from->cut[i] + from->bend[i][0] * v[0] + from->bend[i][1] * v[1] + from->bend[i][2] * v[2];
         }
     }
     *joint(m) = j;
@@ -166,9 +173,9 @@ void pc_steady_joint(const void* m, const void* parent)
 
 void pc_steady_joint_again(const void* m)
 {
-    float cut[3];
+    float cut[3], v[3];
     if (pc_steady_on && joints != NULL && joint(m)->at == (uint32_t)(uintptr_t)m) {
-        pc_steady_last(joint(m)->t, cut);
+        pc_steady_last(joint(m)->t, cut, v);
     }
 }
 
@@ -177,19 +184,153 @@ void pc_steady_object(const void* m)
     record(m, NULL, 0.0f);
 }
 
+/* A stored value and where the drawing has it. */
+typedef struct {
+    double at, speed;
+    int whole;
+} Follow;
+
+typedef struct {
+    const short* track; /* whose: the actor's track */
+    int n;
+    Follow angles[JOINTS_OF_ONE][3], tracks[3];
+} Pose;
+
+#define POSES 17 /* D_800F4538 */
+
+static PC_HOST Pose* poses;
+static PC_HOST int nextPose;
+static PC_HOST const Pose* pose; /* of the joints being placed */
+
+static Pose* pose_find(const short* track)
+{
+    int i;
+    for (i = 0; poses != NULL && i < POSES; ++i) {
+        if (poses[i].track == track) {
+            return &poses[i];
+        }
+    }
+    return NULL;
+}
+
+/* A constant-speed tracker, held within most of the stored value. */
+static void follow(Follow* f, int whole, int turn, double most, int start)
+{
+    double ahead = f->at + f->speed, off = whole - ahead;
+    if (turn != 0) {
+        off = remainder(off, turn);
+    }
+    if (start || fabs(off) > 8.0 * most) {
+        f->at = whole;
+        f->speed = 0;
+    } else {
+        ahead += 0.35 * off;
+        f->speed += 0.35 * 0.35 / (2.0 - 0.35) * off;
+        off = whole - ahead;
+        if (turn != 0) {
+            off = remainder(off, turn);
+        }
+        f->at = whole - (off > most ? most : off < -most ? -most : off);
+    }
+    f->whole = whole;
+}
+
+void pc_steady_pose(const short* track, const short (*angles)[4], int n, int mode)
+{
+    Pose* p;
+    int start = 0, i, k;
+    if (!pc_steady_on || mode >= 2 || n > JOINTS_OF_ONE
+        || (poses == NULL && (poses = calloc(POSES, sizeof *poses)) == NULL)) {
+        pose = NULL; /* another pose than the actor's own */
+        return;
+    }
+    p = pose_find(track);
+    if (p == NULL) {
+        p = &poses[nextPose];
+        nextPose = (nextPose + 1) % POSES;
+        p->track = track;
+        start = 1;
+    }
+    pose = p;
+    if (mode != 0 && !start) {
+        return;
+    }
+    start |= p->n != n;
+    p->n = n;
+    for (i = 0; i < 3; ++i) {
+        follow(&p->tracks[i], track[i], 0, 2.0, start);
+        for (k = 0; k < n; ++k) {
+            follow(&p->angles[k][i], angles[k][i], 8192, 8.0, start);
+        }
+    }
+}
+
+void pc_steady_joint_turn(const void* m, const void* parent, const short* angles, int bone, const short* scale,
+    int whole, const short* size)
+{
+    const Joint* from = joint_find(parent);
+    const MATRIX *used = m, *over = parent;
+    double s[3], c[3], turn[3][3], exact[3][3];
+    int i, j, k;
+    Joint* o;
+    if (!pc_steady_on || joint_find(m) == NULL) {
+        return;
+    }
+    for (i = 0; i < 3; ++i) {
+        double a = angles[i];
+        if (pose != NULL && bone >= 0 && (bone & 0xFF) < pose->n && !(i == 0 && (bone & 0x100))) {
+            const Follow* f = &pose->angles[bone & 0xFF][i];
+            a += f->at / 2.0 - (f->whole >> 1);
+        }
+        s[i] = sin(a * 3.14159265358979 / 2048.0);
+        c[i] = cos(a * 3.14159265358979 / 2048.0);
+    }
+    turn[0][0] = c[2] * c[1];
+    turn[0][1] = s[1] * c[2] * s[0] - s[2] * c[0];
+    turn[0][2] = s[1] * c[2] * c[0] + s[2] * s[0];
+    turn[1][0] = s[2] * c[1];
+    turn[1][1] = s[1] * s[2] * s[0] + c[2] * c[0];
+    turn[1][2] = s[1] * s[2] * c[0] - c[2] * s[0];
+    turn[2][0] = -s[1];
+    turn[2][1] = c[1] * s[0];
+    turn[2][2] = c[1] * c[0];
+    for (i = 0; i < 3; ++i) {
+        for (j = 0; j < 3; ++j) {
+            exact[i][j] = 0;
+            for (k = 0; k < 3; ++k) {
+                exact[i][j] += (from != NULL && from->turned ? from->exact[i][k] : over->m[i][k] / 4096.0) * turn[k][j];
+            }
+            exact[i][j] *= whole / 4096.0 * (scale != NULL ? scale[j] / 4096.0 : 1.0);
+        }
+    }
+    o = joint(m);
+    for (i = 0; i < 3; ++i) {
+        for (j = 0; j < 3; ++j) {
+            o->exact[i][j] = (float)exact[i][j];
+            o->bend[i][j] = (float)(exact[i][j] * size[j] / 64.0 - used->m[i][j] / 4096.0);
+            if (!(fabsf(o->bend[i][j]) < 0.08f)) {
+                memset(o->bend, 0, sizeof o->bend); /* turned by something else */
+                return;
+            }
+        }
+    }
+    o->turned = 1;
+}
+
 void pc_steady_root(const void* m, const void* camera, const short* position, const short* angles, const short* scale,
     const short* track, int size, const short* offset, int flat)
 {
     const MATRIX* view = camera;
+    const Pose* smooth = pose_find(track);
     double s[3], c[3], v[3], at[3], part[3];
     int i;
-    if (joint_find(m) == NULL || !pc_steady_on || scale[0] != 4096 || scale[1] != 4096 || scale[2] != 4096) {
+    if (joint_find(m) == NULL || !pc_steady_on || scale[0] != scale[1] || scale[0] != scale[2]) {
         return;
     }
     for (i = 0; i < 3; ++i) {
         s[i] = sin(angles[i] * 3.14159265358979 / 2048.0);
         c[i] = cos(angles[i] * 3.14159265358979 / 2048.0);
-        v[i] = track[i] * size / 8192.0;
+        v[i] = (smooth != NULL ? smooth->tracks[i].at : track[i]) * scale[0] / 8192.0 * size / 4096.0;
     }
     /* as RotMatrixYXZ: z first, then x, then y */
     at[0] = c[2] * v[0] - s[2] * v[1];
@@ -200,7 +341,7 @@ void pc_steady_root(const void* m, const void* camera, const short* position, co
     part[1] = flat ? 0.0 : position[1] + at[1] - offset[1];
     part[2] = position[2] - s[1] * at[0] + c[1] * at[2] - offset[2];
     for (i = 0; i < 3; ++i) {
-        if (!(fabs(part[i]) < 3.5)) {
+        if (!(fabs(part[i]) < 4.5)) {
             return; /* placed by something else */
         }
     }
@@ -215,6 +356,10 @@ void pc_steady_joint_copy(const void* m, const void* from)
     if (j != NULL) {
         Joint copy = *j;
         copy.at = (uint32_t)(uintptr_t)m;
+        if (memcmp(((const MATRIX*)m)->m, ((const MATRIX*)from)->m, sizeof ((const MATRIX*)m)->m) != 0) {
+            copy.turned = 0; /* scaled */
+            memset(copy.bend, 0, sizeof copy.bend);
+        }
         *joint(m) = copy;
     }
 }
@@ -224,8 +369,10 @@ void pc_steady_joint_use(const void* m)
     const Joint* j = pc_steady_on ? joint_find(m) : NULL;
     if (j != NULL) {
         memcpy(pc_steady_shift, j->cut, sizeof pc_steady_shift);
+        memcpy(pc_steady_bend, j->bend, sizeof pc_steady_bend);
     } else {
         memset(pc_steady_shift, 0, sizeof pc_steady_shift);
+        memset(pc_steady_bend, 0, sizeof pc_steady_bend);
     }
 }
 

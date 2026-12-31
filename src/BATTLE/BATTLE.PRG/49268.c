@@ -191,6 +191,13 @@ void func_800B217C(vs_WepModels* weapon, MATRIX* source)
         func_800B196C(&D_800F2458.bones[parentBone], &scratch->matrix);
         *(D_800F2458.bones + i) = scratch->matrix;
         weapon->unk20[i] = scratch->matrix;
+#ifdef PLATFORM_PC
+        {
+            static const short size[3] = { 64, 64, 64 };
+            pc_steady_joint_turn(&weapon->unk20[i], scratch->parent, &scratch->rotation.vx,
+                -1, NULL, ONE, size);
+        }
+#endif
     }
 
     if (!actor->unk0.visible

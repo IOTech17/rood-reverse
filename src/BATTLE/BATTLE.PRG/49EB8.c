@@ -55,6 +55,10 @@ void func_800B28A8(D_800F4538_t* actor, MATRIX* camera, int mode)
     vs_Scratch* s2;
 
     scratch->model = actor->unk0.unk68;
+#ifdef PLATFORM_PC
+    pc_steady_pose(&actor->unk704.unk148.vx, (const short(*)[4])actor->unk704.unk0,
+        actor->unk0.nBones, mode);
+#endif
 
     gte_SetRotMatrix(camera);
     gte_SetTransMatrix(camera);
@@ -133,6 +137,11 @@ void func_800B28A8(D_800F4538_t* actor, MATRIX* camera, int mode)
 
     actor->bones[0] = scratch->matrix;
 #ifdef PLATFORM_PC
+    {
+        short scale[3] = { actor->unk0.unk2E, actor->unk0.unk30, actor->unk0.unk2C };
+        pc_steady_joint_turn(&actor->bones[0], camera, &scratch->rotation.vx, 0, scale,
+            actor->unk0.unk9_5 ? ONE : actor->unk183C, &actor->unk704.unk150[0].vx);
+    }
     if (mode != 1) {
         pc_steady_root(&actor->bones[0], camera, &actor->unk0.position.vx,
             &actor->unk0.unk24, &actor->unk0.unk2C, &actor->unk704.unk148.vx,
@@ -281,6 +290,15 @@ void func_800B28A8(D_800F4538_t* actor, MATRIX* camera, int mode)
             }
 
             actor->bones[i] = scratch->matrix;
+#ifdef PLATFORM_PC
+            if (temp < 7) {
+                short size[3] = { D_800F2458.boneScale[i].vx, D_800F2458.boneScale[i].vy,
+                    D_800F2458.boneScale[i].vz };
+                pc_steady_joint_turn(&actor->bones[i], scratch->parent,
+                    &scratch->rotation.vx,
+                    temp >= 3 && actor->unk0.freeze ? i | 0x100 : i, NULL, ONE, size);
+            }
+#endif
         }
     }
 

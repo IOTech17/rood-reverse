@@ -53,9 +53,23 @@ void pc_steady_joint_copy(const void* m, const void* from);
  * units before the joints hang on it: the whole actor shakes. Adds the part
  * cut from offset, the place used, to m's record, seen through camera.
  * angles: x, y, z (4096 = a turn); size and scale[3]: 4096 = 1; flat: not the
- * height (its shadow). Drawn at another scale, it stays on whole units. */
+ * height (its shadow). Stretched unevenly, it stays on whole units. */
 void pc_steady_root(const void* m, const void* camera, const short* position, const short* angles, const short* scale,
     const short* track, int size, const short* offset, int flat);
+/* The pose itself is stored in coarse steps: angles of 1/8192 of a turn, of
+ * which the drawing uses 1/4096, and a body height that waits and then jumps.
+ * A character that only breathes trembles with them. Once a picture, before
+ * the joints: follows the n joints' angles and the track smoothly, for the
+ * drawing only, never more than 8 angle steps (0.35 degrees) or 2 half units
+ * away; a real jump is taken at once. mode as func_800B28A8's: only 0 is a
+ * new picture. */
+void pc_steady_pose(const short* track, const short (*angles)[4], int n, int mode);
+/* m, just placed, is parent's matrix (or camera's, for the first joint) turned
+ * by angles, as func_800B17F0: kept without the GTE's rounding, from parent's
+ * unrounded one, with bone's smooth angles (bone < 0: angles as they are, bit
+ * 8: not its x). scale: 4096 = 1, NULL: none; size: the joint's own, 64 = 1. */
+void pc_steady_joint_turn(const void* m, const void* parent, const short* angles, int bone, const short* scale,
+    int whole, const short* size);
 /* The joint of the points projected next; NULL: none. */
 void pc_steady_joint_use(const void* m);
 
@@ -83,9 +97,10 @@ extern int pc_steady_zoom_whole;
 extern double pc_steady_zoom_exact;
 
 /* steady.c <-> gte.c: the last result (MAC1-3) with the part cut off,
- * and what to add to the points projected next. */
-void pc_steady_last(int32_t t[3], float cut[3]);
-extern float pc_steady_shift[3];
+ * and of what point; what to add to the points projected next and to the
+ * matrix they are turned with. */
+void pc_steady_last(int32_t t[3], float cut[3], float v[3]);
+extern float pc_steady_shift[3], pc_steady_bend[3][3];
 
 /* gpu.c: the corners recorded for the polygon at cmd; 0 if there are none
  * or its places (xy) are others. */
