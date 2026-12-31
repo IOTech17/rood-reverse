@@ -1548,14 +1548,17 @@ static void Sound_UpdateSlidesAndDelays(
     int temp;
 
 #ifdef PLATFORM_PC
-    /* Game bug: a vibrato/tremolo depth slide on a channel whose vibrato or
-     * tremolo never started reads its wave through NULL (g54, 23/3 Abasement
+    /* Game bug: a vibrato/tremolo/auto-pan depth slide on a channel whose
+     * effect never started reads its wave through NULL (g54, 23/3 Abasement
      * from Above). On the PS1 address 0 is RAM; read the same RAM here. */
     if (in_pChannel->VibratoWave == NULL) {
         in_pChannel->VibratoWave = (short*)0x80000000;
     }
     if (in_pChannel->TremoloWave == NULL) {
         in_pChannel->TremoloWave = (short*)0x80000000;
+    }
+    if (in_pChannel->AutoPanWave == NULL) {
+        in_pChannel->AutoPanWave = (short*)0x80000000;
     }
 #endif
 

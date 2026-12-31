@@ -304,7 +304,15 @@ CameraTransition* vs_battle_cameraTransition;
 int D_800F1908;
 int D_800F190C;
 D_800F1910_t D_800F1910;
+#ifdef PLATFORM_PC
+/* Game bug: scripts walk actors 0..16 (4DEA8.c setAllActorsEnabledAndAwake,
+ * expandActorSelector) but this list has 16. On the PS1 slot 16 is the next
+ * global, D_800F1968, normally 0 = no actor (1 in some menus). The PC linker puts
+ * any global there (D_800F190C, always 1): give the slot its own NULL. */
+Actor* vs_battle_actors[17];
+#else
 Actor* vs_battle_actors[16];
+#endif
 int D_800F1968;
 u_int D_800F196C;
 DR_STP D_800F1970[2];
