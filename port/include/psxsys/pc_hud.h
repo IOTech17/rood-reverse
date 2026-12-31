@@ -13,7 +13,8 @@ extern int pc_hud_on;
 extern int pc_hud_x;
 
 void pc_hud(const void* nextPrim, int x);
-/* Set while the whole picture is flat (title, loading screen, credits). */
+/* 1 while the whole picture is flat (title, loading screen, credits); 2, 3: it
+ * still shows, while the first pictures in 3D are drawn. */
 extern int pc_hud_flat;
 /* The shape to show the picture in: 4:3 for those and movies (with the
  * option), else --aspect. */

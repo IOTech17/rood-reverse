@@ -914,10 +914,16 @@ int inGame;
 int vs_main_unused2;
 int vs_main_projectionDistance;
 
+#ifdef PLATFORM_PC
+extern int pc_hud_flat; /* port/include/psxsys/pc_hud.h */
+#endif
 static void displayLoadingScreen(void)
 {
     RECT rect;
 
+#ifdef PLATFORM_PC
+    pc_hud_flat = 1; /* until vs_battle_exec draws */
+#endif
     initScreen(320, 240, vs_main_projectionDistance, 0, 0, 0);
 
     setRECT(&rect, 0, 0, 1024, 512);
@@ -999,9 +1005,6 @@ void vs_main_jumpToBattle(void)
     vs_overlay_jumpToBattle(&savedSp);
 }
 
-#ifdef PLATFORM_PC
-extern int pc_hud_flat; /* port/include/psxsys/pc_hud.h */
-#endif
 void vs_main_showEndingAndReturnToTitle(void)
 {
     inGame = 0;
@@ -1215,9 +1218,6 @@ int vs_main_execTitle(void)
 
     inGame = 1;
 
-#ifdef PLATFORM_PC
-    pc_hud_flat = 0;
-#endif
     vs_battle_exec();
     SetDispMask(0);
     vs_main_stopMusic();

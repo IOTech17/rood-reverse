@@ -215,7 +215,7 @@ static void keep_exact(int v)
     o->sxy = D[14];
     o->q = (float)q;
     o->y = (float)(at[1] * q + (int32_t)C[25] / 65536.0);
-    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0 && !(pc_hud_on && pc_hud_flat)) {
+    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0 && !(pc_hud_on && pc_hud_flat == 1)) {
         q = q * (4 * pc_aspect_h) / (3 * pc_aspect_w); /* as rtp() */
     }
     o->x = (float)(at[0] * q + (int32_t)C[24] / 65536.0);
@@ -255,7 +255,7 @@ static void rtp(int v, int sf, int lm, int last)
         n = 0x1FFFF;
     }
     mac0 = (int64_t)n * s16lo(D[9]);
-    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0 && !(pc_hud_on && pc_hud_flat)) {
+    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0 && !(pc_hud_on && pc_hud_flat == 1)) {
         mac0 = mac0 * (4 * pc_aspect_h) / (3 * pc_aspect_w); /* --aspect: see pc_gte.h */
     }
     mac0 += (int32_t)C[24];

@@ -7537,6 +7537,9 @@ void func_8007DF98(void);
 void func_8008A3A0(void);
 void func_80089098(void);
 
+#ifdef PLATFORM_PC
+extern int pc_hud_flat; /* port/include/psxsys/pc_hud.h */
+#endif
 void vs_battle_exec(void)
 {
     vs_ActorPosition position;
@@ -7565,6 +7568,11 @@ void vs_battle_exec(void)
                         break;
                     }
 
+#ifdef PLATFORM_PC
+                    if (pc_hud_flat != 0) { /* the loading screen shows for two more pictures */
+                        pc_hud_flat = (pc_hud_flat + 1) & 3;
+                    }
+#endif
                     ot = vs_main_ot[vs_main_frameBuf];
                     D_800F1870 = ot;
                     vs_scratch.frontOt = ot + 2;
