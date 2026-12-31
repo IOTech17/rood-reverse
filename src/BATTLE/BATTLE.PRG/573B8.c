@@ -196,6 +196,50 @@ int evaluateEasing(short mode, short frame, short duration)
     }
 }
 
+#ifdef PLATFORM_PC
+/** evaluateEasing without its rounding, 0 to 1 (port/include/psxsys/pc_steady.h). */
+double pcEvaluateEasing(int mode, int frame, int duration)
+{
+    double value = frame >= duration ? 1.0 : (double)frame / duration;
+    int curve = mode;
+    int power;
+    int i;
+
+    if (mode >= easingCustom0) {
+        curve = customEasings[mode - easingCustom0].curve;
+        power = customEasings[mode - easingCustom0].power;
+
+        for (i = 0; i < power; ++i) {
+            value *= value;
+        }
+
+        if (power < 0) {
+            value = 1.0 - value;
+
+            for (i = 0; i < -power; ++i) {
+                value *= value;
+            }
+
+            value = 1.0 - value;
+        }
+    }
+
+    switch (curve) {
+    case easingSineOut:
+        return __builtin_sin(value * 1.5707963267949);
+
+    case easingSineInOut:
+        return (1.0 - __builtin_cos(value * 3.14159265358979)) / 2.0;
+
+    case easingSineIn:
+        return 1.0 - __builtin_cos(value * 1.5707963267949);
+
+    default:
+        return value;
+    }
+}
+#endif
+
 /**
  * Starts loading an EVT file from disc.
  * @param file Unused, the file is taken from evtFile.

@@ -393,6 +393,13 @@ static void cross(const double a[3], const double b[3], double out[3])
 
 PC_HOST int pc_steady_zoom_whole;
 PC_HOST double pc_steady_zoom_exact;
+/* A place as the game has it and as it should be. */
+typedef struct {
+    int32_t whole[3];
+    double at[3];
+} Place;
+
+static PC_HOST Place eyes[2]; /* of a scene: what it looks at, where from */
 static PC_HOST int rollWhole, orbitAt[3], orbitFrom[3];
 static PC_HOST double rollExact, orbitWay[3];
 
@@ -437,9 +444,158 @@ static void orbit(const int* at, const int* from, double out[3])
         to[i] = (double)at[i] - from[i];
         along += to[i] * orbitWay[i];
     }
+    for (i = 0; i < 2; ++i) {
+        if (memcmp(at, eyes[i].whole, sizeof eyes[i].whole) == 0) {
+            memcpy(out, eyes[i].at, sizeof eyes[i].at);
+            return;
+        }
+    }
     length = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
     for (i = 0; known && along > length * 0.9999 && i < 3; ++i) {
         out[i] = from[i] + orbitWay[i] * length;
+    }
+}
+
+/* As CameraChannel (4DEA8.c); a unit is 4096. */
+typedef struct {
+    uint8_t mode, ease[3], time, duration, carryMomentum, carrying;
+    int32_t value, delta;
+    int16_t angle, angleDelta;
+    int32_t start[4], position[4], velocity[4], aux[4], momentumStep[4], momentumPosition[4], previous[4], computed[4],
+        current[4], other[4];
+} Channel;
+
+typedef struct {
+    Place now, before;                         /* this step's and the last one's */
+    double from[3], center[3], momentum[3], step[3]; /* of the move */
+    int32_t move[13]; /* which: a loaded state may be in the middle of another */
+} Track;
+
+static PC_HOST Track track[2];
+
+static void place(const Track* t, const int32_t* whole, double out[3])
+{
+    const Place* p = memcmp(whole, t->now.whole, sizeof t->now.whole) == 0 ? &t->now
+                   : memcmp(whole, t->before.whole, sizeof t->before.whole) == 0 ? &t->before : NULL;
+    int i;
+    for (i = 0; i < 3; ++i) {
+        out[i] = p != NULL ? p->at[i] : whole[i];
+    }
+}
+
+void pc_steady_channel(int eye, const void* channel, int first, double ease1, double ease2, double ease3,
+    double easeMomentum)
+{
+    const Channel* c = channel;
+    Track* t = &track[eye != 0];
+    double at[3], other[3], turn, angle, r0, r, limit = 8.0 * 4096.0;
+    int32_t move[13] = { c->mode, c->duration, c->value, c->delta };
+    int i;
+    if (!pc_steady_on) {
+        return;
+    }
+    for (i = 0; i < 3; ++i) {
+        move[4 + i] = c->start[i];
+        move[7 + i] = c->position[i];
+        move[10 + i] = c->velocity[i];
+    }
+    place(&track[eye == 0], c->other, other);
+    if (first) {
+        place(t, c->previous, t->from);
+        memcpy(t->move, move, sizeof move);
+        /* 4: around where the other end was; 5: the same */
+        place(&track[eye == 0], c->mode == 4 ? c->start : c->mode == 5 ? c->position : c->other, t->center);
+    }
+    for (i = 0; i < 3; ++i) {
+        at[i] = c->computed[i];
+    }
+    switch (c->mode) {
+    case 2: /* a line */
+        for (i = 0; i < 3; ++i) {
+            at[i] = t->from[i] + (c->position[i] - t->from[i]) * ease1;
+        }
+        break;
+    case 3: /* an arc around the other end, which may move */
+        r = r0 = angle = 0;
+        for (i = 0; i < 3; ++i) {
+            at[i] = t->from[i] + (c->position[i] - t->from[i]) * ease1 - other[i];
+            angle += at[i] * at[i];
+            r0 += (t->from[i] - t->center[i]) * (t->from[i] - t->center[i]);
+            r += (c->position[i] - other[i]) * (c->position[i] - other[i]);
+        }
+        r = sqrt(r0) + (sqrt(r) - sqrt(r0)) * ease1;
+        for (i = 0; i < 3; ++i) {
+            at[i] = angle > 0 ? other[i] + at[i] / sqrt(angle) * r : c->computed[i];
+        }
+        break;
+    case 4: /* a circle to a place */
+    case 5: /* a circle by an angle */
+        turn = c->angleDelta * 3.14159265358979 / 2048.0;
+        angle = c->angle * 3.14159265358979 / 2048.0;
+        r0 = hypot(t->from[0] - t->center[0], t->from[2] - t->center[2]);
+        if (r0 > 4096.0) {
+            angle = atan2(t->from[0] - t->center[0], t->from[2] - t->center[2]);
+        }
+        if (c->mode == 4) {
+            double x = c->position[0] - t->center[0], z = c->position[2] - t->center[2];
+            r = hypot(x, z) - r0;
+            if (r + r0 > 4096.0) {
+                turn += remainder(atan2(x, z) - angle - turn, 2.0 * 3.14159265358979);
+            }
+            at[1] = c->position[1];
+        } else {
+            r = c->value != 0 ? r0 * c->delta / c->value : 0;
+            at[1] = (double)c->start[1] + c->velocity[1];
+        }
+        at[1] = t->from[1] + (at[1] - t->from[1]) * ease3;
+        angle += turn * ease1;
+        r = r0 + r * ease2;
+        at[0] = t->center[0] + r * sin(angle);
+        at[2] = t->center[2] + r * cos(angle);
+        limit += r * 3.14159265358979 / 512.0; /* 4 steps */
+        break;
+    case 9: /* beside the other end */
+        for (i = 0; i < 3; ++i) {
+            at[i] = other[i] + t->from[i] - t->center[i];
+        }
+        break;
+    }
+    t->before = t->now;
+    for (i = 0; i < 3; ++i) {
+        if (c->carryMomentum & c->carrying) {
+            t->momentum[i] += t->step[i];
+            at[i] = t->momentum[i] + (at[i] - t->momentum[i]) * easeMomentum;
+        }
+        t->now.whole[i] = c->current[i];
+        t->now.at[i] = at[i];
+    }
+    for (i = 0; i < 3; ++i) {
+        if (memcmp(t->move, move, sizeof move) != 0 || !(fabs(at[i] - c->current[i]) < limit)) {
+            for (i = 0; i < 3; ++i) {
+                t->now.at[i] = c->current[i]; /* moved by something else */
+            }
+        }
+    }
+    if (c->time == c->duration) {
+        place(t, c->previous, other);
+        for (i = 0; i < 3; ++i) {
+            t->momentum[i] = t->now.at[i];
+            t->step[i] = t->now.at[i] - other[i];
+        }
+    }
+}
+
+void pc_steady_eyes(const int* lookAt, const int* lookAtChannel, const int* position, const int* positionChannel)
+{
+    const int32_t* given[2] = { lookAt, position };
+    const int32_t* own[2] = { lookAtChannel, positionChannel };
+    int i, k;
+    for (k = 0; k < 2; ++k) {
+        place(&track[k], own[k], eyes[k].at);
+        for (i = 0; i < 3; ++i) {
+            eyes[k].whole[i] = given[k][i];
+            eyes[k].at[i] += given[k][i] - own[k][i];
+        }
     }
 }
 

@@ -40,6 +40,11 @@
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity); /* port/include/psxsys/pc_mods.h */
 void pc_steady_zoom(int whole, double exact); /* port/include/psxsys/pc_steady.h */
 void pc_steady_roll(int whole, double exact);
+double pcEvaluateEasing(int mode, int frame, int duration);
+void pc_steady_channel(int eye, const void* channel, int first, double ease1, double ease2,
+    double ease3, double easeMomentum);
+void pc_steady_eyes(const int* lookAt, const int* lookAtChannel, const int* position,
+    const int* positionChannel);
 #endif
 #undef VS_4DEA8_INCLUDE
 
@@ -4585,6 +4590,12 @@ static void applyCameraState(void)
         vectorAdd(&cameraLookAt, &cameraLookAt, &CAMERA_SCRATCH->v1);
         vectorAdd(&cameraPos, &cameraPos, &CAMERA_SCRATCH->v2);
     }
+#ifdef PLATFORM_PC
+    if (cameraFollowsAshley == 0) {
+        pc_steady_eyes((int*)&cameraLookAt, (int*)&scriptCamera->lookAt.current,
+            (int*)&cameraPos, (int*)&scriptCamera->eye.current);
+    }
+#endif
     setCameraLookAt(&cameraLookAt);
     setCameraPosition(&cameraPos);
     if (scriptCamera->roll.changed != 0) {
@@ -4949,6 +4960,9 @@ static void stepCameraChannel(CameraChannel* channel, UNUSED CameraChannel* othe
     if (channel->mode == cameraModeIdle) {
         return;
     }
+#ifdef PLATFORM_PC
+    int first = channel->time == 0;
+#endif
 
     if (channel->mode != cameraModeTerrainFollow) {
         channel->time += vs_gametime_vblanksPerFrame >> 1;
@@ -5083,6 +5097,14 @@ static void stepCameraChannel(CameraChannel* channel, UNUSED CameraChannel* othe
     } else {
         vectorCopy(&channel->current, &channel->computed);
     }
+
+#ifdef PLATFORM_PC
+    pc_steady_channel(channel == &scriptCamera->eye, channel, first,
+        pcEvaluateEasing(channel->ease1, channel->time, channel->duration),
+        pcEvaluateEasing(channel->ease2, channel->time, channel->duration),
+        pcEvaluateEasing(channel->ease3, channel->time, channel->duration),
+        pcEvaluateEasing(easingSineOut, channel->time, channel->duration));
+#endif
 
     if (channel->time == channel->duration) {
 
@@ -5292,7 +5314,7 @@ static void stepAngleTween(AngleTween* tween)
 #ifdef PLATFORM_PC
     if (tween == &scriptCamera->roll) {
         pc_steady_roll(tween->value, tween->start
-            + tween->delta * (double)evaluateEasing(tween->ease, tween->elapsed, tween->duration) / ONE);
+            + tween->delta * pcEvaluateEasing(tween->ease, tween->elapsed, tween->duration));
     }
 #endif
 
@@ -5704,7 +5726,8 @@ static void stepProjectionTween(ProjectionTween* tween)
     tween->value = tween->start + ((tween->delta * CAMERA_SCRATCH->i1) >> 0xC);
 #ifdef PLATFORM_PC
     if (tween == &scriptCamera->projectionDistance) {
-        pc_steady_zoom(tween->value, tween->start + tween->delta * (double)CAMERA_SCRATCH->i1 / ONE);
+        pc_steady_zoom(tween->value, tween->start
+            + tween->delta * pcEvaluateEasing(tween->ease, tween->elapsed, tween->duration));
     }
 #endif
 

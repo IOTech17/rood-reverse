@@ -80,6 +80,16 @@ void pc_steady_joint_use(const void* m);
 void pc_steady_zoom(int whole, double exact);
 void pc_steady_roll(int whole, double exact);
 void pc_steady_orbit(const int* at, const int* from, int yaw, int pitch, int distance);
+/* A scene moves its camera's two ends (what it looks at, and the eye) along
+ * lines and circles, cut to 1/4096 of the way and of a turn: at a distance of
+ * 1300 the picture hops by two units. channel: the CameraChannel (4DEA8.c)
+ * just stepped; first: the first step of its move; ease1-3: how far along,
+ * unrounded. Works the same move out without rounding, from where the last
+ * one really ended. Then the two places the camera is given, with the
+ * channels' own. */
+void pc_steady_channel(int eye, const void* channel, int first, double ease1, double ease2, double ease3,
+    double easeMomentum);
+void pc_steady_eyes(const int* lookAt, const int* lookAtChannel, const int* position, const int* positionChannel);
 /* The game rounds the camera's place and direction to whole units and its
  * view to 1/4096. m: the view just built from position and lookAt (world
  * units * 4096), roll (4096 = a turn) and scale (4096 = 1), as
