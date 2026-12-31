@@ -113,6 +113,11 @@ DISPENV* PutDispEnv(DISPENV* env)
     if (pc_display.h <= 0) {
         pc_display.h = 240;
     }
+    /* An area taller than 256 is shown interlaced, two lines of VRAM for each
+     * of the screen's (the title: 224 -> 448), as libgpu does. */
+    if (env->disp.h > 256 && pc_display.h <= 256) {
+        pc_display.h *= 2;
+    }
     pc_display.rgb24 = env->isrgb24 != 0;
     return env;
 }

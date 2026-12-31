@@ -259,6 +259,15 @@ def analyse_frames(frames, every, findings):
     report_runs(lambda fr, run: fr[2] < BLACK_LEVEL, "black", BLACK_SECONDS, "black screen")
 
 
+def analyse_title(frames, findings):
+    """The title is the one screen shown in 448 lines: its menu is in the
+    lower half."""
+    if not any(Image.open(fr[4]).size == (512, 448) for fr in frames):
+        findings.append({"kind": "title", "severity": "error",
+                         "detail": "no 512x448 picture: the title screen is not shown whole",
+                         "shot": frames[-1][4] if frames else None})
+
+
 def analyse_audio(wav_path, start_time, frames, findings, stats):
     if not os.path.exists(wav_path):
         findings.append({"kind": "audio", "severity": "error", "detail": "no audio file"})
@@ -408,6 +417,8 @@ def run_scenario(name, args):
                          "detail": "stopped at frame %d of %d" % (run["last_frame"], frames)})
 
     analyse_frames(frame_list, args.every, findings)
+    if name == "boot":
+        analyse_title(frame_list, findings)
     analyse_audio(os.path.join(out, "audio.wav"), run["start_time"], frame_list, findings, stats)
 
     # Speed: the game runs on the host clock and the mixer renders audio in
