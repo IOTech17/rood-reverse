@@ -249,6 +249,7 @@ static void usage(const char* argv0)
         "  --headless         no window or sound (for tests; use with --dump-*)\n"
         "  --editor           open the editor (F1) at start\n"
         "  --gl               draw with the OpenGL 3.3 renderer\n"
+        "  --vulkan           draw with the Vulkan renderer (takes the options of --gl)\n"
         "  --scale N          its resolution: N x the PS1's (default 1)\n"
         "  --ps1-colours      colours and blending of the PS1, 5 bits each (with --gl)\n"
         "  --antialias N      smooth polygon edges, N = 2, 4 or 8 samples (with --gl)\n"
@@ -461,7 +462,7 @@ static void apply_presses(long frame)
 static PC_HOST const char* vramDumpPath; /* --dump-vram: written when exiting */
 static long framesShown; /* machine state: a loaded state continues its count */
 static PC_HOST int editsLoaded; /* --edits */
-static PC_HOST int glScale = 1, glExact, glChosen; /* --gl, --scale, --gl-exact */
+static PC_HOST int glScale = 1, glExact, glChosen; /* --gl (1) or --vulkan (2), --scale, --ps1-colours */
 
 long pc_frames_shown(void) { return framesShown; }
 
@@ -723,15 +724,15 @@ int main(int argc, char** argv)
                 return 2;
             }
             editsLoaded = 1;
-        } else if (strcmp(argv[i], "--gl") == 0) {
-            pc_window_use_gl(1, glScale, glExact);
-            glChosen = 1;
+        } else if (strcmp(argv[i], "--gl") == 0 || strcmp(argv[i], "--vulkan") == 0) {
+            glChosen = argv[i][2] == 'v' ? 2 : 1;
+            pc_window_use_gl(glChosen, glScale, glExact);
         } else if (strcmp(argv[i], "--gl-sw") == 0) {
             pc_window_use_gl(0, 1, 0);
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             glScale = atoi(argv[++i]);
             if (glChosen) {
-                pc_window_use_gl(1, glScale, glExact);
+                pc_window_use_gl(glChosen, glScale, glExact);
             }
         } else if (strcmp(argv[i], "--antialias") == 0 && i + 1 < argc) {
             pc_gpu_gl_samples = atoi(argv[++i]);
@@ -744,7 +745,7 @@ int main(int argc, char** argv)
         } else if (strcmp(argv[i], "--gl-exact") == 0 || strcmp(argv[i], "--ps1-colours") == 0) {
             glExact = 1;
             if (glChosen) {
-                pc_window_use_gl(1, glScale, glExact);
+                pc_window_use_gl(glChosen, glScale, glExact);
             }
         } else if (strcmp(argv[i], "--texture-filter") == 0) {
             pc_gpu_gl_filter = 1;
@@ -879,7 +880,7 @@ int main(int argc, char** argv)
         headless = 1;
     }
     if (pc_hud_on && (!pc_gpu_gl_on || pc_aspect_w * 3 == pc_aspect_h * 4)) {
-        pc_log("--hud-4-3 needs --gl and a wide --aspect: ignored");
+        pc_log("--hud-4-3 needs --gl or --vulkan and a wide --aspect: ignored");
         pc_hud_on = 0;
     }
     if (!headless) {

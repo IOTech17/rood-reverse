@@ -7,7 +7,7 @@
  *
  * The corner (768,384)-(1023,511): the test textures and CLUTs at its top
  * left (texture page x 768, y 256), the cells from (800,400). */
-#include "pc_gl.h"
+#include "pc_gpu_backend.h"
 #include "pc_gpu.h"
 #include "pc_gpu_gl.h"
 #include "pc_platform.h"
@@ -298,11 +298,7 @@ void pc_gpu_selftest(void)
     draw_cases();
     pc_gpu_gl_finish(&fbo, &s);
     gl = malloc((size_t)RW * s * RH * s * 4);
-    if (gl != NULL) {
-        gl_BindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)fbo);
-        gl_PixelStorei(GL_PACK_ALIGNMENT, 1);
-        gl_ReadPixels(RX * s, RY * s, RW * s, RH * s, GL_RGBA, GL_UNSIGNED_BYTE, gl);
-        gl_BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    if (gl != NULL && pc_gpu_backend->read(RX * s, RY * s, RW * s, RH * s, gl)) {
         for (i = 0; i < CASES; ++i) {
             int bad = 0, maskBad = 0, maxDiff = 0, x, y;
             for (y = cellY(i) - 2; y < cellY(i) + 22; ++y) {

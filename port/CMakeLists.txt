@@ -193,6 +193,14 @@ endif()
 # install, e.g. -DCMAKE_PREFIX_PATH=$HOME/.local/opt/sdl3-32.
 find_package(SDL3 REQUIRED CONFIG COMPONENTS SDL3-shared)
 target_link_libraries(vagrantstory PRIVATE m SDL3::SDL3 vs_editor)
+# --vulkan needs only Vulkan's headers (the loader comes through SDL).
+include(CheckIncludeFile)
+check_include_file(vulkan/vulkan_core.h VS_HAVE_VULKAN_HEADERS)
+if(VS_HAVE_VULKAN_HEADERS)
+    target_compile_definitions(vagrantstory PRIVATE PC_VULKAN)
+else()
+    message(STATUS "No Vulkan headers: --vulkan will not be available")
+endif()
 
 # The editor (F1): Dear ImGui and its tools, in their own shared library so
 # that their state is outside the executable's .data/.bss (save states).

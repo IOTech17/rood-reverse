@@ -19,7 +19,7 @@ void pc_window_open_editor_at_start(void);
 /* --window-shot FRAME FILE: saves the whole window (PPM) at that frame. */
 void pc_window_shot_at(long frame, const char* path);
 
-/* --gl: an OpenGL 3.3 window (falls back to SDL's renderer). renderer: the
- * GL renderer draws at scale (exact: PS1 colours), else the software
- * GPU's picture is shown. */
+/* --gl, --vulkan: a window drawn by the hardware renderer at scale (exact:
+ * PS1 colours), renderer 1 with OpenGL 3.3, 2 with Vulkan; 0: the software
+ * GPU's picture in an OpenGL window. Falls back to SDL's renderer. */
 void pc_window_use_gl(int renderer, int scale, int exact);

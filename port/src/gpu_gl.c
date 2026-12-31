@@ -1,4 +1,7 @@
-/* OpenGL renderer: see pc_gpu_gl.h. Every rule follows the software GPU
+/* Hardware renderer: see pc_gpu_gl.h. The first part decides what is drawn
+ * and hands it to a backend (pc_gpu_backend.h): OpenGL, the gl_* functions of
+ * this file, or Vulkan (gpu_vk.c, whose shaders are made from the ones here by
+ * port/tools/vkshaders.py: run it after changing one). Every rule follows the software GPU
  * (gpu.c), so at scale 1 with exact colours both pictures can be compared
  * pixel by pixel:
  *  - geometry is shifted by half a pixel: GL fills the pixels whose centre
@@ -27,6 +30,7 @@
  * Lines are drawn as the software GPU's pixels (1x1 quads), so they match. */
 #include "pc_gpu_gl.h"
 #include "pc_gl.h"
+#include "pc_gpu_backend.h"
 #include "pc_gpu.h"
 #include "pc_platform.h"
 #include "pc_texpack.h"
@@ -39,31 +43,13 @@ PC_HOST int pc_gpu_gl_on;
 PC_HOST int pc_gpu_gl_filter;
 PC_HOST int pc_gpu_gl_samples;
 
-typedef struct {
-    float x, y;           /* VRAM pixels */
-    float u, v;           /* texels */
-    float r, g, b;        /* 0-255 */
-    uint16_t page[4];     /* texture page x, y; CLUT x, y */
-    uint16_t info[4];     /* textured (1, 2 hi-res, 3 replaced, 4 tinted), raw + 2 HUD, depth, mask bit */
-    uint16_t rep[4];      /* replaced: its upload's origin and size in texels */
-} GlVert;
-
-enum { BATCH_MAX = 3 * 8192 };
+PC_HOST const PcGpuBackend* pc_gpu_backend = &pc_gpu_backend_gl;
 
 static PC_HOST GLuint hiresTex, hiresFbo, movieProgram, movieTex, movieFbo, drawProgram, copyProgram, maskProgram, stencilRb, colourRb, vao, vbo, vramTex, target, targetFbo, flatFbo, tmpTex, tmpFbo, emptyVao;
 static PC_HOST int scale = 1, exactColours;
-static PC_HOST GlVert* batch;
+static PC_HOST PcGpuVert* batch;
 static PC_HOST int batchCount;
-/* The batch's state: blend (-1 opaque, 0-3 a mode), pass (0 all texels,
- * 1 opaque texels then 2 translucent ones: a textured semi-transparent
- * batch), texture window, drawing area. */
-static PC_HOST struct {
-    int blend, twoPass;
-    int checkMask, setMask; /* E6: mask test, mask bit set by every pixel */
-    int texWin[4];
-    int clip[4];
-    unsigned repTex, refPal; /* the batch's pack image and its palette (pc_texpack.h), 0 none yet */
-} cur;
+static PC_HOST PcGpuBatch cur; /* the batch's state */
 static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
 /* Render-to-texture: per 16x16 VRAM block, 1 when its last writer was a
  * draw (not an upload or a fill). */
@@ -279,12 +265,7 @@ static void hires_source(PcGlPrim* q, const int* r)
         return;
     }
     flush();
-    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
-    gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, hiresFbo);
-    gl_Disable(GL_SCISSOR_TEST);
-    gl_BlitFramebuffer(x0 * scale, y0 * scale, (x1 + 1) * scale, (y1 + 1) * scale, x0 * scale, y0 * scale,
-        (x1 + 1) * scale, (y1 + 1) * scale, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+    pc_gpu_backend->keep(x0, y0, x1, y1);
     q->textured = 2;
 }
 
@@ -473,7 +454,7 @@ static const char* const movieFs =
     "    outColour = vec4(float(byteAt(b, y)), float(byteAt(b + 1, y)), float(byteAt(b + 2, y)), 255.0) / 255.0;\n"
     "}\n";
 
-static void upload_rows(int x, int y, int w, int h)
+static void gl_upload(int x, int y, int w, int h)
 {
     gl_BindTexture(GL_TEXTURE_2D, vramTex);
     gl_PixelStorei(GL_UNPACK_ALIGNMENT, 2);
@@ -482,20 +463,18 @@ static void upload_rows(int x, int y, int w, int h)
     gl_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
-int pc_gpu_gl_init(int s, int exact)
+static int gl_init(int s, int exact)
 {
+    (void)s; /* scale, set by pc_gpu_gl_init */
     static const char* const attribs[] = { "pos", "texel", "colour", "page", "info", "rep" };
     GLenum status;
     GLint format = exact ? GL_RGB5_A1 : GL_RGBA8;
     int samples = pc_gpu_gl_samples;
-    scale = s < 1 ? 1 : s > 8 ? 8 : s;
-    exactColours = exact;
     drawProgram = pc_gl_program(drawVs, drawFs, attribs, 6);
     copyProgram = pc_gl_program(copyVs, copyFs, NULL, 0);
     maskProgram = pc_gl_program(fullVs, maskFs, NULL, 0);
     movieProgram = pc_gl_program(fullVs, movieFs, NULL, 0);
-    batch = malloc(sizeof *batch * BATCH_MAX);
-    if (drawProgram == 0 || copyProgram == 0 || maskProgram == 0 || movieProgram == 0 || batch == NULL) {
+    if (drawProgram == 0 || copyProgram == 0 || maskProgram == 0 || movieProgram == 0) {
         return 0;
     }
     uVram = gl_GetUniformLocation(drawProgram, "vram");
@@ -520,7 +499,7 @@ int pc_gpu_gl_init(int s, int exact)
     gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     gl_TexImage2D(GL_TEXTURE_2D, 0, GL_R16UI, PC_VRAM_W, PC_VRAM_H, 0, GL_RED_INTEGER, GL_UNSIGNED_SHORT, NULL);
-    upload_rows(0, 0, PC_VRAM_W, PC_VRAM_H);
+    gl_upload(0, 0, PC_VRAM_W, PC_VRAM_H);
 
     gl_GenTextures(1, &target);
     gl_BindTexture(GL_TEXTURE_2D, target);
@@ -598,29 +577,40 @@ int pc_gpu_gl_init(int s, int exact)
     gl_GenBuffers(1, &vbo);
     gl_BindVertexArray(vao);
     gl_BindBuffer(GL_ARRAY_BUFFER, vbo);
-    gl_BufferData(GL_ARRAY_BUFFER, sizeof *batch * BATCH_MAX, NULL, GL_STREAM_DRAW);
+    gl_BufferData(GL_ARRAY_BUFFER, sizeof *batch * PC_GPU_BATCH_MAX, NULL, GL_STREAM_DRAW);
     gl_EnableVertexAttribArray(0);
-    gl_VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(GlVert), (void*)offsetof(GlVert, x));
+    gl_VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, x));
     gl_EnableVertexAttribArray(1);
-    gl_VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(GlVert), (void*)offsetof(GlVert, u));
+    gl_VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, u));
     gl_EnableVertexAttribArray(2);
-    gl_VertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(GlVert), (void*)offsetof(GlVert, r));
+    gl_VertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, r));
     gl_EnableVertexAttribArray(3);
-    gl_VertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, sizeof(GlVert), (void*)offsetof(GlVert, page));
+    gl_VertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, page));
     gl_EnableVertexAttribArray(4);
-    gl_VertexAttribIPointer(4, 4, GL_UNSIGNED_SHORT, sizeof(GlVert), (void*)offsetof(GlVert, info));
+    gl_VertexAttribIPointer(4, 4, GL_UNSIGNED_SHORT, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, info));
     gl_EnableVertexAttribArray(5);
-    gl_VertexAttribIPointer(5, 4, GL_UNSIGNED_SHORT, sizeof(GlVert), (void*)offsetof(GlVert, rep));
+    gl_VertexAttribIPointer(5, 4, GL_UNSIGNED_SHORT, sizeof(PcGpuVert), (void*)offsetof(PcGpuVert, rep));
     gl_BindVertexArray(0);
+    if (samples > 1) {
+        pc_log("gl renderer: anti-aliasing, %d samples", samples);
+    }
+    return 1;
+}
+
+int pc_gpu_gl_init(int s, int exact)
+{
+    scale = s < 1 ? 1 : s > 8 ? 8 : s;
+    exactColours = exact;
+    batch = malloc(sizeof *batch * PC_GPU_BATCH_MAX);
+    if (batch == NULL || !pc_gpu_backend->init(scale, exact)) {
+        return 0;
+    }
     cur.blend = -2; /* nothing yet */
     pc_gpu_gl_on = 1;
     /* What the VRAM already holds (the BIOS, a loaded state). */
     pc_gpu_gl_load(0, 0, PC_VRAM_W, PC_VRAM_H);
-    pc_log("gl renderer: %dx%d target (scale %d)%s", PC_VRAM_W * scale, PC_VRAM_H * scale, scale,
-        exact ? ", PS1 colours" : "");
-    if (samples > 1) {
-        pc_log("gl renderer: anti-aliasing, %d samples", samples);
-    }
+    pc_log("%s renderer: %dx%d target (scale %d)%s", pc_gpu_backend->name, PC_VRAM_W * scale, PC_VRAM_H * scale,
+        scale, exact ? ", PS1 colours" : "");
     return 1;
 }
 
@@ -666,7 +656,7 @@ static void bind_target(void)
 /* Before a batch with the mask test: stencil 1 where the target's mask bit
  * is set, inside the scissor (x, y, w, h in target pixels); the batch then
  * draws where the stencil is 0. */
-static void mask_prepass(int x, int y, int w, int h)
+static void mask_prepass(int x, int y, int w, int h, int setMask)
 {
     gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
     gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, tmpFbo);
@@ -693,26 +683,16 @@ static void mask_prepass(int x, int y, int w, int h)
     /* The batch: where no mask bit; if it sets the bit, its pixels are
      * protected from the batch's later primitives too, as on the PS1. */
     gl_StencilFunc(GL_EQUAL, 0, 0xFF);
-    gl_StencilOp(GL_KEEP, GL_KEEP, cur.setMask ? GL_INCR : GL_KEEP);
+    gl_StencilOp(GL_KEEP, GL_KEEP, setMask ? GL_INCR : GL_KEEP);
 }
 
-static void flush(void)
+static void gl_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
 {
-    int sx, sy, sw, sh;
-    int exactBlended = exactColours && cur.blend == 3 ? 2 : exactColours;
-    if (batchCount == 0) {
-        return;
-    }
-    sx = cur.clip[0] * scale;
-    sy = cur.clip[1] * scale;
-    sw = (cur.clip[2] - cur.clip[0] + 1) * scale;
-    sh = (cur.clip[3] - cur.clip[1] + 1) * scale;
-    if (sw <= 0 || sh <= 0) {
-        batchCount = 0;
-        return;
-    }
-    if (cur.checkMask) {
-        mask_prepass(sx, sy, sw, sh);
+    int sx = b->clip[0] * scale, sy = b->clip[1] * scale;
+    int sw = (b->clip[2] - b->clip[0] + 1) * scale, sh = (b->clip[3] - b->clip[1] + 1) * scale;
+    int exactBlended = exactColours && b->blend == 3 ? 2 : exactColours;
+    if (b->checkMask) {
+        mask_prepass(sx, sy, sw, sh, b->setMask);
     }
     bind_target();
     gl_Enable(GL_SCISSOR_TEST);
@@ -728,34 +708,44 @@ static void flush(void)
     gl_BindTexture(GL_TEXTURE_2D, hiresTex);
     gl_Uniform1i(uHires, 1);
     gl_ActiveTexture(GL_TEXTURE2);
-    gl_BindTexture(GL_TEXTURE_2D, cur.repTex);
+    gl_BindTexture(GL_TEXTURE_2D, b->repTex);
     gl_Uniform1i(uRepTex, 2);
     gl_ActiveTexture(GL_TEXTURE3);
-    gl_BindTexture(GL_TEXTURE_2D, cur.refPal);
+    gl_BindTexture(GL_TEXTURE_2D, b->refPal);
     gl_Uniform1i(uRefPal, 3);
     gl_ActiveTexture(GL_TEXTURE0);
-    gl_Uniform4i(uTexWin, cur.texWin[0], cur.texWin[1], cur.texWin[2], cur.texWin[3]);
+    gl_Uniform4i(uTexWin, b->texWin[0], b->texWin[1], b->texWin[2], b->texWin[3]);
     gl_BindVertexArray(vao);
     gl_BindBuffer(GL_ARRAY_BUFFER, vbo);
-    gl_BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sizeof *batch * (size_t)batchCount), batch);
-    if (cur.twoPass) {
+    gl_BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sizeof *v * (size_t)count), v);
+    if (b->twoPass) {
         gl_Uniform1i(uPass, 1);
         set_blend(-1);
-        gl_DrawArrays(GL_TRIANGLES, 0, batchCount);
+        gl_DrawArrays(GL_TRIANGLES, 0, count);
         gl_Uniform1i(uExact, exactBlended);
         gl_Uniform1i(uPass, 2);
-        set_blend(cur.blend);
-        gl_DrawArrays(GL_TRIANGLES, 0, batchCount);
+        set_blend(b->blend);
+        gl_DrawArrays(GL_TRIANGLES, 0, count);
     } else {
         gl_Uniform1i(uExact, exactBlended);
         gl_Uniform1i(uPass, 0);
-        set_blend(cur.blend);
-        gl_DrawArrays(GL_TRIANGLES, 0, batchCount);
+        set_blend(b->blend);
+        gl_DrawArrays(GL_TRIANGLES, 0, count);
     }
     gl_BindVertexArray(0);
     gl_Disable(GL_SCISSOR_TEST);
     gl_Disable(GL_BLEND);
     gl_Disable(GL_STENCIL_TEST);
+}
+
+static void flush(void)
+{
+    if (batchCount == 0) {
+        return;
+    }
+    if (cur.clip[2] >= cur.clip[0] && cur.clip[3] >= cur.clip[1]) {
+        pc_gpu_backend->draw(&cur, batch, batchCount);
+    }
     batchCount = 0;
     cur.repTex = 0;
     cur.refPal = 0;
@@ -806,7 +796,7 @@ static void refresh_textures(const PcGlPrim* p)
     flush();
     for (int t = 0; t < 32; ++t) {
         if (hit & (1u << t)) {
-            upload_rows((t % 16) * 64, (t / 16) * 256, 64, 256);
+            pc_gpu_backend->upload((t % 16) * 64, (t / 16) * 256, 64, 256);
         }
     }
     dirtyTiles &= ~hit;
@@ -822,7 +812,7 @@ static void begin(const PcGlPrim* p, int verts)
     if (p->textured) {
         refresh_textures(p);
     }
-    if (batchCount + verts > BATCH_MAX || blend != cur.blend || twoPass != cur.twoPass
+    if (batchCount + verts > PC_GPU_BATCH_MAX || blend != cur.blend || twoPass != cur.twoPass
         || (rep != 0 && cur.repTex != 0 && rep != cur.repTex) || (pal != 0 && cur.refPal != 0 && pal != cur.refPal)
         || p->checkMask != cur.checkMask || (p->checkMask && p->setMask != cur.setMask)
         || memcmp(texWin, cur.texWin, sizeof texWin) != 0 || memcmp(clip, cur.clip, sizeof clip) != 0) {
@@ -844,7 +834,7 @@ static void begin(const PcGlPrim* p, int verts)
 
 static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, int g, int b)
 {
-    GlVert* o = &batch[batchCount++];
+    PcGpuVert* o = &batch[batchCount++];
     /* A pixel's left edge is at x + 0.5 here (see the vertex shader). */
     o->x = p->hud ? p->hudAt + (x + 0.5f - p->hudAt) * p->hudScale - 0.5f : x;
     o->y = y;
@@ -977,6 +967,16 @@ void pc_gpu_gl_line(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b)
     }
 }
 
+static void gl_fill(int x, int y, int w, int h, float r, float g, float b)
+{
+    bind_target();
+    gl_Enable(GL_SCISSOR_TEST);
+    gl_Scissor(x * scale, y * scale, w * scale, h * scale);
+    gl_ClearColor(r, g, b, 0.0f);
+    gl_Clear(GL_COLOR_BUFFER_BIT);
+    gl_Disable(GL_SCISSOR_TEST);
+}
+
 void pc_gpu_gl_fill(int x, int y, int w, int h, uint32_t rgb24)
 {
     float r = (float)(rgb24 & 0xFF), g = (float)((rgb24 >> 8) & 0xFF), b = (float)((rgb24 >> 16) & 0xFF);
@@ -990,18 +990,11 @@ void pc_gpu_gl_fill(int x, int y, int w, int h, uint32_t rgb24)
         g = (float)((int)g >> 3) * (255.0f / 31.0f);
         b = (float)((int)b >> 3) * (255.0f / 31.0f);
     }
-    bind_target();
-    gl_Enable(GL_SCISSOR_TEST);
-    gl_Scissor(x * scale, y * scale, w * scale, h * scale);
-    gl_ClearColor(r / 255.0f, g / 255.0f, b / 255.0f, 0.0f);
-    gl_Clear(GL_COLOR_BUFFER_BIT);
-    gl_Disable(GL_SCISSOR_TEST);
+    pc_gpu_backend->fill(x, y, w, h, r / 255.0f, g / 255.0f, b / 255.0f);
 }
 
-/* The native VRAM's pixels into the texture copy and the target. */
-static void copy_native(int x, int y, int w, int h)
+static void gl_copy(int x, int y, int w, int h)
 {
-    upload_rows(x, y, w, h);
     bind_target();
     gl_UseProgram(copyProgram);
     gl_ActiveTexture(GL_TEXTURE0);
@@ -1014,6 +1007,13 @@ static void copy_native(int x, int y, int w, int h)
     gl_BindVertexArray(emptyVao);
     gl_DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     gl_BindVertexArray(0);
+}
+
+/* The native VRAM's pixels into the texture copy and the target. */
+static void copy_native(int x, int y, int w, int h)
+{
+    pc_gpu_backend->upload(x, y, w, h);
+    pc_gpu_backend->copy(x, y, w, h);
 }
 
 void pc_gpu_gl_load(int x, int y, int w, int h)
@@ -1045,14 +1045,8 @@ void pc_gpu_gl_reload(void)
     copy_native(0, 0, PC_VRAM_W, PC_VRAM_H);
 }
 
-void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h)
+static void gl_move(int sx, int sy, int dx, int dy, int w, int h)
 {
-    if (w <= 0 || h <= 0 || sx + w > PC_VRAM_W || sy + h > PC_VRAM_H || dx + w > PC_VRAM_W
-        || dy + h > PC_VRAM_H) {
-        pc_gpu_gl_load(dx, dy, w, h); /* wrapping copy: the native result */
-        return;
-    }
-    flush();
     /* Through the temporary target: the regions may overlap. */
     gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
     gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, tmpFbo);
@@ -1063,12 +1057,39 @@ void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h)
     gl_BlitFramebuffer(0, 0, w * scale, h * scale, dx * scale, dy * scale, (dx + w) * scale, (dy + h) * scale,
         GL_COLOR_BUFFER_BIT, GL_NEAREST);
     gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+/* The target's area copied for the shader (textured 2). */
+static void gl_keep(int x0, int y0, int x1, int y1)
+{
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
+    gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, hiresFbo);
+    gl_Disable(GL_SCISSOR_TEST);
+    gl_BlitFramebuffer(x0 * scale, y0 * scale, (x1 + 1) * scale, (y1 + 1) * scale, x0 * scale, y0 * scale,
+        (x1 + 1) * scale, (y1 + 1) * scale, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h)
+{
+    if (w <= 0 || h <= 0 || sx + w > PC_VRAM_W || sy + h > PC_VRAM_H || dx + w > PC_VRAM_W
+        || dy + h > PC_VRAM_H) {
+        pc_gpu_gl_load(dx, dy, w, h); /* wrapping copy: the native result */
+        return;
+    }
+    flush();
+    pc_gpu_backend->move(sx, sy, dx, dy, w, h);
     mark_blocks(dx, dy, dx + w - 1, dy + h - 1, 1); /* the scaled pixels moved with it */
 }
 
 void pc_gpu_gl_finish(unsigned* fbo, int* s)
 {
     flush();
+    *s = scale;
+    if (pc_gpu_backend != &pc_gpu_backend_gl) {
+        *fbo = 0;
+        return;
+    }
     if (targetFbo != flatFbo) {
         gl_BindFramebuffer(GL_READ_FRAMEBUFFER, targetFbo);
         gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, flatFbo);
@@ -1078,7 +1099,15 @@ void pc_gpu_gl_finish(unsigned* fbo, int* s)
         gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
     }
     *fbo = flatFbo;
-    *s = scale;
+}
+
+static int gl_read(int x, int y, int w, int h, uint8_t* rgba)
+{
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, flatFbo);
+    gl_PixelStorei(GL_PACK_ALIGNMENT, 1);
+    gl_ReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    return gl_GetError() == GL_NO_ERROR;
 }
 
 void pc_gpu_gl_movie(int x, int y, int w, int h, unsigned* fbo)
@@ -1087,7 +1116,7 @@ void pc_gpu_gl_movie(int x, int y, int w, int h, unsigned* fbo)
     /* The native VRAM is the truth: refresh every changed tile. */
     for (int t = 0; t < 32; ++t) {
         if (dirtyTiles & (1u << t)) {
-            upload_rows((t % 16) * 64, (t / 16) * 256, 64, 256);
+            gl_upload((t % 16) * 64, (t / 16) * 256, 64, 256);
         }
     }
     dirtyTiles = 0;
@@ -1120,3 +1149,39 @@ void pc_gpu_gl_movie(int x, int y, int w, int h, unsigned* fbo)
     gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
     *fbo = movieFbo;
 }
+
+static unsigned gl_texture(const void* rgba, int pitch, int w, int h, int sharp)
+{
+    GLuint tex = 0;
+    gl_GenTextures(1, &tex);
+    gl_BindTexture(GL_TEXTURE_2D, tex);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sharp ? GL_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sharp ? GL_NEAREST : GL_LINEAR);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl_PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl_PixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
+    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    gl_PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (!sharp) {
+        /* Filtered: mipmaps and the GPU's highest anisotropy (GL 4.6 or
+         * EXT_texture_filter_anisotropic, same enums; 0 when neither). */
+        GLfloat aniso = 0;
+        gl_GenerateMipmap(GL_TEXTURE_2D);
+        gl_GetFloatv(0x84FF /* MAX_TEXTURE_MAX_ANISOTROPY */, &aniso);
+        while (gl_GetError() != GL_NO_ERROR) {
+        }
+        if (aniso > 1) {
+            static PC_HOST int told;
+            gl_TexParameterf(GL_TEXTURE_2D, 0x84FE /* TEXTURE_MAX_ANISOTROPY */, aniso);
+            if (!told) {
+                told = 1;
+                pc_log("texpack: larger images: mipmaps, anisotropic filtering x%g", (double)aniso);
+            }
+        }
+    }
+    return tex;
+}
+
+const PcGpuBackend pc_gpu_backend_gl = { "gl", gl_init, gl_upload, gl_copy, gl_draw, gl_fill, gl_keep, gl_move,
+    gl_texture, gl_read };

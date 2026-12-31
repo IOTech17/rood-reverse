@@ -2,8 +2,8 @@
  *
  * Shows the PS1 display area produced by the software GPU, scaled to the
  * window with a 4:3 picture (the PS1 output is 4:3 whatever its horizontal
- * resolution). This is the simple presentation path; the OpenGL and Vulkan
- * renderers will replace it.
+ * resolution). This is the simple presentation path; --gl and --vulkan draw
+ * with the hardware renderer instead (gpu_gl.c, gpu_vk.c).
  *
  * Input: keyboard and any SDL gamepad, merged into one PS1 digital pad.
  *   Keyboard: arrows = D-pad, X = Cross, C = Circle, S = Square,
@@ -16,7 +16,9 @@
 #include "pc_editor.h"
 #include "pc_mods.h"
 #include "pc_gpu.h"
+#include "pc_gpu_backend.h"
 #include "pc_gpu_gl.h"
+#include "pc_gpu_vk.h"
 #include "pc_gte.h"
 #include "pc_iso9660.h"
 #include "pc_pad.h"
@@ -44,7 +46,7 @@ static PC_HOST int texW, texH;
 static PC_HOST SDL_Texture* upscaled;
 static PC_HOST int upW, upH;
 #define MAX_UPSCALED 4096 /* cap on the intermediate texture's width */
-static void draw_sharp(int w, int h);
+static void draw_sharp(SDL_Texture* picture);
 /* Live view of the paused editor: the trial run ends when the game has shown
  * its other buffer twice (the first may have been drawn before the change),
  * or after PREVIEW_MAX frames (screens drawn once). */
@@ -56,13 +58,17 @@ static PC_HOST SDL_Gamepad* gamepads[4];
 static PC_HOST int editorAtStart;
 /* --gl: an OpenGL 3.3 window (present_gl.c) instead of SDL's renderer. */
 static PC_HOST int useGl;    /* 1 the GL renderer draws, 2 the software picture in a GL window */
+/* --vulkan: SDL's own Vulkan renderer shows the picture gpu_vk.c drew. */
+static PC_HOST int useVulkan;
+static PC_HOST SDL_Texture* vkPicture; /* this frame's, or NULL: the software picture */
 static PC_HOST int glScale = 1, glExact;
 static PC_HOST SDL_GLContext glContext;
 
 void pc_window_open_editor_at_start(void) { editorAtStart = 1; }
 void pc_window_use_gl(int renderer, int scale, int exact)
 {
-    useGl = renderer ? 1 : 2;
+    useVulkan = renderer == 2;
+    useGl = useVulkan ? 0 : renderer ? 1 : 2;
     glScale = scale;
     glExact = exact;
 }
@@ -243,6 +249,26 @@ static int open_gl(void)
     return 1;
 }
 
+/* --vulkan: SDL's renderer on Vulkan, and ours on its device; 0 (nothing
+ * left open) if unavailable. */
+static int open_vulkan(void)
+{
+    window = SDL_CreateWindow("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE, LOGICAL_H / 2 * WINDOW_SCALE,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+    renderer = window ? SDL_CreateRenderer(window, "vulkan") : NULL;
+    if (renderer == NULL) {
+        pc_log("window: no Vulkan window: %s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        window = NULL;
+        return 0;
+    }
+    pc_gpu_backend = &pc_gpu_backend_vk;
+    if (!pc_gpu_vk_device(renderer) || !pc_gpu_gl_init(glScale, glExact)) {
+        pc_log("window: the Vulkan renderer failed, showing the software picture");
+    }
+    return 1;
+}
+
 int pc_window_open(void)
 {
     /* Keep the default Ctrl-C/SIGTERM behaviour: SDL's handlers would only
@@ -255,8 +281,11 @@ int pc_window_open(void)
     if (useGl && !open_gl()) {
         pc_log("window: OpenGL unavailable, using SDL's renderer");
     }
+    if (useVulkan && !open_vulkan()) {
+        pc_log("window: Vulkan unavailable, using SDL's renderer");
+    }
     if (glContext == NULL) {
-        if (!SDL_CreateWindowAndRenderer("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE,
+        if (renderer == NULL && !SDL_CreateWindowAndRenderer("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE,
                 LOGICAL_H / 2 * WINDOW_SCALE, SDL_WINDOW_RESIZABLE, &window, &renderer)) {
             pc_log("window: cannot create the window: %s", SDL_GetError());
             SDL_Quit();
@@ -434,9 +463,9 @@ static void show_frame(int w, int h)
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     if (editor) {
-        pc_editor_render((uintptr_t)texture, w, h);
-    } else if (texture != NULL) {
-        draw_sharp(w, h);
+        pc_editor_render((uintptr_t)(vkPicture ? vkPicture : texture), w, h);
+    } else if (vkPicture != NULL || texture != NULL) {
+        draw_sharp(vkPicture ? vkPicture : texture);
     }
     if (shot_due()) {
         save_window_shot();
@@ -453,6 +482,23 @@ static void write_ppm(const char* path, const uint8_t* rgb, int w, int h)
         fwrite(rgb, 3, (size_t)w * h, f);
         fclose(f);
     }
+}
+
+/* The hardware renderer's pixels (8-bit RGB). */
+static int read_target(unsigned fbo, int x, int y, int w, int h, uint8_t* out)
+{
+    uint8_t* rgba;
+    int done;
+    if (glContext != NULL) {
+        return pc_present_gl_read_fbo(fbo, x, y, w, h, out);
+    }
+    rgba = malloc((size_t)w * h * 4);
+    done = rgba != NULL && pc_gpu_backend->read(x, y, w, h, rgba);
+    for (size_t i = 0; done && i < (size_t)w * h; ++i) {
+        SDL_memcpy(out + i * 3, rgba + i * 4, 3);
+    }
+    free(rgba);
+    return done;
 }
 
 /* VS_GL_COMPARE=F1,F2,...:PREFIX (QA): at those frames, the software GPU's
@@ -499,7 +545,7 @@ static void compare_pictures(unsigned fbo, int x0, int y0, int s)
     SDL_snprintf(path, sizeof path, "%s-%ld-sw.ppm", prefix, frame);
     write_ppm(path, rgb, w, h);
     gl = malloc((size_t)w * s * h * s * 3);
-    if (gl != NULL && pc_present_gl_read_fbo(fbo, x0, y0, w * s, h * s, gl)) {
+    if (gl != NULL && read_target(fbo, x0, y0, w * s, h * s, gl)) {
         SDL_snprintf(path, sizeof path, "%s-%ld-gl.ppm", prefix, frame);
         write_ppm(path, gl, w * s, h * s);
         pc_log("window: frame %ld compared pictures saved to %s-%ld-*.ppm", frame, prefix, frame);
@@ -517,7 +563,9 @@ void pc_window_present(void)
         pc_window_poll_input();
     }
     int fresh;
-    if (pc_gpu_gl_on && pc_display.enabled && pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
+    /* (With --vulkan a 24-bit movie is shown from the software GPU's
+     * picture below: the same pixels.) */
+    if (glContext != NULL && pc_gpu_gl_on && pc_display.enabled && pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
         unsigned fbo;
         pc_gpu_gl_movie(pc_display.x, pc_display.y, pc_display.w, pc_display.h, &fbo);
         compare_pictures(fbo, 0, 0, 1);
@@ -541,11 +589,20 @@ void pc_window_present(void)
         }
         pc_gpu_gl_finish(&fbo, &s);
         compare_pictures(fbo, pc_display.x * s, pc_display.y * s, s);
-        pc_present_gl_from_fbo(fbo, pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s);
-        texW = pc_display.w;
-        texH = pc_display.h;
-        show_frame(texW, texH);
-        goto held;
+        if (glContext == NULL) {
+            int outW = 0, outH = 0;
+            SDL_GetWindowSizeInPixels(window, &outW, &outH);
+            vkPicture = pc_gpu_vk_picture(pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s,
+                outW, outH);
+        } else {
+            pc_present_gl_from_fbo(fbo, pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s);
+        }
+        if (glContext != NULL || vkPicture != NULL) {
+            texW = pc_display.w;
+            texH = pc_display.h;
+            show_frame(texW, texH);
+            goto held;
+        }
     }
     fresh = pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0;
     if (fresh && glContext != NULL) {
@@ -553,7 +610,8 @@ void pc_window_present(void)
         texW = w;
         texH = h;
     } else if (fresh) {
-        if (texture == NULL || w != texW || h != texH) {
+        vkPicture = NULL;
+        if (texture == NULL || w != texture->w || h != texture->h) {
             SDL_DestroyTexture(texture);
             texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24,
                 SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -562,9 +620,9 @@ void pc_window_present(void)
                 return;
             }
             SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
-            texW = w;
-            texH = h;
         }
+        texW = w;
+        texH = h;
         SDL_UpdateTexture(texture, NULL, rgb, w * 3);
     }
     show_frame(w, h);
@@ -607,14 +665,14 @@ held:
     }
 }
 
-/* Draws the game texture (w x h) into the 4:3 area with sharp-bilinear
+/* Draws the game's picture into the 4:3 area with sharp-bilinear
  * scaling; falls back to a plain stretch if the GPU refuses a target. */
-static void draw_sharp(int w, int h)
+static void draw_sharp(SDL_Texture* picture)
 {
-    int outW = 0, outH = 0, k, kx, ky;
+    int outW = 0, outH = 0, k, kx, ky, w = picture->w, h = picture->h;
     /* Size of the letterboxed 4:3 area on screen, in real pixels. */
     if (!SDL_GetCurrentRenderOutputSize(renderer, &outW, &outH) || outW <= 0 || outH <= 0) {
-        SDL_RenderTexture(renderer, texture, NULL, NULL);
+        SDL_RenderTexture(renderer, picture, NULL, NULL);
         return;
     }
     if (outW * pc_aspect_h > outH * pc_aspect_w) {
@@ -627,9 +685,15 @@ static void draw_sharp(int w, int h)
     ky = (outH + h - 1) / h;
     k = kx > ky ? kx : ky;
     if (k < 1) k = 1;
+    if (picture == vkPicture && (w > outW || h > outH)) { /* --scale above the window's size: smoothed down */
+        SDL_SetTextureScaleMode(picture, SDL_SCALEMODE_LINEAR);
+        SDL_RenderTexture(renderer, picture, NULL, NULL);
+        return;
+    }
+    SDL_SetTextureScaleMode(picture, SDL_SCALEMODE_NEAREST);
     while (k > 1 && w * k > MAX_UPSCALED) --k;
     if (k == 1) {
-        SDL_RenderTexture(renderer, texture, NULL, NULL);
+        SDL_RenderTexture(renderer, picture, NULL, NULL);
         return;
     }
     if (upscaled == NULL || upW != w * k || upH != h * k) {
@@ -638,7 +702,7 @@ static void draw_sharp(int w, int h)
             SDL_TEXTUREACCESS_TARGET, w * k, h * k);
         if (upscaled == NULL) {
             upW = upH = 0;
-            SDL_RenderTexture(renderer, texture, NULL, NULL);
+            SDL_RenderTexture(renderer, picture, NULL, NULL);
             return;
         }
         SDL_SetTextureScaleMode(upscaled, SDL_SCALEMODE_LINEAR);
@@ -647,7 +711,7 @@ static void draw_sharp(int w, int h)
     }
     /* Pass 1: whole-factor nearest-neighbour enlargement. */
     SDL_SetRenderTarget(renderer, upscaled);
-    SDL_RenderTexture(renderer, texture, NULL, NULL);
+    SDL_RenderTexture(renderer, picture, NULL, NULL);
     SDL_SetRenderTarget(renderer, NULL);
     /* Pass 2: smooth the small remaining step into the 4:3 area. */
     SDL_RenderTexture(renderer, upscaled, NULL, NULL);
@@ -666,6 +730,8 @@ void pc_window_close(void)
             gamepads[i] = NULL;
         }
     }
+    pc_gpu_vk_close();
+    vkPicture = NULL;
     SDL_DestroyTexture(upscaled);
     upscaled = NULL;
     SDL_DestroyTexture(texture);
