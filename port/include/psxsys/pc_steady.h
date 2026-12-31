@@ -24,6 +24,11 @@ void pc_steady_get(PcSteady* out, int n);
 /* cmd: the polygon's first command word (colour and code). d NULL: 3 corners. */
 void pc_steady_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const PcSteady* c, const PcSteady* d);
 
+/* The game draws far room polygons with half-size textures, one polygon at a
+ * time: walls jump and blur as the camera passes. A texture filter does this
+ * job at every distance: then the whole ones are used. */
+int pc_steady_whole_textures(void);
+
 /* The models (4B16C.c): points kept by vertex index, the corners of the face
  * being drawn, then its polygons, each corner found by its rounded place. */
 void pc_steady_vertices(int first, int n);

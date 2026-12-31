@@ -1015,28 +1015,54 @@ static void corner(const PcGlPrim* p, const PcGlVertex* a)
     }
 }
 
-/* Moves a triangle's sides out by a quarter of a PS1 pixel. Surfaces that
- * only meet once rounded to whole pixels (a wall behind a door frame) would
- * show a thin gap at their exact places. */
-static void widen(PcGlVertex t[3])
+/* Moves the sides of the triangle just put out by a quarter of a PS1 pixel.
+ * Surfaces that only meet once rounded to whole pixels (a wall behind a door
+ * frame) would show a thin gap at their exact places. The texture and the
+ * colours go on into the rim as they are inside: they don't stretch. */
+static void widen(PcGpuVert t[3])
 {
-    float nx[3], ny[3];
-    float area = (t[1].fx - t[0].fx) * (t[2].fy - t[0].fy) - (t[1].fy - t[0].fy) * (t[2].fx - t[0].fx);
+    float nx[3], ny[3], x[3], y[3], value[3][6];
+    float ax = t[1].x - t[0].x, ay = t[1].y - t[0].y, bx = t[2].x - t[0].x, by = t[2].y - t[0].y;
+    float area = ax * by - ay * bx, longest = 0.0f;
     for (int i = 0; i < 3; ++i) {
-        const PcGlVertex* n = &t[(i + 1) % 3];
-        float dx = n->fx - t[i].fx, dy = n->fy - t[i].fy, length = sqrtf(dx * dx + dy * dy);
+        const PcGpuVert* n = &t[(i + 1) % 3];
+        float dx = n->x - t[i].x, dy = n->y - t[i].y, length = sqrtf(dx * dx + dy * dy);
         if (length == 0.0f || area == 0.0f) {
             return;
         }
+        longest = length > longest ? length : longest;
         nx[i] = (area < 0.0f ? -dy : dy) / length;
         ny[i] = (area < 0.0f ? dx : -dx) / length;
+        /* what is linear on the screen (the vertex shader) */
+        float v[6] = { t[i].q, t[i].u * t[i].q, t[i].v * t[i].q, t[i].r * t[i].q, t[i].g * t[i].q, t[i].b * t[i].q };
+        memcpy(value[i], v, sizeof v);
     }
     for (int i = 0; i < 3; ++i) {
         int j = (i + 2) % 3;
         float d = 1.0f + nx[i] * nx[j] + ny[i] * ny[j];
         float k = 0.25f / (d > 0.25f ? d : 0.25f); /* a sharp corner moves 1 pixel at most */
-        t[i].fx += (nx[i] + nx[j]) * k;
-        t[i].fy += (ny[i] + ny[j]) * k;
+        x[i] = (nx[i] + nx[j]) * k;
+        y[i] = (ny[i] + ny[j]) * k;
+    }
+    for (int i = 0; i < 3; ++i) {
+        t[i].x += x[i];
+        t[i].y += y[i];
+        if (fabsf(area) < longest) { /* thinner than a pixel: no telling */
+            continue;
+        }
+        float b = (x[i] * by - y[i] * bx) / area, c = (y[i] * ax - x[i] * ay) / area, v[6];
+        for (int k = 0; k < 6; ++k) {
+            v[k] = value[i][k] + b * (value[1][k] - value[0][k]) + c * (value[2][k] - value[0][k]);
+        }
+        if (v[0] < t[i].q * 0.5f) {
+            continue;
+        }
+        t[i].q = v[0];
+        t[i].u = v[1] / v[0];
+        t[i].v = v[2] / v[0];
+        t[i].r = fminf(fmaxf(v[3] / v[0], 0.0f), 255.0f);
+        t[i].g = fminf(fmaxf(v[4] / v[0], 0.0f), 255.0f);
+        t[i].b = fminf(fmaxf(v[5] / v[0], 0.0f), 255.0f);
     }
 }
 
@@ -1080,14 +1106,13 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
             p->textured, p->texPageX, p->texPageY, p->texDepth, p->clutX, p->clutY, a->x, a->y, a->u, a->v,
             b->x, b->y, b->u, b->v, c->x, c->y, c->u, c->v);
     }
-    PcGlVertex t[3] = { *a, *b, *c };
-    if (p->steady && !p->semi) { /* see-through ones would blend twice where they overlap */
-        widen(t);
-    }
     begin(p, 3);
-    corner(p, &t[0]);
-    corner(p, &t[1]);
-    corner(p, &t[2]);
+    corner(p, a);
+    corner(p, b);
+    corner(p, c);
+    if (p->steady && !p->semi) { /* see-through ones would blend twice where they overlap */
+        widen(&batch[batchCount - 3]);
+    }
 }
 
 /* A w x h box at x, y (texels from u, v), as two triangles. The corners

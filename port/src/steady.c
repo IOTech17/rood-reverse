@@ -1,6 +1,7 @@
 /* --steady-textures: see pc_steady.h. All of it is the host's: a save state
  * neither holds it nor needs it (polygons built before a load are drawn as
  * on the PS1, for one frame). */
+#include "pc_gpu_gl.h"
 #include "pc_platform.h"
 #include "pc_steady.h"
 
@@ -44,6 +45,11 @@ void pc_steady_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const
     if (d != NULL) {
         r->v[3] = *d;
     }
+}
+
+int pc_steady_whole_textures(void)
+{
+    return pc_steady_on && pc_gpu_gl_on && pc_gpu_gl_filter != 0;
 }
 
 void pc_steady_vertices(int first, int n)

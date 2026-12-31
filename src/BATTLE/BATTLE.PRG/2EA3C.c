@@ -418,6 +418,12 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
     u_int fogThreshold = fogDepth;
     u_int i;
 
+#ifdef PLATFORM_PC
+    if (pc_steady_whole_textures()) {
+        fogThreshold = 0xFFFFFFFF;
+    }
+#endif
+
     for (i = 0; i < triCount; ++i, ++tri) {
         SVECTOR p0;
         SVECTOR p1;
