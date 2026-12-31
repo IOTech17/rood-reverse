@@ -22,7 +22,8 @@ folder without its `game` subfolder.
      solid, or none.
    - **Enemies**: what the room creates when it loads (enemies, crates).
      Remove, or copy to Ashley's tile. Enemies the room's scenes use
-     cannot be changed.
+     cannot be changed. *Add an enemy* puts any enemy of the game on
+     Ashley's tile; Build says when the room is too full for it.
    - **Doors**: select a door, type a room (zone / room) and press
      *Lead there*. Ashley arrives where one of the game's own doors into
      that room puts him.
@@ -112,7 +113,20 @@ To build a mod from a terminal:
   enter; `floors` lists `[x / 32, z / 32, y]` with the floor's world
   height. It is applied after the pieces' own collision.
 - `spawns`: `remove` takes spawn numbers. `copy` puts a spawn on a tile
-  (`x`, `z`); `from` must be a room of the same zone.
+  (`x`, `z`), also from another room (`from`): enemies from any room of
+  the game, objects from rooms of the same zone. `modbuild.py enemies`
+  lists every kind of enemy as zone, room, spawn number, HP and name; the
+  Enemies tab has the same list.
+  - The enemy brings its strength, weapons, drops and textures. One from
+    another zone is there each time the room loads: the story conditions
+    of its own room are dropped. Bosses may count on their own room's
+    scenes, so try them.
+  - A room holds 8 enemies and actors at once (large ones of two parts,
+    such as the Ghost, take two places) and about five different kinds,
+    and the game's memory is small. The build counts all of that, with
+    the actors of the room's scenes, and refuses a room that is too full.
+    More of the same kind costs less than another kind.
+  - A zone takes 16 kinds from other zones.
 - `doors`: door `index` leads into room `to`. `via` picks which of the
   game's entrances into that room gives the arrival place.
 - `chests`: `lock` is `none`, `key`, `magic` or `locked`; `key` is the

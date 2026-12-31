@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -910,6 +911,56 @@ void load_equipment(const PcEditorHost& host)
     }).detach();
 }
 
+// The game's kinds of enemies (modbuild.py enemies), loaded once in the
+// background the first time the Enemies tab shows.
+struct EnemySource {
+    int zone, room, spawn, hp;
+    std::string name;
+};
+std::mutex enemyLock;
+std::vector<EnemySource> enemyCatalogue;
+std::atomic<int> enemyState { 0 }; // as equipState
+
+void load_enemies(const PcEditorHost& host)
+{
+    if (enemyState != 0) {
+        return;
+    }
+    std::string tool = tool_path();
+    if (tool.empty()) {
+        enemyState = 3;
+        return;
+    }
+    std::string cmd = "python3 " + quoted(tool) + " enemies";
+    if (host.disc_path != nullptr) {
+        cmd += " --disc " + quoted(host.disc_path);
+    }
+    cmd += " 2>/dev/null";
+    enemyState = 1;
+    std::thread([cmd]() {
+        FILE* p = popen(cmd.c_str(), "r");
+        if (p == nullptr) {
+            enemyState = 3;
+            return;
+        }
+        std::vector<EnemySource> list;
+        char name[64];
+        int z, r, i, hp;
+        while (fscanf(p, "%d %d %d %d %63[^\n]", &z, &r, &i, &hp, name) == 5) {
+            list.push_back({ z, r, i, hp, name });
+        }
+        bool ok = pclose(p) == 0 && !list.empty();
+        std::sort(list.begin(), list.end(), [](const EnemySource& a, const EnemySource& b) {
+            return a.name != b.name ? a.name < b.name : a.hp < b.hp;
+        });
+        {
+            std::lock_guard<std::mutex> g(enemyLock);
+            enemyCatalogue = list;
+        }
+        enemyState = ok ? 2 : 3;
+    }).detach();
+}
+
 // Restarts the game with --mod on the built files (and the editor open).
 void restart_with_mod()
 {
@@ -1118,6 +1169,55 @@ void add_step(const Step& in)
     }
     steps.push_back(s);
     dirty = true;
+}
+
+// Any enemy of the game, put on Ashley's tile.
+void add_enemy_ui(const PcEditorHost& host, long zone, long room, bool havePlace, const int at[3])
+{
+    load_enemies(host);
+    ImGui::SeparatorText("Add an enemy");
+    if (enemyState == 1) {
+        ImGui::TextDisabled("Reading the game's enemies...");
+        return;
+    }
+    if (enemyState == 3) {
+        ImGui::TextDisabled("The list of the game's enemies could not be read (modbuild.py).");
+        return;
+    }
+    static ImGuiTextFilter filter;
+    static int selected = -1;
+    filter.Draw("Search##enemy", ImGui::GetFontSize() * 12);
+    std::lock_guard<std::mutex> g(enemyLock);
+    if (ImGui::BeginListBox("##enemies", ImVec2(-1, ImGui::GetTextLineHeightWithSpacing() * 8))) {
+        for (int i = 0; i < (int)enemyCatalogue.size(); ++i) {
+            const EnemySource& e = enemyCatalogue[i];
+            char label[128];
+            snprintf(label, sizeof label, "%s  (%d HP, room %d/%d)##%d", e.name.c_str(), e.hp, e.zone, e.room, i);
+            if (filter.PassFilter(label) && ImGui::Selectable(label, selected == i)) {
+                selected = selected == i ? -1 : i;
+            }
+        }
+        ImGui::EndListBox();
+    }
+    ImGui::BeginDisabled(!havePlace || selected < 0 || selected >= (int)enemyCatalogue.size());
+    if (ImGui::Button("Add at Ashley##enemy")) {
+        const EnemySource& e = enemyCatalogue[selected];
+        Step s;
+        s.zone = (int)zone;
+        s.room = (int)room;
+        s.kind = "spawn-copy";
+        s.fromZone = e.zone;
+        s.fromRoom = e.room;
+        s.spawn = e.spawn;
+        s.tileX = at[0] / 128;
+        s.tileZ = at[2] / 128;
+        add_step(s);
+        say("Added on Ashley's tile: " + e.name + ".");
+    }
+    ImGui::EndDisabled();
+    tooltip("The enemy comes with its weapons, strength and drops, and is there each time the\n"
+            "room loads. Bosses may count on scenes of their own room. A room holds up to 8\n"
+            "enemies and actors, and about 5 different kinds: Build says when it is too much.");
 }
 
 Step* paint_step(long zone, long room, bool create)
@@ -1353,7 +1453,7 @@ void status_line(const PcEditorHost& host)
 }
 
 // QA: VS_EDITOR_BUILDER_TEST="dir:PATH;remove:N;collision:MODE;copy:Z/R:LIST;model:PATH;spawnremove:N;
-//     wait:N;tab:NAME;scriptset:S:AT:KEY:VALUE;scripttext:S:I:TEXT;scriptadd:S:AT:COMMAND;scriptremove:S:AT;scriptmessage:S:AT:TEXT;scriptnew;triggerremove:I;triggeradd:JSON;triggerform:KIND:X:Z:FLAG:OP (S: number or entry; Scripts window open);chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
+//     wait:N;tab:NAME;scriptset:S:AT:KEY:VALUE;scripttext:S:I:TEXT;scriptadd:S:AT:COMMAND;scriptremove:S:AT;scriptmessage:S:AT:TEXT;scriptnew;triggerremove:I;triggeradd:JSON;triggerform:KIND:X:Z:FLAG:OP (S: number or entry; Scripts window open);chestequip:I:SLOT:Z/R:CHEST:FROMSLOT|:empty;paint:MODE:SX:SZ[:Y[:SIZE]];chest:I:LOCK:ID:COUNT;clear:N;picktest;spotpixel:SX:SY;spawncopy:N;spawnfrom:Z/R:N;door:I:Z/R;turn:DEG;place:X:Y:Z;music:N;build;apply;play"
 // runs those buttons once in the first room, in order (build waits for the
 // build to end before the next token).
 void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
@@ -1420,6 +1520,11 @@ void test_steps(const PcEditorHost& host, long zone, long room, const int at[3])
         s.fromZone = (int)zone;
         s.fromRoom = (int)room;
         s.spawn = atoi(t.c_str() + 10);
+        s.tileX = at[0] / 128;
+        s.tileZ = at[2] / 128;
+        add_step(s);
+    } else if (sscanf(t.c_str(), "spawnfrom:%d/%d:%d", &s.fromZone, &s.fromRoom, &s.spawn) == 3) {
+        s.kind = "spawn-copy";
         s.tileX = at[0] / 128;
         s.tileZ = at[2] / 128;
         add_step(s);
@@ -2463,11 +2568,11 @@ void builder_window(bool* show, const PcEditorHost& host)
                     ImGui::TextDisabled("A scene actor: the room's scenes use it, so it cannot be changed.");
                 } else {
                     tooltip("Copies are made by the game itself, so they behave as the original\n"
-                            "(a crate sets its floor heights). Spawns from another room of this zone\n"
-                            "can be copied in a recipe (\"from\").");
+                            "(a crate sets its floor heights).");
                 }
             }
         }
+        add_enemy_ui(host, zone, room, haveAshley, at);
 
         ImGui::EndTabItem();
     }

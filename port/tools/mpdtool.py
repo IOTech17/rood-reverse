@@ -31,6 +31,7 @@ export rebuilds the same bytes. Change a value (a door's destination, a
 spawn's tile) and build: the sizes stay the same. Adding or removing entries
 of a list changes its part's length, which build writes into the headers.
 """
+import functools
 import json
 import os
 import struct
@@ -310,6 +311,10 @@ class Disc:
         folder, name = {"music": ("MUSIC", "MUSIC%03d.DAT"), "effect": ("EFFECT", "E%03d.P"),
                         "file": ("SE", "SEP%05d.DAT")}[kind]
         return name % number in self.listdir(*self.root[folder])
+
+    @functools.lru_cache(maxsize=None)
+    def folder(self, name):
+        return self.listdir(*self.root[name])
 
     def read(self, lba, size):
         return b"".join(self.sector(lba + k) for k in range((size + 2047) // 2048))[:size]
