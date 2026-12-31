@@ -1,0 +1,7 @@
+#!/bin/sh
+# Starts the game from the mounted AppImage. Its usr/bin holds only the
+# "python3" the editor's tools use; everything the player makes (settings,
+# saves, mods) goes to the home folder, never here.
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+exec "$HERE/usr/game/vagrantstory" "$@"

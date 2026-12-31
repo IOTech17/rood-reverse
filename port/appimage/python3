@@ -1,0 +1,6 @@
+#!/bin/sh
+# The bundled Python, for the editor's tools (port/tools).
+PY="$(dirname "$(readlink -f "$0")")/../python"
+export PYTHONHOME="$PY" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+unset PYTHONPATH
+LD_LIBRARY_PATH="$PY/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$PY/bin/python3" "$@"

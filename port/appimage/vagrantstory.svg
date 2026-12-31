@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Own artwork of the port (CC0): a lit archway at the end of dark steps. -->
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="#1d2230"/>
+  <path d="M60 212 V116 A68 68 0 0 1 196 116 V212 Z" fill="#39425a"/>
+  <path d="M78 212 V118 A50 50 0 0 1 178 118 V212 Z" fill="#11141d"/>
+  <path d="M96 212 V122 A32 32 0 0 1 160 122 V212 Z" fill="#e9a23b"/>
+  <path d="M110 212 V126 A18 18 0 0 1 146 126 V212 Z" fill="#ffe2a0"/>
+  <path d="M96 188 H160 V200 H96 Z" fill="#b87420"/>
+  <path d="M84 200 H172 V212 H84 Z" fill="#8a5618"/>
+  <path d="M60 212 H196 V224 H60 Z" fill="#525d7a"/>
+</svg>

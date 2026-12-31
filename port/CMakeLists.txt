@@ -51,7 +51,7 @@ endif()
 # loads bytes with lbu); x86 GCC defaults to signed, which turns data bytes
 # >= 0x80 into negative indices (e.g. sound sequence opcodes).
 set(GAME_FLAGS -std=gnu89 -w -fno-builtin -fno-strict-aliasing -fwrapv -fcommon -funsigned-char
-    -include ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys/port_compat.h --embed-dir=${ROOT})
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/include/psxsys/port_compat.h)
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     # Decompiled functions that fall off the end without a value are errors
     # in clang; GCC accepts them (the PS1 compiler did too).

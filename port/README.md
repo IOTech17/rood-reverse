@@ -55,4 +55,24 @@ run (also to turn one off), `--no-settings` ignores the file. Tests
 Saves and quick saves are in `~/.local/share/vagrantstory`
 (`$XDG_DATA_HOME`).
 
+## The AppImage
+
+`port/appimage/build.sh` builds one file with the game, the editor, SDL3 and
+the Python that the editor's tools use. It is made against Ubuntu 22.04,
+so it needs a system with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora
+36, SteamOS 3.5); graphics drivers, sound and window system are the
+system's own. Run `make` first (the PS1 build writes some headers).
+
+It holds no data of the disc: it is compiled from the committed files, the
+texts in `assets/` and the list of the disc's file positions, and everything
+else is read from your disc image at each start.
+`port/appimage/check_contents.py APPDIR DISC.bin` lists its files and any run
+of bytes shared with the disc.
+
+- Without FUSE: `./Vagrant_Story_PC-….AppImage --appimage-extract-and-run`.
+- The game options work as usual, e.g. `./Vagrant_Story_PC-….AppImage --setup`.
+- The Room builder, Scripts window and "Check with the bot" work in it. Only
+  the source checkout has the PS1 comparison (PCSX-Redux) and the
+  command-line tools' defaults.
+
 Making mods: [editor/MODDING.md](editor/MODDING.md).

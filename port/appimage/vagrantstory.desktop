@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Vagrant Story (PC port)
+Comment=Plays Vagrant Story from your own copy of the disc
+Exec=vagrantstory
+Icon=vagrantstory
+Terminal=false
+Categories=Game;RolePlaying;
+Actions=settings;
+
+[Desktop Action settings]
+Name=Settings
+Exec=vagrantstory --setup
