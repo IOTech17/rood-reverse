@@ -522,9 +522,13 @@ void func_800D6E44(func_800D2904_t* node)
 }
 
 // The resident effect file, identical to data/EFFECT/E000.P
+#ifdef PLATFORM_PC
+u_char residentEffect[0x5200]; /* read from the player's disc (port/src/assets.c) */
+#else
 static u_char residentEffect[] = {
 #embed "build/data/EFFECT/E000.P"
 };
+#endif
 
 void func_800D7814(void)
 {

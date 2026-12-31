@@ -194,9 +194,13 @@ u_short vs_battle_doorStrings[] = {
 
 static UNUSED u_short D_800EBF56 = 0;
 
+#ifdef PLATFORM_PC
+char vs_battle_keyStrings[32][24]; /* read from the player's disc (port/src/assets.c) */
+#else
 char vs_battle_keyStrings[][24] = {
 #include "build/assets/BATTLE/BATTLE.PRG/keyStrings.vsStringFixed"
 };
+#endif
 
 VS_HIDDEN(D_800EB708);
 VS_HIDDEN(D_800EB7B4);

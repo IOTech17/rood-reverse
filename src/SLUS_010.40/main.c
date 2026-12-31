@@ -346,7 +346,11 @@ signed char animOffset2[][2] = { ANIM_ROWS(ANIM_ROW2) };
 #undef ANIM_ROW16
 #undef ANIM_ROWS
 
+#ifdef PLATFORM_PC
+vs_Action vs_main_actions[256]; /* read from the player's disc (port/src/assets.c) */
+#else
 #include "build/assets/SLUS_010.40/vs_main_actions.h"
+#endif
 
 MaterialModifiers vs_main_materialModifiers[] = {
     // None

@@ -33,8 +33,17 @@ typedef struct {
     uint32_t       offset;
 } AssetBlock;
 
+/* Tables the game's own sources define (without contents on the PC): they
+ * stay in their overlay's data, which is reset with it (overlay_data.c). */
+extern unsigned char vs_main_actions[], residentEffect[], vs_battle_keyStrings[];
+
 #define DEFINE_ENTRY(id, size, file, offset) { #id, id, size, file, offset },
-static const AssetBlock blocks[] = { PC_ASSET_BLOCKS(DEFINE_ENTRY) };
+static const AssetBlock blocks[] = {
+    PC_ASSET_BLOCKS(DEFINE_ENTRY)
+    { "vs_main_actions", vs_main_actions, 0x3400, "SLUS_010.40", 0x3C1DC },
+    { "residentEffect", residentEffect, 0x5200, "EFFECT/E000.P", 0 },
+    { "vs_battle_keyStrings", vs_battle_keyStrings, 0x300, "BATTLE/BATTLE.PRG", 0x83758 },
+};
 
 int pc_assets_load(void)
 {
