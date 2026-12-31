@@ -31,6 +31,9 @@ typedef struct {
     /* An upright flat bar of it: sides at the picture's edges (spanX0, + 320)
      * or past them stay there. */
     int hudSpan, spanX0;
+    /* A flat upright picture tile: the way u and v go (-1, 0, 1) to the right
+     * and down, to its far texels, which the PS1 never shows. */
+    int tileU, tileV;
     int steady; /* its corners' exact places are known (pc_steady.h) */
 } PcGlPrim;
 

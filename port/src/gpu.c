@@ -280,6 +280,19 @@ static void hud_span(PcGlPrim* g)
     }
 }
 
+/* A flat upright rectangle of a texture, drawn as a polygon: a piece of a
+ * 2D picture. The next piece on the screen is anywhere in the texture. */
+static void picture_tile(PcGlPrim* g, const Vertex* v)
+{
+    if (v[0].x == v[2].x && v[1].x == v[3].x && v[0].y == v[1].y && v[2].y == v[3].y && v[0].u == v[2].u
+        && v[1].u == v[3].u && v[0].v == v[1].v && v[2].v == v[3].v) {
+        int du = v[1].x > v[0].x ? v[1].u - v[0].u : v[0].u - v[1].u;
+        int dv = v[2].y > v[0].y ? v[2].v - v[0].v : v[0].v - v[2].v;
+        g->tileU = (du > 0) - (du < 0);
+        g->tileV = (dv > 0) - (dv < 0);
+    }
+}
+
 static int hud_part(uintptr_t command)
 {
     int x = -1;
@@ -451,6 +464,7 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     g->setMask = st.setMask;
     g->checkMask = st.checkMask;
     g->steady = 0;
+    g->tileU = g->tileV = 0;
     g->hud = hudAt >= 0;
     g->hudSpan = 0;
     if (g->hud) {
@@ -783,6 +797,9 @@ static int exec_polygon(const uint32_t* w, int avail)
         }
         if (verts == 4 && !p.textured && v[0].x == v[2].x && v[1].x == v[3].x) {
             hud_span(&g);
+        }
+        if (verts == 4 && p.textured && !p.gouraud && !g.steady) {
+            picture_tile(&g, v);
         }
         pc_gpu_gl_triangle(&g, &v[0], &v[1], &v[2]);
         if (verts == 4) {

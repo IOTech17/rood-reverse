@@ -480,6 +480,7 @@ static const char* const drawFs =
     "    vec2 off = (floor(nat) + 0.5 - nat) * float(scaleI);\n"
     "    vec2 uvN = floor(uv + duvX * off.x + duvY * off.y + 0.001);\n"
     "    if ((fInfo.y & 6u) != 0u) uvN = floor(uv + 0.5);\n" /* a squeezed HUD part, exact corners: not on native pixels */
+    "    if (fInfo.x == 1u) uvN = clamp(uvN, vec2(fRep.xy), vec2(fRep.zw));\n" /* half a pixel past the edge */
     "    if (fInfo.x != 0u) {\n"
     "        ivec2 t = ivec2(uvN) & 255;\n"
     "        t.x = (t.x & ~(texWin.x * 8)) | ((texWin.z & texWin.x) * 8);\n"
@@ -1045,6 +1046,15 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
     int src[4];
     if (p->textured) {
         triangle_box(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u), max3(a->v, b->v, c->v));
+        /* a tile's far row and column belong to another tile (seams) */
+        primBox[0] += p->tileU < 0;
+        primBox[1] += p->tileV < 0;
+        if (p->tileU > 0) {
+            primBox[2] = (uint16_t)(max3(a->u, b->u, c->u) - 1);
+        }
+        if (p->tileV > 0) {
+            primBox[3] = (uint16_t)(max3(a->v, b->v, c->v) - 1);
+        }
         int drawn = rtt_check(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u),
             max3(a->v, b->v, c->v), src);
         if (drawn && hires_wanted(p)) {
