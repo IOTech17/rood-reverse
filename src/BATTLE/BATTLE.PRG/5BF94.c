@@ -50,6 +50,10 @@
 #include <abs.h>
 
 #ifdef PLATFORM_PC
+void pc_hud(const void* nextPrim, int x); /* port/include/psxsys/pc_hud.h */
+#endif
+
+#ifdef PLATFORM_PC
 /* The overlays share one namespace on PC: this font index would take the
  * name of TITLE.PRG's fontTable image (title and ending memory card
  * screens), whose glyphs then drew with an empty palette. */
@@ -3268,6 +3272,9 @@ void func_800CA2DC(void)
     vs_ActorStats* stats = vs_battle_characterState->stats;
     void* nextPrim = vs_scratch.depthOt - 1;
 
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, 320); /* BATTLE MODE, on the right */
+#endif
     func_800C9FE8();
 
     if (D_800EB9CC == 1) {
@@ -3289,6 +3296,9 @@ void func_800CA2DC(void)
         D_800EBD64 += vs_gametime_vblanksPerFrame * 64;
     }
 
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, 0); /* limbs, HP, MP, RISK, on the left */
+#endif
     if (D_800EB9AF != 0) {
         if (D_800EB9B0 == 2097152) {
             return;
@@ -3402,6 +3412,9 @@ void func_800CA2DC(void)
     }
 
     D_800EB9D0[3] = j & 0xF;
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, 320); /* the status icons */
+#endif
     renderStatusIcon(D_800EB9D0[2], k + 16, 1);
     renderStatusIcon(D_800EB9D0[1], k, 1);
     renderStatusIcon(D_800EB9D0[1], k + 16, 0);
@@ -3978,6 +3991,9 @@ void func_800CB83C(void)
         box->unk28 = ((box->charsPerLine * 12 + 10) * scale) >> 16;
         box->unk2A = ((box->lineCount * 13 + 4) * scale) >> 16;
 
+#ifdef PLATFORM_PC
+        pc_hud(vs_scratch.nextPrim, box->centerX);
+#endif
         switch (box->unk0.unk0_0) {
         case 0:
             if (state < 0) {
@@ -4012,6 +4028,9 @@ void func_800CB83C(void)
         case 3:
             break;
         }
+#ifdef PLATFORM_PC
+        pc_hud(vs_scratch.nextPrim, -1);
+#endif
     }
 
     AddPrims(vs_scratch.depthOt - 6, D_800F51B8, D_800F51B8 + 33);
@@ -4020,7 +4039,13 @@ void func_800CB83C(void)
     ClearOTag(D_800F51B8, 34);
 
     if (vs_battle_lowerScreenUiState == 1) {
+#ifdef PLATFORM_PC
+        pc_hud(vs_scratch.nextPrim, 160);
+#endif
         renderTimer(&vs_main_battleTimer.time);
+#ifdef PLATFORM_PC
+        pc_hud(vs_scratch.nextPrim, -1);
+#endif
     }
 
     applyScreenEffects();

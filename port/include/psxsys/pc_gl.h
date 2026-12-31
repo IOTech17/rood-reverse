@@ -69,6 +69,7 @@
     X(void, GenRenderbuffers, (GLsizei, GLuint*))                                                  \
     X(void, BindRenderbuffer, (GLenum, GLuint))                                                    \
     X(void, RenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei))                               \
+    X(void, RenderbufferStorageMultisample, (GLenum, GLsizei, GLenum, GLsizei, GLsizei))           \
     X(void, FramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))                             \
     X(void, StencilFunc, (GLenum, GLint, GLuint))                                                  \
     X(void, StencilOp, (GLenum, GLenum, GLenum))                                                   \

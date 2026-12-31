@@ -24,15 +24,20 @@ typedef struct {
     int texWinMaskX, texWinMaskY, texWinOffX, texWinOffY; /* 8-pixel units */
     int clipX0, clipY0, clipX1, clipY1;                   /* inclusive */
     int setMask, checkMask;
+    /* A HUD part (pc_hud.h): its x squeezed towards hudAt by hudScale. */
+    int hud;
+    float hudAt, hudScale;
 } PcGlPrim;
 
 /* Set while the renderer runs (gpu.c then calls the functions below). */
 extern int pc_gpu_gl_on;
 /* --texture-filter: bilinear filtering of the game's textures. */
 extern int pc_gpu_gl_filter;
+/* --antialias N: samples per pixel at the edges of polygons (0 none). */
+extern int pc_gpu_gl_samples;
 
 /* Starts the renderer in the current GL context at scale (1-8); exact: PS1
- * colours (15-bit, for comparisons with the software GPU). 0 on failure. */
+ * colours (--ps1-colours: 15-bit, blended as the software GPU does). 0 on failure. */
 int pc_gpu_gl_init(int scale, int exact);
 
 void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b, const PcGlVertex* c);

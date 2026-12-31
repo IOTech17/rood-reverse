@@ -22,8 +22,11 @@
  */
 #include "pc_gpu.h"
 #include "pc_gpu_gl.h"
+#include "pc_gte.h"
+#include "pc_hud.h"
 #include "pc_platform.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -220,6 +223,44 @@ static void check_skipped_read(int x, int y, int w, int h, const char* what)
         }
     }
 }
+/* HUD parts (pc_hud.h): where each one's packets start this frame. */
+PC_HOST int pc_hud_on;
+PC_HOST int pc_hud_x = -1;
+static PC_HOST struct {
+    uintptr_t from;
+    int x;
+} hudMarks[64];
+static PC_HOST int hudCount;
+static PC_HOST int hudAt = -1; /* the part of the command being drawn */
+
+void pc_hud(const void* nextPrim, int x)
+{
+    if (!pc_hud_on || x == pc_hud_x) {
+        return;
+    }
+    if (hudCount == (int)(sizeof hudMarks / sizeof hudMarks[0])) {
+        x = -1; /* full: the last mark ends the parts */
+        --hudCount;
+    }
+    hudMarks[hudCount].from = (uintptr_t)nextPrim;
+    hudMarks[hudCount++].x = x;
+    pc_hud_x = x;
+}
+
+void pc_hud_drawn(void)
+{
+    hudCount = 0;
+    pc_hud_x = -1;
+}
+
+static int hud_part(uintptr_t command)
+{
+    int x = -1;
+    for (int i = 0; i < hudCount && hudMarks[i].from <= command; ++i) {
+        x = hudMarks[i].x;
+    }
+    return x;
+}
 /* Render check (pc_gpu.h pc_gpu_take_display_writes). */
 static PcDisplayWrites displayWrites;
 
@@ -382,6 +423,15 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     g->clipY1 = st.clipY1;
     g->setMask = st.setMask;
     g->checkMask = st.checkMask;
+    g->hud = hudAt >= 0;
+    if (g->hud) {
+        g->hudAt = (float)(st.offsetX + hudAt);
+        g->hudScale = 4.0f * (float)pc_aspect_h / (3.0f * (float)pc_aspect_w);
+        if (st.clipX1 - st.clipX0 < 319) { /* a part's own window (the small map's) */
+            g->clipX0 = (int)floorf(g->hudAt + ((float)st.clipX0 - g->hudAt) * g->hudScale);
+            g->clipX1 = (int)ceilf(g->hudAt + ((float)st.clipX1 + 1.0f - g->hudAt) * g->hudScale) - 1;
+        }
+    }
 }
 
 static void plot(const PrimInfo* p, int x, int y, int r, int g, int b, int u, int v, int dither)
@@ -897,6 +947,7 @@ void pc_gpu_exec(const uint32_t* w, int count)
         int op = (int)(cmd >> 24);
         int avail = count - i;
         int used = 1;
+        hudAt = hudCount > 0 ? hud_part((uintptr_t)&w[i]) : -1;
 
         if (op >= 0x20 && op < 0x40) {
             used = exec_polygon(w + i, avail);

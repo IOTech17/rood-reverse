@@ -1491,6 +1491,10 @@ int func_80093B04(SVECTOR* arg0)
 
 #include "battleUiTables.h"
 
+#ifdef PLATFORM_PC
+void pc_hud(const void* nextPrim, int x); /* port/include/psxsys/pc_hud.h */
+#endif
+
 int func_80093B68(int arg0, int arg1, u_int arg2, int arg3)
 {
     SVECTOR position;
@@ -1790,6 +1794,10 @@ void func_800941FC(void)
             continue;
         }
 
+#ifdef PLATFORM_PC
+        /* Over an actor: around its place; the others are on the left. */
+        pc_hud(VS_SCRATCH->nextPrim, label->unk8.u8[0] <= 3 ? screen[0] : 0);
+#endif
         switch (label->unk8.u8[0]) {
         case 1:
             if (label->unk0.pad <= 0) {
@@ -1911,6 +1919,9 @@ void func_800941FC(void)
         case 7:
             break;
         }
+#ifdef PLATFORM_PC
+        pc_hud(VS_SCRATCH->nextPrim, -1);
+#endif
     }
 
     if (removed > 0) {

@@ -2,6 +2,7 @@
  * Transformation Engine"), so the game's fixed-point maths is unchanged. FLAG
  * bits are not tracked yet: the game never reads them. */
 #include "pc_gte.h"
+#include "pc_hud.h"
 #include "pc_platform.h"
 
 uint32_t pc_gte_data[32];
@@ -192,7 +193,7 @@ static void rtp(int v, int sf, int lm, int last)
         n = 0x1FFFF;
     }
     mac0 = (int64_t)n * s16lo(D[9]);
-    if (pc_aspect_w * 3 != pc_aspect_h * 4) {
+    if (pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0) {
         mac0 = mac0 * (4 * pc_aspect_h) / (3 * pc_aspect_w); /* --aspect: see pc_gte.h */
     }
     mac0 += (int32_t)C[24];

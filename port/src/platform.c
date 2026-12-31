@@ -8,6 +8,7 @@
 #include "pc_frame_dump.h"
 #include "pc_gpu.h"
 #include "pc_gpu_gl.h"
+#include "pc_hud.h"
 #include "pc_gte.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
@@ -249,10 +250,12 @@ static void usage(const char* argv0)
         "  --editor           open the editor (F1) at start\n"
         "  --gl               draw with the OpenGL 3.3 renderer\n"
         "  --scale N          its resolution: N x the PS1's (default 1)\n"
-        "  --gl-exact         its colours rounded to 15 bits as the PS1's (tests)\n"
+        "  --ps1-colours      colours and blending of the PS1, 5 bits each (with --gl)\n"
+        "  --antialias N      smooth polygon edges, N = 2, 4 or 8 samples (with --gl)\n"
         "  --gl-sw            an OpenGL window showing the software GPU's picture\n"
         "  --texture-filter   smooth the game's textures (bilinear, with --gl)\n"
         "  --aspect W:H       picture shape, e.g. 16:9 (3D shows more of the world; default 4:3)\n"
+        "  --hud-4-3          with --aspect and --gl: the HUD and text boxes keep their 4:3 shape\n"
         "  --texture-dump DIR save each texture the game draws with as DIR/<name>.png (with --gl)\n"
         "  --texture-pack DIR draw with DIR/<name>.png where present, at any size (with --gl)\n"
         "  --edits FILE       apply saved editor edits (room edits each time their room loads)\n"
@@ -692,7 +695,15 @@ int main(int argc, char** argv)
             if (glChosen) {
                 pc_window_use_gl(1, glScale, glExact);
             }
-        } else if (strcmp(argv[i], "--gl-exact") == 0) {
+        } else if (strcmp(argv[i], "--antialias") == 0 && i + 1 < argc) {
+            pc_gpu_gl_samples = atoi(argv[++i]);
+            if (pc_gpu_gl_samples != 2 && pc_gpu_gl_samples != 4 && pc_gpu_gl_samples != 8) {
+                fprintf(stderr, "--antialias: 2, 4 or 8\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--hud-4-3") == 0) {
+            pc_hud_on = 1;
+        } else if (strcmp(argv[i], "--gl-exact") == 0 || strcmp(argv[i], "--ps1-colours") == 0) {
             glExact = 1;
             if (glChosen) {
                 pc_window_use_gl(1, glScale, glExact);
@@ -828,6 +839,10 @@ int main(int argc, char** argv)
     if (!headless && !pc_window_open()) {
         pc_log("no window available: running headless");
         headless = 1;
+    }
+    if (pc_hud_on && (!pc_gpu_gl_on || pc_aspect_w * 3 == pc_aspect_h * 4)) {
+        pc_log("--hud-4-3 needs --gl and a wide --aspect: ignored");
+        pc_hud_on = 0;
     }
     if (!headless) {
         pc_audio_open(); /* silent if no sound card */

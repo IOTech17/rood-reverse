@@ -320,6 +320,8 @@ int pc_editor_spawns(int zone, int room, const void* list, int count, void* out)
 int pc_mod_size(unsigned int lba);                           /* port/include/psxsys/pc_mods.h */
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
 int pc_room_reload_take(void);
+void pc_hud(const void* nextPrim, int x);                    /* port/include/psxsys/pc_hud.h */
+void pc_hud_drawn(void);
 static void pcReloadRoom(ActorLocation* at);
 static unsigned int pcModLba; /* the room file loadMpd queued */
 static int pcModSize = -1;
@@ -5940,6 +5942,9 @@ int func_8007629C(u_long* otag)
     PutDrawEnv(&vs_main_drawEnv[vs_main_frameBuf]);
     vs_main_commitClut();
     DrawOTag(otag);
+#ifdef PLATFORM_PC
+    pc_hud_drawn();
+#endif
     FntFlush(-1);
 
     return ret;
@@ -8067,6 +8072,9 @@ void vs_battle_exec(void)
 
                     D_800F1868 = func_800CF060();
                     func_800CA2DC();
+#ifdef PLATFORM_PC
+                    pc_hud(vs_scratch.nextPrim, -1); /* the status display ends */
+#endif
                     func_800CB83C();
 
                     for (i = 0; i < vs_gametime_vblanksPerFrame / 2; ++i) {
@@ -16045,6 +16053,9 @@ void func_8008AC78(void)
         return;
     }
 
+#ifdef PLATFORM_PC
+    pc_hud(VS_SCRATCH->nextPrim, 320); /* the small map, on the right */
+#endif
     func_8008B590(&mapMatrix, 0x800 - VS_SCRATCH->camera.angles.vy);
     SetRotMatrix(&mapMatrix);
     drawArea = VS_SCRATCH->nextPrim;
@@ -16076,6 +16087,9 @@ void func_8008AC78(void)
     VS_SCRATCH->nextPrim = drawArea;
 
     if (!(vs_main_settings.simpleMap & 2)) {
+#ifdef PLATFORM_PC
+        pc_hud(VS_SCRATCH->nextPrim, -1);
+#endif
         return;
     }
 
@@ -16114,6 +16128,9 @@ void func_8008AC78(void)
         setRGB0(edge, 0, 192, 0);
         setRGB1(edge, 0, 128, 0);
     }
+#ifdef PLATFORM_PC
+    pc_hud(VS_SCRATCH->nextPrim, -1);
+#endif
 }
 
 void func_8008B1FC(void* arg0)
