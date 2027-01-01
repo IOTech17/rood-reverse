@@ -37,8 +37,8 @@
 #include <string.h>
 
 #define WINDOW_SCALE   3   /* initial size: 320x240 * 3 (wider with --aspect) */
-#define LOGICAL_W      (LOGICAL_H * pc_aspect_w / pc_aspect_h) /* drawing area, letterboxed by SDL */
-#define LOGICAL_H      480
+#define WINDOW_H       (240 * WINDOW_SCALE)
+#define WINDOW_W       ((WINDOW_H * pc_aspect_w + pc_aspect_h / 2) / pc_aspect_h)
 
 static PC_HOST SDL_Window* window;
 static PC_HOST SDL_Renderer* renderer;
@@ -138,7 +138,6 @@ static uint8_t* read_window(int* w, int* h)
             packed = NULL;
         }
     } else {
-        SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED); /* with its borders */
         SDL_Surface* s = SDL_RenderReadPixels(renderer, NULL);
         if (s != NULL && (packed = malloc((size_t)s->w * (size_t)s->h * 3)) != NULL) {
             SDL_ConvertPixels(s->w, s->h, s->format, s->pixels, s->pitch, SDL_PIXELFORMAT_RGB24, packed, s->w * 3);
@@ -215,6 +214,8 @@ static uint32_t read_disc_file(const char* path, void** data)
     return size;
 }
 
+static int startW, startH; /* the window's first size */
+
 /* --gl: an OpenGL 3.3 core window; 0 (nothing left open) if unavailable. */
 static int open_gl(void)
 {
@@ -222,7 +223,7 @@ static int open_gl(void)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    window = SDL_CreateWindow("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE, LOGICAL_H / 2 * WINDOW_SCALE,
+    window = SDL_CreateWindow("Vagrant Story", startW, startH,
         windowFlags | SDL_WINDOW_OPENGL);
     if (window == NULL) {
         pc_log("window: no OpenGL window: %s", SDL_GetError());
@@ -251,7 +252,7 @@ static int open_gl(void)
  * left open) if unavailable. */
 static int open_vulkan(void)
 {
-    window = SDL_CreateWindow("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE, LOGICAL_H / 2 * WINDOW_SCALE,
+    window = SDL_CreateWindow("Vagrant Story", startW, startH,
         windowFlags | SDL_WINDOW_VULKAN);
     renderer = window ? SDL_CreateRenderer(window, "vulkan") : NULL;
     if (renderer == NULL) {
@@ -302,6 +303,11 @@ int pc_window_open(void)
         pc_log("window: SDL_Init failed: %s", SDL_GetError());
         return 0;
     }
+    startW = WINDOW_W;
+    startH = WINDOW_H;
+    if (SDL_getenv("VS_WINDOW_SIZE") != NULL) { /* WxH (QA) */
+        SDL_sscanf(SDL_getenv("VS_WINDOW_SIZE"), "%dx%d", &startW, &startH);
+    }
     if (useGl && !open_gl()) {
         pc_log("window: OpenGL unavailable, using SDL's renderer");
     }
@@ -309,8 +315,8 @@ int pc_window_open(void)
         pc_log("window: Vulkan unavailable, using SDL's renderer");
     }
     if (glContext == NULL) {
-        if (renderer == NULL && !SDL_CreateWindowAndRenderer("Vagrant Story", LOGICAL_W / 2 * WINDOW_SCALE,
-                LOGICAL_H / 2 * WINDOW_SCALE, windowFlags, &window, &renderer)) {
+        if (renderer == NULL
+            && !SDL_CreateWindowAndRenderer("Vagrant Story", startW, startH, windowFlags, &window, &renderer)) {
             pc_log("window: cannot create the window: %s", SDL_GetError());
             SDL_Quit();
             return 0;
@@ -318,8 +324,6 @@ int pc_window_open(void)
         /* The game paces itself on the emulated vblank (timing.c), so the
          * renderer must not wait for the monitor as well. */
         SDL_SetRenderVSync(renderer, 0);
-        SDL_SetRenderLogicalPresentation(renderer, LOGICAL_W, LOGICAL_H,
-            SDL_LOGICAL_PRESENTATION_LETTERBOX);
     }
     rgb = malloc(PC_VRAM_W * PC_VRAM_H * 3);
     if (rgb == NULL) {
@@ -552,7 +556,7 @@ static PC_HOST SDL_Texture* betweenPicture;
  * picture in its Game panel. */
 static void show_frame(int w, int h, int between)
 {
-    int editor = pc_editor_is_open(), shapeW, shapeH;
+    int editor = pc_editor_is_open();
     if (pc_state_trying) {
         return; /* the picture is ready: shown once the trial is undone */
     }
@@ -574,10 +578,6 @@ static void show_frame(int w, int h, int between)
         SDL_GL_SwapWindow(window);
         return;
     }
-    /* The editor draws in window pixels; the game alone in the 4:3 area. */
-    pc_picture_shape(&shapeW, &shapeH);
-    SDL_SetRenderLogicalPresentation(renderer, editor ? 0 : LOGICAL_H * shapeW / shapeH, editor ? 0 : LOGICAL_H,
-        editor ? SDL_LOGICAL_PRESENTATION_DISABLED : SDL_LOGICAL_PRESENTATION_LETTERBOX);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     if (editor) {
@@ -947,22 +947,17 @@ PC_NO_CANARY void pc_window_wait(void)
     }
 }
 
-/* Draws the game's picture into the 4:3 area with sharp-bilinear
+/* Draws the game's picture into its area with sharp-bilinear
  * scaling; falls back to a plain stretch if the GPU refuses a target. */
 static void draw_sharp(SDL_Texture* picture)
 {
-    int outW = 0, outH = 0, k, kx, ky, w = picture->w, h = picture->h, shapeW, shapeH;
-    /* Size of the letterboxed 4:3 area on screen, in real pixels. */
-    if (!SDL_GetCurrentRenderOutputSize(renderer, &outW, &outH) || outW <= 0 || outH <= 0) {
+    int winW = 0, winH = 0, x, y, outW, outH, k, kx, ky, w = picture->w, h = picture->h;
+    if (!SDL_GetCurrentRenderOutputSize(renderer, &winW, &winH) || winW <= 0 || winH <= 0) {
         SDL_RenderTexture(renderer, picture, NULL, NULL);
         return;
     }
-    pc_picture_shape(&shapeW, &shapeH);
-    if (outW * shapeH > outH * shapeW) {
-        outW = outH * shapeW / shapeH; /* pillarboxed */
-    } else {
-        outH = outW * shapeH / shapeW; /* letterboxed */
-    }
+    pc_picture_area(winW, winH, &x, &y, &outW, &outH);
+    SDL_FRect area = { (float)x, (float)y, (float)outW, (float)outH };
     /* Smallest whole factor that reaches the output size on both axes. */
     kx = (outW + w - 1) / w;
     ky = (outH + h - 1) / h;
@@ -970,13 +965,13 @@ static void draw_sharp(SDL_Texture* picture)
     if (k < 1) k = 1;
     if (picture == vkPicture && (w > outW || h > outH)) { /* --scale above the window's size: smoothed down */
         SDL_SetTextureScaleMode(picture, SDL_SCALEMODE_LINEAR);
-        SDL_RenderTexture(renderer, picture, NULL, NULL);
+        SDL_RenderTexture(renderer, picture, NULL, &area);
         return;
     }
     SDL_SetTextureScaleMode(picture, SDL_SCALEMODE_NEAREST);
     while (k > 1 && w * k > MAX_UPSCALED) --k;
     if (k == 1) {
-        SDL_RenderTexture(renderer, picture, NULL, NULL);
+        SDL_RenderTexture(renderer, picture, NULL, &area);
         return;
     }
     if (upscaled == NULL || upW != w * k || upH != h * k) {
@@ -985,7 +980,7 @@ static void draw_sharp(SDL_Texture* picture)
             SDL_TEXTUREACCESS_TARGET, w * k, h * k);
         if (upscaled == NULL) {
             upW = upH = 0;
-            SDL_RenderTexture(renderer, picture, NULL, NULL);
+            SDL_RenderTexture(renderer, picture, NULL, &area);
             return;
         }
         SDL_SetTextureScaleMode(upscaled, SDL_SCALEMODE_LINEAR);
@@ -996,8 +991,8 @@ static void draw_sharp(SDL_Texture* picture)
     SDL_SetRenderTarget(renderer, upscaled);
     SDL_RenderTexture(renderer, picture, NULL, NULL);
     SDL_SetRenderTarget(renderer, NULL);
-    /* Pass 2: smooth the small remaining step into the 4:3 area. */
-    SDL_RenderTexture(renderer, upscaled, NULL, NULL);
+    /* Pass 2: smooth the small remaining step into its area. */
+    SDL_RenderTexture(renderer, upscaled, NULL, &area);
 }
 
 void pc_window_close(void)

@@ -19,6 +19,8 @@ extern int pc_hud_flat;
 /* The shape to show the picture in: 4:3 for those and movies (with the
  * option), else --aspect. */
 void pc_picture_shape(int* w, int* h);
+/* Its place in a window of winW x winH pixels. */
+void pc_picture_area(int winW, int winH, int* x, int* y, int* w, int* h);
 /* Where screen x of a part squeezed towards at is in the wide picture. */
 int pc_hud_edge(int x, int at);
 /* The frame is drawn: its marks are forgotten. */

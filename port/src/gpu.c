@@ -285,6 +285,26 @@ void pc_picture_shape(int* w, int* h)
     *h = flat ? 3 : pc_aspect_h;
 }
 
+/* Where the picture goes in a window of winW x winH pixels: as large as its
+ * shape allows, in the middle. A bar of a pixel or two would only be the
+ * window's size rounded: the picture takes it. */
+void pc_picture_area(int winW, int winH, int* x, int* y, int* w, int* h)
+{
+    int shapeW, shapeH;
+    pc_picture_shape(&shapeW, &shapeH);
+    *w = winW;
+    *h = winH;
+    if (winW * shapeH > winH * shapeW) {
+        *w = (winH * shapeW + shapeH / 2) / shapeH; /* bars at the sides */
+    } else {
+        *h = (winW * shapeH + shapeW / 2) / shapeW; /* above and below */
+    }
+    *w = winW - *w <= 2 ? winW : *w;
+    *h = winH - *h <= 2 ? winH : *h;
+    *x = (winW - *w) / 2;
+    *y = (winH - *h) / 2;
+}
+
 int pc_hud_edge(int x, int at)
 {
     return pc_hud_on ? at + (x - at) * 4 * pc_aspect_h / (3 * pc_aspect_w) : x;

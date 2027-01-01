@@ -135,18 +135,11 @@ void pc_present_gl_clear(int winW, int winH)
 
 void pc_present_gl_draw(int winW, int winH)
 {
-    int outW = winW, outH = winH, x, y, k, kx, ky, shapeW, shapeH;
+    int outW, outH, x, y, k, kx, ky;
     if (gameW <= 0 || gameH <= 0 || winW <= 0 || winH <= 0) {
         return;
     }
-    pc_picture_shape(&shapeW, &shapeH);
-    if (outW * shapeH > outH * shapeW) {
-        outW = outH * shapeW / shapeH; /* pillarboxed */
-    } else {
-        outH = outW * shapeH / shapeW; /* letterboxed */
-    }
-    x = (winW - outW) / 2;
-    y = (winH - outH) / 2;
+    pc_picture_area(winW, winH, &x, &y, &outW, &outH);
     kx = (outW + gameW - 1) / gameW;
     ky = (outH + gameH - 1) / gameH;
     k = kx > ky ? kx : ky;
