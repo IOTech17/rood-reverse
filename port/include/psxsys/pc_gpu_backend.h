@@ -14,7 +14,7 @@ typedef struct {
     float q;              /* H / depth: see info */
     uint16_t page[4];     /* texture page x, y; CLUT x, y */
     uint16_t info[4];     /* textured (1, 2 hi-res, 3 replaced, 4 tinted), raw + 2 HUD
-                          * + 4 drawn in perspective (q), depth, mask bit */
+                          * + 4 drawn in perspective (q) + 16 a little nearer, depth, mask bit */
     uint16_t rep[4];      /* replaced: its upload's origin and size in texels; else the first and last
                           * texel (u, v, u, v) the primitive may show */
 } PcGpuVert;
@@ -27,6 +27,7 @@ typedef struct {
  * then its translucent ones), texture window, drawing area. */
 typedef struct {
     int blend, twoPass;
+    int depth, depthClear;  /* PcGlPrim.depth; the first of its kind: forget the last picture's */
     int checkMask, setMask; /* E6: mask test, mask bit set by every pixel */
     int texWin[4];
     int clip[4];             /* x0, y0, x1, y1, inclusive */

@@ -17,6 +17,7 @@
 #include "pc_gpu_backend.h"
 #include "pc_gpu_gl.h"
 #include "pc_platform.h"
+#include "pc_steady.h"
 #include "pc_times.h"
 
 #ifdef PC_VULKAN
@@ -63,7 +64,13 @@ enum {
     PIPE_COPY,
     PIPE_MOVE,
     PIPE_PICTURE,
-    PIPES
+    PIPE_ROOM, /* in roomPass: the 6 blends x without, with the depth test; the depth only */
+    PIPE_DEPTH = PIPE_ROOM + 12,
+    PIPES,
+    /* The part of the VRAM with a depth: where the game draws rooms, two
+     * pictures side by side. */
+    ROOM_W = 640,
+    ROOM_H = 256
 };
 
 typedef struct {
@@ -111,6 +118,12 @@ static PC_HOST uint32_t family;
 static PC_HOST int scale, exactColours, failed;
 static PC_HOST VkFormat colourFormat, stencilFormat;
 static PC_HOST VkSampleCountFlagBits samples;
+/* 16 bits of depth: 47 MB at scale 6 with 4 samples. */
+#define DEPTH_FORMAT VK_FORMAT_D16_UNORM
+static PC_HOST Image depth;
+static PC_HOST VkRenderPass roomPass;
+static PC_HOST VkFramebuffer roomFb;
+static PC_HOST int inRoom;
 static PC_HOST Image vram, target, stencil, tmp, kept, none, stash;
 static PC_HOST Image pics[2]; /* the game's, and the one between (pc_between.h) */
 static PC_HOST VkRenderPass targetPass, picPass;
@@ -359,29 +372,35 @@ static void use_read(Image* i)
 
 /* Begins drawing into the target, if not already. What the shaders read
  * must be in place: every change of an image ends the pass. */
-static void begin_pass(void)
+static void begin_pass_in(int room)
 {
     VkRenderPassBeginInfo b = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     VkViewport v = { 0, 0, (float)target.w, (float)target.h, 0, 1 };
     if (inPass) {
-        return;
+        if (inRoom == room) {
+            return;
+        }
+        end_pass();
     }
     use_read(&vram);
     use_read(&kept);
     use_read(&tmp);
     use(&target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    use(&stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    use(room ? &depth : &stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-    b.renderPass = targetPass;
-    b.framebuffer = targetFb;
-    b.renderArea.extent = (VkExtent2D) { (uint32_t)target.w, (uint32_t)target.h };
+    b.renderPass = room ? roomPass : targetPass;
+    b.framebuffer = room ? roomFb : targetFb;
+    b.renderArea.extent = (VkExtent2D) { (uint32_t)(room ? depth.w : target.w), (uint32_t)(room ? depth.h : target.h) };
     vkCmdBeginRenderPass(slot->cb, &b, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdSetViewport(slot->cb, 0, 1, &v);
     ++slot->passes;
     inPass = 1;
+    inRoom = room;
 }
+
+static void begin_pass(void) { begin_pass_in(0); }
 
 /* A rectangle in target pixels, cut to the target. */
 static VkRect2D cut(int x, int y, int w, int h)
@@ -572,6 +591,11 @@ static void vk_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
         pc_gpu_gl_filter | pc_gpu_gl_aniso << 4 | 512, scale };
     VkDeviceSize at;
     VkDescriptorSet set;
+    /* With the depth, and what comes between: without leaving its pass. */
+    int room = roomFb != VK_NULL_HANDLE && !b->checkMask && b->clip[2] < ROOM_W && b->clip[3] < ROOM_H && (b->depth != 0 || (inPass && inRoom));
+    if (b->depth == 1 && !room) {
+        return;
+    }
     if (r.extent.width == 0 || r.extent.height == 0) {
         return;
     }
@@ -598,7 +622,7 @@ static void vk_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
         vkCmdBindDescriptorSets(slot->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &tmpSet, 0, NULL);
         vkCmdDraw(slot->cb, 4, 1, 0, 0);
     }
-    begin_pass();
+    begin_pass_in(room);
     ++slot->batches;
     if (b->blend == 4) {
         mark(PC_TIME_DRAW);
@@ -608,11 +632,24 @@ static void vk_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
     vkCmdSetBlendConstants(slot->cb, constant);
     vkCmdBindDescriptorSets(slot->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
     vkCmdBindVertexBuffers(slot->cb, 0, 1, &slot->buffer, &at);
+    if (b->depthClear) {
+        VkClearAttachment a = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, { .depthStencil = { 1, 0 } } };
+        VkClearRect c = { r, 0, 1 };
+        vkCmdClearAttachments(slot->cb, 1, &a, 1, &c);
+    }
+    if (b->depth == 1) {
+        p.pass = 3;
+        vkCmdBindPipeline(slot->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[PIPE_DEPTH]);
+        vkCmdPushConstants(slot->cb, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
+        vkCmdDraw(slot->cb, (uint32_t)count, 1, 0, 0);
+        return;
+    }
     for (int pass = b->twoPass ? 1 : 0; pass <= (b->twoPass ? 2 : 0); ++pass) {
         int blend = pass == 1 ? -1 : b->blend;
         p.pass = pass;
         p.exact = pass == 1 ? exactColours : exactBlended;
-        vkCmdBindPipeline(slot->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[(blend + 1) * 3 + stencilUse]);
+        vkCmdBindPipeline(slot->cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+            pipes[room ? PIPE_ROOM + (blend + 1) * 2 + (b->depth != 0) : (blend + 1) * 3 + stencilUse]);
         vkCmdPushConstants(slot->cb, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(slot->cb, (uint32_t)count, 1, 0, 0);
     }
@@ -731,7 +768,8 @@ static unsigned vk_texture(const void* rgba, int pitch, int w, int h, int sharp)
     return done ? (unsigned)++packCount : 0;
 }
 
-static int make_pass(VkRenderPass* out, VkFormat format, int withStencil)
+/* second: the stencil (cleared before each use, never kept), the depth (kept), or none. */
+static int make_pass(VkRenderPass* out, VkFormat format, VkFormat second)
 {
     VkAttachmentDescription a[2] = { { 0 }, { 0 } };
     VkAttachmentReference colour = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
@@ -739,22 +777,22 @@ static int make_pass(VkRenderPass* out, VkFormat format, int withStencil)
     VkSubpassDescription s = { 0 };
     VkRenderPassCreateInfo c = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
     a[0].format = format;
-    a[0].samples = withStencil ? samples : VK_SAMPLE_COUNT_1_BIT;
-    a[0].loadOp = withStencil ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a[0].samples = second ? samples : VK_SAMPLE_COUNT_1_BIT;
+    a[0].loadOp = second ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     a[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     a[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     a[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     a[0].initialLayout = a[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    a[1] = a[0]; /* the stencil: cleared before each use, never kept */
-    a[1].format = stencilFormat;
-    a[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    a[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    a[1] = a[0];
+    a[1].format = second;
+    a[1].loadOp = second == DEPTH_FORMAT ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a[1].storeOp = second == DEPTH_FORMAT ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     a[1].initialLayout = a[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     s.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     s.colorAttachmentCount = 1;
     s.pColorAttachments = &colour;
-    s.pDepthStencilAttachment = withStencil ? &st : NULL;
-    c.attachmentCount = withStencil ? 2 : 1;
+    s.pDepthStencilAttachment = second ? &st : NULL;
+    c.attachmentCount = second ? 2 : 1;
     c.pAttachments = a;
     c.subpassCount = 1;
     c.pSubpasses = &s;
@@ -768,8 +806,8 @@ static int make_framebuffer(VkFramebuffer* out, VkRenderPass pass, const Image* 
     c.renderPass = pass;
     c.attachmentCount = b ? 2 : 1;
     c.pAttachments = views;
-    c.width = (uint32_t)a->w;
-    c.height = (uint32_t)a->h;
+    c.width = (uint32_t)(b ? b->w : a->w);
+    c.height = (uint32_t)(b ? b->h : a->h);
     c.layers = 1;
     return TRY(vkCreateFramebuffer(device, &c, NULL, out));
 }
@@ -794,7 +832,9 @@ static int make_pipeline(int which, VkShaderModule vert, VkShaderModule frag)
     };
     static const VkDynamicState dynamic[]
         = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS };
-    int triangles = which < PIPE_MASK, mode = triangles ? which / 3 - 1 : -1, use = triangles ? which % 3 : 0;
+    int room = which >= PIPE_ROOM, triangles = which < PIPE_MASK || room;
+    int mode = which < PIPE_MASK ? which / 3 - 1 : room && which < PIPE_DEPTH ? (which - PIPE_ROOM) / 2 - 1 : -1;
+    int use = which < PIPE_MASK ? which % 3 : 0;
     VkPipelineShaderStageCreateInfo stages[2] = {
         { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", NULL },
         { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", NULL },
@@ -832,7 +872,12 @@ static int make_pipeline(int which, VkShaderModule vert, VkShaderModule frag)
         ds.front.reference = which == PIPE_MASK ? 1 : 0;
         ds.back = ds.front;
     }
-    at.colorWriteMask = which == PIPE_MASK ? 0 : 15;
+    if (room) {
+        ds.depthTestEnable = which == PIPE_DEPTH || (which - PIPE_ROOM) % 2 == 1;
+        ds.depthWriteEnable = which == PIPE_DEPTH;
+        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    }
+    at.colorWriteMask = which == PIPE_MASK || which == PIPE_DEPTH ? 0 : 15;
     if (mode >= 0) { /* the mask bit (alpha) is the new pixel's */
         int constant = mode == 0 || mode == 3;
         at.blendEnable = VK_TRUE;
@@ -861,7 +906,7 @@ static int make_pipeline(int which, VkShaderModule vert, VkShaderModule frag)
     c.pColorBlendState = &cb;
     c.pDynamicState = &dy;
     c.layout = layout;
-    c.renderPass = which == PIPE_PICTURE ? picPass : targetPass;
+    c.renderPass = room ? roomPass : which == PIPE_PICTURE ? picPass : targetPass;
     return TRY(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &c, NULL, &pipes[which]));
 }
 
@@ -878,6 +923,9 @@ static int make_pipelines(void)
     }
     done = done && make_pipeline(PIPE_MASK, m[2], m[3]) && make_pipeline(PIPE_COPY, m[4], m[5])
         && make_pipeline(PIPE_MOVE, m[4], m[6]) && make_pipeline(PIPE_PICTURE, m[2], m[7]);
+    for (int i = PIPE_ROOM; done && pc_steady_shown && i <= PIPE_DEPTH; ++i) {
+        done = make_pipeline(i, m[0], m[1]);
+    }
     for (int i = 0; i < 8; ++i) {
         vkDestroyShaderModule(device, m[i], NULL);
     }
@@ -987,6 +1035,12 @@ static int vk_init(int s, int exact)
     for (uint32_t i = 0; i < 4; ++i) {
         b[i] = (VkDescriptorSetLayoutBinding) { i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
     }
+    if (pc_steady_shown
+        && (!make_image(&depth, DEPTH_FORMAT, ROOM_W * s, ROOM_H * s, 1, samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                VK_IMAGE_ASPECT_DEPTH_BIT)
+            || !make_pass(&roomPass, colourFormat, DEPTH_FORMAT))) {
+        return 0;
+    }
     if (!make_image(&vram, VK_FORMAT_R16_UINT, PC_VRAM_W, PC_VRAM_H, 1, VK_SAMPLE_COUNT_1_BIT,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, colour)
         || !make_image(&target, colourFormat, w, h, 1, samples,
@@ -998,8 +1052,10 @@ static int vk_init(int s, int exact)
         || !make_image(&kept, colourFormat, w, h, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_SAMPLED_BIT | copied, colour)
         || !make_image(&none, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, colour)
-        || !make_pass(&targetPass, colourFormat, 1) || !make_pass(&picPass, VK_FORMAT_B8G8R8A8_UNORM, 0)
-        || !make_framebuffer(&targetFb, targetPass, &target, &stencil) || !make_sampler(&nearest, 0)
+        || !make_pass(&targetPass, colourFormat, stencilFormat)
+        || !make_pass(&picPass, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_UNDEFINED)
+        || !make_framebuffer(&targetFb, targetPass, &target, &stencil)
+        || (pc_steady_shown && !make_framebuffer(&roomFb, roomPass, &target, &depth)) || !make_sampler(&nearest, 0)
         || !make_sampler(&smooth, 1)
         || !TRY(vkCreateDescriptorSetLayout(device, &l, NULL, &setLayout))
         || !TRY(vkCreatePipelineLayout(device, &pl, NULL, &layout)) || !make_pipelines() || !make_set_pool(&ownSets, 3)) {
@@ -1183,6 +1239,11 @@ void pc_gpu_vk_close(void)
     destroy_image(&vram);
     destroy_image(&target);
     destroy_image(&stencil);
+    destroy_image(&depth);
+    vkDestroyFramebuffer(device, roomFb, NULL);
+    vkDestroyRenderPass(device, roomPass, NULL);
+    roomFb = VK_NULL_HANDLE;
+    roomPass = VK_NULL_HANDLE;
     destroy_image(&tmp);
     destroy_image(&kept);
     destroy_image(&pics[0]);

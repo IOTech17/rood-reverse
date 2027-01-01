@@ -40,6 +40,7 @@ typedef struct {
     int upright; /* half of an upright rectangle: drawn to its pixels' outer edges */
     int blur;   /* the screen blur as one piece (pc_gpu_blur) */
     int steady; /* its corners' exact places are known (pc_steady.h) */
+    int depth;  /* the room's: 1 its depth only, 2 where nothing of it is nearer */
 } PcGlPrim;
 
 /* Set while the renderer runs (gpu.c then calls the functions below). */
@@ -55,6 +56,9 @@ extern int pc_gpu_gl_samples;
  * colours (--ps1-colours: 15-bit, blended as the software GPU does). 0 on failure. */
 int pc_gpu_gl_init(int scale, int exact);
 
+/* Before the triangles with depth 1; after them: whether there were any. */
+void pc_gpu_gl_depth_begin(void);
+int pc_gpu_gl_depth_known(void);
 void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b, const PcGlVertex* c);
 void pc_gpu_gl_line(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b);
 void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h);

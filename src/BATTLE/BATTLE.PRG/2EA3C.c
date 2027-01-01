@@ -19,7 +19,7 @@
 #include "pc_steady.h"
 #else
 #define pc_steady_get(out, n)
-#define pc_steady_poly(cmd, a, b, c, d)
+#define pc_steady_room_poly(cmd, a, b, c, d)
 #define pc_steady_side(a, b, c, whole) (whole)
 #define pc_steady_object(m)
 #define pc_steady_joint_use(m)
@@ -280,7 +280,7 @@ static void func_80097AEC(
             return;
         }
 
-        pc_steady_poly(&poly->r0, &v0->exact, &v1->exact, &v2->exact, NULL);
+        pc_steady_room_poly(&poly->r0, &v0->exact, &v1->exact, &v2->exact, NULL);
 
         setUV3(poly, v0->u, v0->v, v1->u, v1->v, v2->u, v2->v);
         poly->clut = ctx->clut;
@@ -359,7 +359,7 @@ static void func_80097CF0(SubdivContext* ctx, int depth, SubdivVertex* v0,
             return;
         }
 
-        pc_steady_poly(&poly->r0, &v0->exact, &v1->exact, &v2->exact, &v3->exact);
+        pc_steady_room_poly(&poly->r0, &v0->exact, &v1->exact, &v2->exact, &v3->exact);
 
         setUV4(poly, v0->u, v0->v, v1->u, v1->v, v2->u, v2->v, v3->u, v3->v);
         poly->clut = ctx->clut;
@@ -544,7 +544,7 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
                 continue;
             }
 
-            pc_steady_poly(&poly->r0, &exact[0], &exact[1], &exact[2], NULL);
+            pc_steady_room_poly(&poly->r0, &exact[0], &exact[1], &exact[2], NULL);
 
             setRGB0(poly, tri->color[0].r, tri->color[0].g, tri->color[0].b);
             poly->code = tri->color[0].cd & ~1;
@@ -738,7 +738,7 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
                 continue;
             }
 
-            pc_steady_poly(&poly->r0, &exact[0], &exact[1], &exact[2], &exact[3]);
+            pc_steady_room_poly(&poly->r0, &exact[0], &exact[1], &exact[2], &exact[3]);
 
             poly->x3 = sxy3.vx;
             poly->y3 = sxy3.vy;

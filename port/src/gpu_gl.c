@@ -422,9 +422,13 @@ static const char* const drawVs =
     "void main() {\n"
     /* VRAM row y is target row y (row 0 at the bottom of GL's frame): the
      * target reads like the VRAM. Half a pixel: see the file comment. */
-    "    gl_Position = vec4((pos + 0.5) / vec2(512.0, 256.0) - 1.0, 0.0, 1.0);\n"
     /* In perspective: what is linear on the screen is value / depth. */
     "    bool persp = (info.y & 4u) != 0u;\n"
+    /* Depth: 0 the nearest the GTE projects (q 2), 1 endlessly far. What is
+     * tested counts as a little nearer (some 2 units and 0.1 %): corners are
+     * whole numbers, and what is painted on a wall may lie just behind it. */
+    "    float near = (info.y & 16u) != 0u ? depthQ * (1.001 + depthQ / 256.0) : depthQ;\n"
+    "    gl_Position = vec4((pos + 0.5) / vec2(512.0, 256.0) - 1.0, persp ? 1.0 - clamp(near, 0.0, 2.0) / 2.0 : 0.0, 1.0);\n"
     "    uvq = persp ? vec3(texel * depthQ, depthQ) : vec3(texel, 1.0);\n"
     "    col = persp ? colour * depthQ : colour;\n"
     "    fPage = page; fInfo = info; fRep = rep;\n"
@@ -561,6 +565,14 @@ static const char* const drawFs =
     "        float w = 1.0 / max(uvq.z, 1e-6);\n"
     "        uv *= w; c *= w;\n"
     "        duvX = (duvX - uv * dX.z) * w; duvY = (duvY - uv * dY.z) * w;\n"
+    "    }\n"
+    /* Depth only: not where the texture has a hole, nor right beside one. */
+    "    if (pass == 3) {\n"
+    "        uint i;\n"
+    "        for (int k = 0; k < 4 && fInfo.x != 0u; ++k)\n"
+    "            if (word(ivec2(clamp(floor(uv + 0.001) + vec2(k & 1, k >> 1), vec2(fRep.xy), vec2(fRep.zw))), i) == 0u) discard;\n"
+    "        outColour = vec4(0.0);\n"
+    "        return;\n"
     "    }\n"
     "    c = floor(c + 0.001);\n"
     "    uint mask = fInfo.w;\n"
@@ -1016,7 +1028,21 @@ static void gl_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
     gl_BindVertexArray(vao);
     gl_BindBuffer(GL_ARRAY_BUFFER, vbo);
     gl_BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sizeof *v * (size_t)count), v);
-    if (b->twoPass) {
+    if (b->depth != 0) {
+        gl_Enable(GL_DEPTH_TEST);
+        gl_DepthFunc(GL_LEQUAL);
+        gl_DepthMask(b->depth == 1);
+        if (b->depthClear) {
+            gl_Clear(GL_DEPTH_BUFFER_BIT);
+        }
+    }
+    if (b->depth == 1) {
+        gl_ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        gl_Uniform1i(uPass, 3);
+        set_blend(-1);
+        gl_DrawArrays(GL_TRIANGLES, 0, count);
+        gl_ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    } else if (b->twoPass) {
         gl_Uniform1i(uPass, 1);
         set_blend(-1);
         gl_DrawArrays(GL_TRIANGLES, 0, count);
@@ -1034,10 +1060,13 @@ static void gl_draw(const PcGpuBatch* b, const PcGpuVert* v, int count)
     gl_Disable(GL_SCISSOR_TEST);
     gl_Disable(GL_BLEND);
     gl_Disable(GL_STENCIL_TEST);
+    gl_Disable(GL_DEPTH_TEST);
     if (b->blend == 4) {
         gl_mark(PC_TIME_BLUR);
     }
 }
+
+static PC_HOST int depthNext, depthKnown; /* the depth is to be cleared; has been drawn */
 
 static void flush(void)
 {
@@ -1045,6 +1074,11 @@ static void flush(void)
         return;
     }
     if (cur.clip[2] >= cur.clip[0] && cur.clip[3] >= cur.clip[1]) {
+        cur.depthClear = cur.depth == 1 && depthNext;
+        if (cur.depthClear) {
+            depthNext = 0;
+            depthKnown = 1;
+        }
         pc_gpu_backend->draw(&cur, batch, batchCount);
         if (again.ops != NULL) {
             again_log(&(Op) { .op = OP_DRAW, .b = cur, .count = batchCount });
@@ -1115,6 +1149,19 @@ static void refresh_textures(const PcGlPrim* p)
     dirtyTiles &= ~hit;
 }
 
+void pc_gpu_gl_depth_begin(void)
+{
+    flush();
+    depthNext = 1;
+    depthKnown = 0;
+}
+
+int pc_gpu_gl_depth_known(void)
+{
+    flush();
+    return depthKnown;
+}
+
 static void begin(const PcGlPrim* p, int verts)
 {
     int blend = p->semi ? p->blendMode : -1;
@@ -1128,10 +1175,11 @@ static void begin(const PcGlPrim* p, int verts)
     if (batchCount + verts > PC_GPU_BATCH_MAX || blend != cur.blend || twoPass != cur.twoPass
         || (rep != 0 && cur.repTex != 0 && rep != cur.repTex) || (pal != 0 && cur.refPal != 0 && pal != cur.refPal)
         || p->checkMask != cur.checkMask || (p->checkMask && p->setMask != cur.setMask)
-        || memcmp(texWin, cur.texWin, sizeof texWin) != 0 || memcmp(clip, cur.clip, sizeof clip) != 0) {
+        || p->depth != cur.depth || memcmp(texWin, cur.texWin, sizeof texWin) != 0 || memcmp(clip, cur.clip, sizeof clip) != 0) {
         flush();
         cur.blend = blend;
         cur.twoPass = twoPass;
+        cur.depth = p->depth;
         cur.checkMask = p->checkMask;
         cur.setMask = p->setMask;
         memcpy(cur.texWin, texWin, sizeof texWin);
@@ -1217,7 +1265,7 @@ static void corner(const PcGlPrim* p, const PcGlVertex* a)
     if (p->steady) {
         put(p, a->fx - 0.5f, a->fy - 0.5f, (float)a->u, (float)a->v, a->r, a->g, a->b);
         batch[batchCount - 1].q = a->q;
-        batch[batchCount - 1].info[1] |= 4;
+        batch[batchCount - 1].info[1] |= p->depth == 2 ? 4 | 16 : 4;
         if (batchMid != NULL) {
             PcGpuVert* m = &batchMid[batchCount - 1];
             *m = batch[batchCount - 1];
@@ -1339,13 +1387,16 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
         }
         int drawn = rtt_check(p, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u),
             max3(a->v, b->v, c->v), src);
-        if (drawn && hires_wanted(p)) {
+        if (p->depth == 1) { /* the game's own texels say where it has holes */
+        } else if (drawn && hires_wanted(p)) {
             hires_source(&q, src);
         } else if (!drawn && pc_texpack_on) {
             replace_texture(&q, src);
         }
-        letter(&q, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u) - 1,
-            max3(a->v, b->v, c->v) - 1);
+        if (p->depth != 1) {
+            letter(&q, min3(a->u, b->u, c->u), min3(a->v, b->v, c->v), max3(a->u, b->u, c->u) - 1,
+                max3(a->v, b->v, c->v) - 1);
+        }
     }
     p = &q;
     mark_blocks(min3(a->x, b->x, c->x) < p->clipX0 ? p->clipX0 : min3(a->x, b->x, c->x),
@@ -1360,9 +1411,9 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
         return; /* as the hardware (gpu.c) */
     }
     if (trace_on()) {
-        pc_log("gl trace: tri tex %d page %d,%d d%d clut %d,%d  (%d,%d %d,%d) (%d,%d %d,%d) (%d,%d %d,%d)",
+        pc_log("gl trace: tri tex %d page %d,%d d%d clut %d,%d  (%d,%d %d,%d) (%d,%d %d,%d) (%d,%d %d,%d) depth %d q %.3f %.3f %.3f",
             p->textured, p->texPageX, p->texPageY, p->texDepth, p->clutX, p->clutY, a->x, a->y, a->u, a->v,
-            b->x, b->y, b->u, b->v, c->x, c->y, c->u, c->v);
+            b->x, b->y, b->u, b->v, c->x, c->y, c->u, c->v, p->depth, (double)a->q, (double)b->q, (double)c->q);
     }
     begin(p, 3);
     if (p->upright) {

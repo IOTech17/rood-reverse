@@ -18,7 +18,7 @@ PC_HOST int pc_steady_on, pc_steady_shown;
 
 typedef struct {
     uint32_t cmd; /* the polygon's address */
-    int n;
+    int n, room;
     PcSteady v[4];
 } Record;
 
@@ -40,11 +40,20 @@ void pc_steady_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const
     r = &records[at / 4 % RECORDS];
     r->cmd = at;
     r->n = d != NULL ? 4 : 3;
+    r->room = 0;
     r->v[0] = *a;
     r->v[1] = *b;
     r->v[2] = *c;
     if (d != NULL) {
         r->v[3] = *d;
+    }
+}
+
+void pc_steady_room_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const PcSteady* c, const PcSteady* d)
+{
+    pc_steady_poly(cmd, a, b, c, d);
+    if (records != NULL) {
+        records[(uint32_t)(uintptr_t)cmd / 4 % RECORDS].room = 1;
     }
 }
 
@@ -286,7 +295,14 @@ int pc_steady_find(const uint32_t* cmd, int n, const uint32_t* xy, PcSteady* out
         }
     }
     memcpy(out, r->v, (size_t)n * sizeof *out);
-    return 1;
+    /* One beside or behind the eye is no surface any more: its corners are
+     * where the GTE gave up (H / depth at 2), before all that is seen. */
+    for (i = 0; i < n && r->room; ++i) {
+        if (!(r->v[i].q > 0 && r->v[i].q < 1.99f) || held(r->v[i].sxy)) {
+            return 1;
+        }
+    }
+    return r->room ? 2 : 1;
 }
 
 typedef struct {

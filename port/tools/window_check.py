@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """What the window shows, checked off screen with the hardware renderers:
 the game's picture reaches the window's edges whatever its size, a fade to
-black leaves no line lit, in-between pictures leave still backdrops alone, and
-the letters of --smooth-text are ready before the first speech bubble.
+black leaves no line lit, in-between pictures leave still backdrops alone, the
+room's depth hides what is behind its walls and nothing else, and the letters
+of --smooth-text are ready before the first speech bubble.
 
   window_check.py EXE OUT     (about a minute; EXE's disc as usual)
 """
-import os, subprocess, sys
+import os, re, subprocess, sys
 
 import numpy as np
 
 EXE, OUT = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-# New Game: the manor's sky fades in from frame 2150; frames 2340-2410: its rain and smoke
-PRESS = "1760:start/4," + ",".join(f"{f}:circle/4" for f in range(2360, 4600, 90))
+# New Game: the manor's sky fades in from frame 2150; frames 2340-2410: its rain and smoke;
+# 5020: the wheel of the portcullis, partly in the wall, from near (in 16:9)
+PRESS = "1760:start/4," + ",".join(f"{f}:circle/4" for f in range(2360, 5040, 90))
 SKY = ["--scale", "2", "--aspect", "16:9", "--hud-4-3", "--in-between", "--steady-textures"]
 
 
@@ -75,6 +77,14 @@ def main():
             ok = all((g == 0 if e <= 1 else abs(g - e) <= 1.5) for g, e in zip(got, want))
             bad += not ok
             print("ok  " if ok else "BAD ", renderer, aspect, f"{w}x{h}", "black at the top, bottom, left, right:", *map(int, got))
+        run("depth", ["--load-state", state, renderer, "--press", PRESS, "--steady-textures", "--aspect", "16:9",
+                      "--max-frames", "5040"],
+            {"VS_DEPTH_CHECK": "10:/dev/null"})
+        part = [100 * int(a) / int(b) for a, b in
+                re.findall(r"depth check: picture \d+, (\d+) of (\d+)", open(os.path.join(OUT, "depth", "log")).read())]
+        good = len(part) > 40 and 0.2 < max(part) < 5
+        bad += not good
+        print("ok  " if good else "BAD ", renderer, f"depth: {len(part)} pictures, at most {max(part, default=0):.2f} % changed")
         lines = 0
         for n, kind, p in run("fade", [renderer, "--press", PRESS, "--max-frames", "2215"] + SKY,
                               {"VS_WINDOW_SEQ": "2155-2214:@"}):

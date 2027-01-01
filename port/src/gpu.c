@@ -21,6 +21,7 @@
  *  - Dithering (E1 bit 9) applies to shaded / modulated primitives.
  */
 #include "pc_gpu.h"
+#include "pc_gpu_backend.h"
 #include "pc_gpu_gl.h"
 #include "pc_gte.h"
 #include "pc_hud.h"
@@ -28,6 +29,7 @@
 #include "pc_steady.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -512,7 +514,7 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     g->clipY1 = st.clipY1;
     g->setMask = st.setMask;
     g->checkMask = st.checkMask;
-    g->steady = g->blur = 0;
+    g->steady = g->blur = g->depth = g->upright = 0;
     g->tileU = g->tileV = 0;
     g->hud = pc_hud_on && hudAt >= 0;
     g->hudSpan = 0;
@@ -900,6 +902,20 @@ static void between(const PrimInfo* p, Vertex* v, int n, int size)
     }
 }
 
+static void exact_corner(Vertex* v, const PcSteady* exact)
+{
+    v->mid = exact->mid;
+    v->mid.x += (float)st.offsetX;
+    v->mid.y += (float)st.offsetY;
+    v->fx = exact->x + (float)st.offsetX;
+    v->fy = exact->y + (float)st.offsetY;
+    v->q = exact->q;
+}
+
+/* The room's own surfaces hide each other by their depth: see pc_gpu_draw_list. */
+enum { DEPTH_OFF, DEPTH_FIRST, DEPTH_KNOWN };
+static PC_HOST int roomDepth;
+
 static int exec_polygon(const uint32_t* w, int avail)
 {
     uint32_t cmd = w[0], xy[4];
@@ -949,6 +965,24 @@ static int exec_polygon(const uint32_t* w, int avail)
             v[i].r = v[i].g = v[i].b = 128;
         }
     }
+    if (roomDepth == DEPTH_FIRST) {
+        PcGlPrim g;
+        PcSteady exact[4];
+        gl_prim(&p, &g);
+        if (p.semi || g.checkMask || pc_steady_find(w, verts, xy, exact) != 2) {
+            return need;
+        }
+        g.steady = 1;
+        g.depth = roomDepth;
+        for (i = 0; i < verts; ++i) {
+            exact_corner(&v[i], &exact[i]);
+        }
+        pc_gpu_gl_triangle(&g, &v[0], &v[1], &v[2]);
+        if (verts == 4) {
+            pc_gpu_gl_triangle(&g, &v[1], &v[2], &v[3]);
+        }
+        return need;
+    }
     draw_triangle(&p, v[0], v[1], v[2]);
     if (verts == 4) {
         draw_triangle(&p, v[1], v[2], v[3]);
@@ -961,20 +995,16 @@ static int exec_polygon(const uint32_t* w, int avail)
         PcGlPrim g;
         PcSteady exact[4];
         gl_prim(&p, &g);
-        if (pc_steady_on && !g.hud && pc_steady_find(w, verts, xy, exact)) {
+        int found = pc_steady_on && !g.hud ? pc_steady_find(w, verts, xy, exact) : 0;
+        if (found) {
             g.steady = pc_steady_shown;
+            g.depth = found == 2 && !g.checkMask ? roomDepth : DEPTH_OFF;
             for (i = 0; i < verts; ++i) {
-                v[i].mid = exact[i].mid;
-                if (g.steady) {
-                    v[i].mid.x += (float)st.offsetX;
-                    v[i].mid.y += (float)st.offsetY;
-                } else { /* whole pixels, as the corners are */
+                exact_corner(&v[i], &exact[i]);
+                if (!g.steady) { /* whole pixels, as the corners are */
                     v[i].mid.x = (float)v[i].x + floorf(exact[i].mid.x - exact[i].x + 0.5f);
                     v[i].mid.y = (float)v[i].y + floorf(exact[i].mid.y - exact[i].y + 0.5f);
                 }
-                v[i].fx = exact[i].x + (float)st.offsetX;
-                v[i].fy = exact[i].y + (float)st.offsetY;
-                v[i].q = exact[i].q;
             }
         } else if (pc_between_on) {
             between(&p, v, verts, 0);
@@ -1217,6 +1247,8 @@ void pc_gpu_exec(const uint32_t* w, int count)
 
         if (op >= 0x20 && op < 0x40) {
             used = exec_polygon(w + i, avail);
+        } else if (roomDepth == DEPTH_FIRST && op < 0xE0) {
+            used = count; /* polygons and the drawing state only */
         } else if (op >= 0x40 && op < 0x60) {
             used = exec_line(w + i, avail);
         } else if (op >= 0x60 && op < 0x80) {
@@ -1291,7 +1323,7 @@ static int packet_ok(uint32_t addr, int words)
     return (addr & 3) == 0 && (inRam || inExe);
 }
 
-void pc_gpu_draw_list(const uint32_t* packet)
+static void draw_list(const uint32_t* packet)
 {
     /* Each packet: header word = (length in words << 24) | next address (24
      * bits, 0xFFFFFF terminates), then `length` command words. The PS1 RAM
@@ -1323,6 +1355,80 @@ void pc_gpu_draw_list(const uint32_t* packet)
         addr = 0x80000000u | next;
     }
     pc_log("gpu: ordering table too long or cyclic, stopped");
+}
+
+/* QA, VS_DEPTH_CHECK=EVERY:PREFIX: each EVERY-th picture also without the
+ * depth; where the two differ, both are kept (PREFIX-FRAME-off.ppm, -on.ppm).
+ * See port/tools/window_check.py. */
+static uint8_t* depth_check(const char* prefix, const uint8_t* other)
+{
+    int s = 1, x = st.clipX0, y = st.clipY0, w = st.clipX1 - x + 1, h = st.clipY1 - y + 1, i, n = 0;
+    unsigned fbo;
+    uint8_t* rgba;
+    pc_gpu_gl_finish(&fbo, &s);
+    rgba = w > 0 && h > 0 ? calloc((size_t)PC_VRAM_W * PC_VRAM_H * 4, (size_t)s * s) : NULL;
+    if (rgba == NULL || !pc_gpu_backend->read(x * s, y * s, w * s, h * s, rgba) || other == NULL) {
+        return rgba;
+    }
+    for (i = 0; i < w * s * h * s; ++i) {
+        n += abs(rgba[i * 4] - other[i * 4]) + abs(rgba[i * 4 + 1] - other[i * 4 + 1]) > 32;
+    }
+    pc_log("depth check: picture %ld, %d of %d pixels", pc_frames_shown(), n, w * s * h * s);
+    for (i = 0; n > 0 && i < 2; ++i) {
+        char path[512];
+        FILE* f;
+        snprintf(path, sizeof path, "%s-%ld-%s.ppm", prefix, pc_frames_shown(), i ? "on" : "off");
+        f = fopen(path, "wb");
+        if (f != NULL) {
+            fprintf(f, "P6\n%d %d\n255\n", w * s, h * s);
+            for (int k = 0; k < w * s * h * s; ++k) {
+                fwrite((i ? rgba : other) + k * 4, 3, 1, f);
+            }
+            fclose(f);
+        }
+    }
+    return rgba;
+}
+
+/* The PS1 has no depth buffer: the game draws from far to near, each polygon
+ * at the place of its farthest corner. A large wall can so come before a wheel
+ * that is partly inside it, or the game draws the wheel's object some places
+ * later than its distance: its spokes then show through the wall. With
+ * --steady-textures the depth of the room's corners is known exactly: the list
+ * is gone through once for the depth of its nearest surfaces, then drawn in
+ * the game's order, without what of the room lies clearly behind them. People,
+ * effects, shadows and the display keep the game's order among all. */
+void pc_gpu_draw_list(const uint32_t* packet)
+{
+    static PC_HOST int off = -1;
+    static PC_HOST const char* check;
+    uint8_t* without = NULL;
+    int due;
+    if (off < 0) {
+        off = getenv("VS_NO_DEPTH") != NULL; /* QA */
+        check = getenv("VS_DEPTH_CHECK");
+    }
+    due = check != NULL && pc_steady_shown && pc_gpu_gl_on && atoi(check) > 0 && pc_frames_shown() % atoi(check) == 0;
+    if (due) {
+        __typeof__(st) was = st;
+        draw_list(packet);
+        without = depth_check(NULL, NULL);
+        st = was;
+    }
+    if (pc_steady_shown && pc_gpu_gl_on && !off) {
+        __typeof__(st) was = st;
+        pc_gpu_gl_depth_begin();
+        roomDepth = DEPTH_FIRST;
+        draw_list(packet);
+        st = was;
+        roomDepth = pc_gpu_gl_depth_known() ? DEPTH_KNOWN : DEPTH_OFF;
+    }
+    draw_list(packet);
+    roomDepth = DEPTH_OFF;
+    if (due) {
+        free(depth_check(strchr(check, ':') ? strchr(check, ':') + 1 : "depth", without));
+        free(without);
+    }
 }
 
 int pc_gpu_snapshot(uint8_t* rgb, int capacity, int* outW, int* outH)

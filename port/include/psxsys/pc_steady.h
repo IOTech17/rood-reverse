@@ -27,6 +27,9 @@ void pc_steady_get(PcSteady* out, int n);
 
 /* cmd: the polygon's first command word (colour and code). d NULL: 3 corners. */
 void pc_steady_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const PcSteady* c, const PcSteady* d);
+/* The same for a polygon of the room and its objects (2EA3C.c), which hide
+ * each other by their depth: see pc_gpu_draw_list. */
+void pc_steady_room_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const PcSteady* c, const PcSteady* d);
 
 /* Which side of a, b, c is seen: whole, their NormalClip, or with
  * --steady-textures its like at the exact corners. The polygon is drawn with

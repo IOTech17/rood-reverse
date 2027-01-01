@@ -73,6 +73,8 @@
     X(void, FramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))                             \
     X(void, StencilFunc, (GLenum, GLint, GLuint))                                                  \
     X(void, StencilOp, (GLenum, GLenum, GLenum))                                                   \
+    X(void, DepthFunc, (GLenum))                                                                   \
+    X(void, DepthMask, (GLboolean))                                                                \
     X(void, StencilMask, (GLuint))                                                                 \
     X(void, ClearStencil, (GLint))                                                                 \
     X(void, GenQueries, (GLsizei, GLuint*))                                                        \
