@@ -1894,7 +1894,11 @@ static void setStatText(void)
 static void toVsStringInt(char* buf, int value);
 static void printFastestClearTime(char* buf, int rounds, int totalSeconds);
 static void toVsStringPercent(char* buf, int value);
+#ifdef PLATFORM_PC
+#define toVsStringPercentAlias toVsStringPercent /* the same function, by its PS1 address */
+#else
 void toVsStringPercentAlias(char* buf, int value);
+#endif
 
 /**
  * Formats and renders the boss rush data.

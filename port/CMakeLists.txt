@@ -235,7 +235,6 @@ target_link_options(vagrantstory PRIVATE -no-pie -Wl,-Ttext-segment=0x80400000
     -Wl,-z,relro,-z,now,-z,noexecstack
     -Wl,--defsym=vs_scratch=0x1F800000
     -Wl,--defsym=D_80030FE4=0x80030FE4 -Wl,--defsym=D_80069C0C=0x80069C0C
-    -Wl,--defsym=toVsStringPercentAlias=0x80106D5C
     -Wl,-T,${VS_OVL_LD})
 set_property(TARGET vagrantstory APPEND PROPERTY LINK_DEPENDS ${VS_OVL_LD})
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
