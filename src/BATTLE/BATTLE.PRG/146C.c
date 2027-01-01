@@ -5510,7 +5510,12 @@ int func_80075554(void)
     for (i = 0; i < 16; ++i) {
         SVECTOR offset;
         vs_ActorPosition position;
-        vs_ActorPosition target;
+#ifdef PLATFORM_PC
+        // An actor pushed by one that is gone (killed by the same attack) gets no
+        // position here: keep the last one instead of turning to stack leftovers.
+        static
+#endif
+            vs_ActorPosition target;
         int state;
         Actor* actor = vs_battle_actors[i];
         int angle;
