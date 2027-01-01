@@ -13,13 +13,21 @@ enum {
     K = 6,                       /* points per texel */
     MARGIN = 2 * K,              /* around a letter: empty */
     SIDE = PC_LETTER * K,        /* a letter */
-    WIDE = SIDE + 2 * MARGIN,
+    LARGEST = 24,                /* a caption, texels */
+    WIDE = LARGEST * K + 2 * MARGIN,
     PITCH = PC_FONT_W * K * 4,   /* the texture's rows, bytes */
-    FONTS = 8
+    FONTS = 8,
+    STATUS = 96                  /* characters of the status display */
 };
 
 PC_HOST int pc_letters_on;
 static PC_HOST int changed = 1;
+static PC_HOST struct {
+    uint8_t u, v, w, h;
+    int fresh; /* still what the VRAM holds */
+    uint64_t hash;
+    unsigned texture;
+} status[STATUS];
 static PC_HOST struct {
     uint64_t hash;
     unsigned texture;
@@ -31,21 +39,24 @@ static PC_HOST uint8_t* pixels;
 
 typedef float Field[WIDE][WIDE];
 typedef struct {
+    int w, h; /* texels */
+    float texels[LARGEST][LARGEST]; /* 0..1 */
     Field level, xx, yy, xy, along, most;
 } Work;
 
 void pc_letters_dirty(int x0, int y0, int x1, int y1)
 {
     changed |= x0 < PC_FONT_X + PC_FONT_W / 4 && x1 >= PC_FONT_X && y0 < PC_FONT_H && y1 >= 0;
+    if (x0 < PC_STATUS_X + 64 && x1 >= PC_STATUS_X && y0 < 256) {
+        for (int i = 0; i < STATUS; ++i) {
+            status[i].fresh = 0;
+        }
+    }
 }
 
-static float texel(int cx, int cy, int x, int y)
+static float texel(const Work* w, int x, int y)
 {
-    int u = cx * PC_LETTER + x;
-    if (x < 0 || y < 0 || x >= PC_LETTER || y >= PC_LETTER) {
-        return 0.0f;
-    }
-    return (float)(font[cy * PC_LETTER + y][u / 4] >> (u % 4 * 4) & 15) / 15.0f;
+    return x < 0 || y < 0 || x >= w->w || y >= w->h ? 0.0f : w->texels[y][x];
 }
 
 static float at(const Field f, int x, int y)
@@ -66,19 +77,20 @@ static float between(const Field f, float x, float y)
  * their steps go, their ends and corners stay. The edge is then made steeper
  * around half of the stroke's own level: a cut at a fixed level would lose
  * the thin strokes, which cover less than half a texel. */
-static void enlarge(Work* w, int cx, int cy, uint8_t* out, int pitch)
+static void enlarge(Work* w, uint8_t* out, int pitch)
 {
-    for (int y = 0; y < WIDE; ++y) {
-        for (int x = 0; x < WIDE; ++x) {
+    int across = w->w * K + 2 * MARGIN, down = w->h * K + 2 * MARGIN;
+    for (int y = 0; y < down; ++y) {
+        for (int x = 0; x < across; ++x) {
             float fx = ((float)(x - MARGIN) + 0.5f) / K - 0.5f, fy = ((float)(y - MARGIN) + 0.5f) / K - 0.5f;
             int ix = (int)floorf(fx), iy = (int)floorf(fy);
             float tx = fx - (float)ix, ty = fy - (float)iy;
-            w->level[y][x] = (texel(cx, cy, ix, iy) * (1 - tx) + texel(cx, cy, ix + 1, iy) * tx) * (1 - ty)
-                + (texel(cx, cy, ix, iy + 1) * (1 - tx) + texel(cx, cy, ix + 1, iy + 1) * tx) * ty;
+            w->level[y][x] = (texel(w, ix, iy) * (1 - tx) + texel(w, ix + 1, iy) * tx) * (1 - ty)
+                + (texel(w, ix, iy + 1) * (1 - tx) + texel(w, ix + 1, iy + 1) * tx) * ty;
         }
     }
-    for (int y = 0; y < WIDE; ++y) {
-        for (int x = 0; x < WIDE; ++x) {
+    for (int y = 0; y < down; ++y) {
+        for (int x = 0; x < across; ++x) {
             float gx = at(w->level, x + K / 2, y) - at(w->level, x - K / 2, y);
             float gy = at(w->level, x, y + K / 2) - at(w->level, x, y - K / 2);
             w->xx[y][x] = gx * gx;
@@ -86,8 +98,8 @@ static void enlarge(Work* w, int cx, int cy, uint8_t* out, int pitch)
             w->xy[y][x] = gx * gy;
         }
     }
-    for (int y = 0; y < WIDE; ++y) {
-        for (int x = 0; x < WIDE; ++x) {
+    for (int y = 0; y < down; ++y) {
+        for (int x = 0; x < across; ++x) {
             float xx = 0, yy = 0, xy = 0, sum = 0, weights = 0;
             for (int j = -2; j <= 2; ++j) {
                 for (int i = -2; i <= 2; ++i) {
@@ -113,8 +125,8 @@ static void enlarge(Work* w, int cx, int cy, uint8_t* out, int pitch)
             w->along[y][x] = sum / weights;
         }
     }
-    for (int y = 0; y < WIDE; ++y) { /* the stroke's level: the highest within a texel */
-        for (int x = 0; x < WIDE; ++x) {
+    for (int y = 0; y < down; ++y) { /* the stroke's level: the highest within a texel */
+        for (int x = 0; x < across; ++x) {
             float most = 0;
             for (int j = -K; j <= K; j += 2) {
                 for (int i = -K; i <= K; i += 2) {
@@ -126,8 +138,8 @@ static void enlarge(Work* w, int cx, int cy, uint8_t* out, int pitch)
             w->most[y][x] = most;
         }
     }
-    for (int y = 0; y < SIDE; ++y) {
-        for (int x = 0; x < SIDE; ++x) {
+    for (int y = 0; y < w->h * K; ++y) {
+        for (int x = 0; x < w->w * K; ++x) {
             float most = 0, v = w->along[y + MARGIN][x + MARGIN];
             for (int j = -2; j <= 2; ++j) {
                 for (int i = -2; i <= 2; ++i) {
@@ -159,7 +171,12 @@ static int make(void* unused)
     (void)unused;
     for (int cy = 0; w != NULL && pixels != NULL && cy < PC_FONT_H / PC_LETTER; ++cy) {
         for (int cx = 0; cx < PC_FONT_W / PC_LETTER; ++cx) {
-            enlarge(w, cx, cy, pixels + cy * SIDE * PITCH + cx * SIDE * 4, PITCH);
+            w->w = w->h = PC_LETTER;
+            for (int i = 0; i < PC_LETTER * PC_LETTER; ++i) {
+                int x = i % PC_LETTER, y = i / PC_LETTER, u = cx * PC_LETTER + x;
+                w->texels[y][x] = (float)(font[cy * PC_LETTER + y][u / 4] >> (u % 4 * 4) & 15) / 15.0f;
+            }
+            enlarge(w, pixels + cy * SIDE * PITCH + cx * SIDE * 4, PITCH);
         }
     }
     free(w);
@@ -204,4 +221,63 @@ unsigned pc_letters_texture(void)
     pc_letters_prepare();
     finish();
     return made[current].texture;
+}
+
+/* Its colours are a ramp: 0 nothing, 1 the dark outline, above it the ink.
+ * The shape and the ink are enlarged each on its own. */
+unsigned pc_letters_status(int u, int v, int w, int h)
+{
+    int i = 0, x0 = PC_STATUS_X + u / 4, most = 2;
+    uint64_t now;
+    uint8_t *shape, *ink;
+    Work* work;
+    if (w > LARGEST || h > LARGEST) {
+        return 0;
+    }
+    while (i < STATUS && status[i].w != 0
+        && (status[i].u != u || status[i].v != v || status[i].w != w || status[i].h != h)) {
+        ++i;
+    }
+    if (i == STATUS || status[i].fresh) {
+        return i == STATUS ? 0 : status[i].texture;
+    }
+    now = pc_texpack_hash(x0, v, (u + w - 1) / 4 - u / 4 + 1, h);
+    status[i].fresh = 1;
+    if (status[i].w != 0 && status[i].hash == now) {
+        return status[i].texture;
+    }
+    status[i].u = (uint8_t)u;
+    status[i].v = (uint8_t)v;
+    status[i].w = (uint8_t)w;
+    status[i].h = (uint8_t)h;
+    status[i].hash = now;
+    status[i].texture = 0;
+    work = malloc(sizeof *work);
+    shape = malloc((size_t)(w * h * K * K * 4));
+    ink = malloc((size_t)(w * h * K * K * 4));
+    if (work != NULL && shape != NULL && ink != NULL) {
+        work->w = w;
+        work->h = h;
+        for (int pass = 0; pass < 3; ++pass) { /* the brightest, the shape, the ink */
+            for (int j = 0; j < w * h; ++j) {
+                int x = u + j % w, level = pc_vram[v + j / w][PC_STATUS_X + x / 4] >> (x % 4 * 4) & 15;
+                if (pass == 0) {
+                    most = level > most ? level : most;
+                } else {
+                    work->texels[j / w][j % w] = pass == 1 ? level > 0 : fmaxf((float)(level - 1) / (float)(most - 1), 0.0f);
+                }
+            }
+            if (pass > 0) {
+                enlarge(work, pass == 1 ? shape : ink, w * K * 4);
+            }
+        }
+        for (int j = 0; j < w * h * K * K; ++j) { /* red: the level, green: the shape */
+            shape[j * 4] = (uint8_t)((255 + ink[j * 4] * (most - 1)) / 15);
+        }
+        status[i].texture = pc_gpu_backend->texture(shape, w * K * 4, w * K, h * K, 0);
+    }
+    free(work);
+    free(shape);
+    free(ink);
+    return status[i].texture;
 }

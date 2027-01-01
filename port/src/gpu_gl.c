@@ -348,6 +348,17 @@ static void letter(PcGlPrim* q, int u0, int v0, int u1, int v1)
         primRep[2] = PC_FONT_W;
         primRep[3] = PC_FONT_H;
     }
+    /* the status display's digits (832) and its captions and letters (864): textured 6 */
+    if (smooth_text() && q->textured == 1 && q->texDepth == 0 && q->texPageX == PC_STATUS_X && q->texPageY == 0
+        && q->clutY == 223 && ((q->clutX == 832 && v1 < 12 && u1 < 144) || (q->clutX == 864 && (v1 < 9 || (v0 >= 75 && v1 < 96))))
+        && pc_letters_status(u0, v0, u1 - u0 + 1, v1 - v0 + 1) != 0) {
+        q->textured = 6;
+        primTex = pc_letters_status(u0, v0, u1 - u0 + 1, v1 - v0 + 1);
+        primRep[0] = (uint16_t)u0;
+        primRep[1] = (uint16_t)v0;
+        primRep[2] = (uint16_t)(u1 - u0 + 1);
+        primRep[3] = (uint16_t)(v1 - v0 + 1);
+    }
 }
 
 /* Whether to read a primitive's texels at the target's resolution. */
@@ -548,13 +559,15 @@ static const char* const drawFs =
     "            t8 = floor(sum / cover + 0.5);\n"
     "        }\n"
     "        if (w == 0u && fInfo.x < 3u) discard;\n"
-    "        if (fInfo.x == 5u) w = at(int(fPage.z) + 8, int(fPage.w));\n" /* all of a letter alike */
+    "        if (fInfo.x >= 5u) w = at(int(fPage.z) + 8, int(fPage.w));\n" /* all of a letter alike */
     "        uint stp = w >> 15;\n"
     "        if ((pass == 1 && stp != 0u) || (pass == 2 && stp == 0u)) discard;\n"
-    "        if (fInfo.x == 5u) {\n" /* a letter: how much it covers, through its palette */
-    "            vec2 a = vec2(fRep.xy) + clamp(uv + 0.5 - vec2(fRep.xy), 0.1, 11.9);\n"
-    "            float l = textureGrad(repTex, a / vec2(fRep.zw), duvX / vec2(fRep.zw), duvY / vec2(fRep.zw)).r * 15.0;\n"
-    "            if (l < 0.5) discard;\n"
+    "        if (fInfo.x >= 5u) {\n" /* a letter: how much it covers, through its palette */
+    "            vec2 a = uv + 0.5 - vec2(fRep.xy);\n" /* 6: alone in its texture, its shape in green */
+    "            a = fInfo.x == 5u ? vec2(fRep.xy) + clamp(a, 0.1, 11.9) : clamp(a, vec2(0.1), vec2(fRep.zw) - 0.1);\n"
+    "            vec4 s = textureGrad(repTex, a / vec2(fRep.zw), duvX / vec2(fRep.zw), duvY / vec2(fRep.zw));\n"
+    "            float l = s.r * 15.0;\n"
+    "            if (fInfo.x == 5u ? l < 0.5 : s.g < 0.5) discard;\n"
     "            int e = max(int(l), 1);\n"
     "            vec3 low = rgb8(at(int(fPage.z) + e, int(fPage.w))), high = rgb8(at(int(fPage.z) + min(e + 1, 15), int(fPage.w)));\n"
     "            t8 = mix(low, high, clamp(l - float(e), 0.0, 1.0));\n"

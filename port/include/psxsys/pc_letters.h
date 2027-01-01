@@ -15,5 +15,9 @@ enum { PC_FONT_X = 832, PC_FONT_W = 252, PC_FONT_H = 216, PC_LETTER = 12 };
  * covered, for the font's PC_FONT_W x PC_FONT_H texels. */
 unsigned pc_letters_texture(void);
 void pc_letters_prepare(void); /* once a picture: begins on a new font */
+/* A character or caption of the status display (HP, MP, RISK), w x h texels
+ * at u, v of its texture page: a texture of its own, 0 when there is none. */
+enum { PC_STATUS_X = 768 };
+unsigned pc_letters_status(int u, int v, int w, int h);
 /* The VRAM of [x0..x1] x [y0..y1] changed. */
 void pc_letters_dirty(int x0, int y0, int x1, int y1);
