@@ -171,8 +171,11 @@ static int save_image(Card* c)
 
 void pc_card_trial(int on)
 {
-    static PC_HOST Card cardsWere[2];
+    static PC_HOST Card* cardsWere; /* heap: 256 KB of the 24-bit window (platform.c) otherwise */
     static PC_HOST OpenFile filesWere[MAX_FILES];
+    if (cardsWere == NULL && (cardsWere = malloc(sizeof cards)) == NULL) {
+        pc_fatal("memory card: out of memory");
+    }
     if (on) {
         memcpy(cardsWere, cards, sizeof cards);
         memcpy(filesWere, files, sizeof files);
