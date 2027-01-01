@@ -178,6 +178,23 @@ static int jump(float now, float before, float always, float atOnce)
     return now > always || (now > atOnce && now > 4.0f * before);
 }
 
+/* Going on as before: a fast pan, a spin. */
+static int goes_on(float now, float before, float slack)
+{
+    return now <= before * 2.0f + slack && before <= now * 2.0f + slack;
+}
+
+static int camera_cut(const View* v, const View* was)
+{
+    if (v->turned <= 25.0f && was->turned < 45.0f && was->moved < 1500.0f && goes_on(v->turned, was->turned, 1.0f) && goes_on(v->moved, was->moved, 10.0f)) {
+        return 0;
+    }
+    if (was->cut) { /* how fast it is now is not known: a second cut? */
+        return v->turned > 6.0f || v->moved > 150.0f;
+    }
+    return jump(v->turned, was->turned, 25.0f, 2.5f) || jump(v->moved, was->moved, 1500.0f, 40.0f);
+}
+
 void pc_between_view(const void* matrix)
 {
     const MATRIX* m = matrix;
@@ -217,7 +234,7 @@ void pc_between_view(const void* matrix)
     }
     v->moved = moved(&v->inverse, &was->inverse);
     v->turned = turned(&v->m, &was->m);
-    v->cut = jump(v->turned, was->cut ? 0 : was->turned, 25.0f, 2.5f) || jump(v->moved, was->cut ? 0 : was->moved, 1500.0f, 40.0f);
+    v->cut = camera_cut(v, was);
 }
 
 /* The entry of the matrix in use, moved on to this picture. */
