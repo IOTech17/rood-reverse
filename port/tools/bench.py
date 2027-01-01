@@ -71,7 +71,10 @@ def make_states(exe, out, cards):
             subprocess.run([exe, "--headless", "--deterministic", "--load-state", state + ".0", "--press",
                             ",".join(f"{f}:cross" for f in range(3610, 3700, 20)), "--save-state-at", "3800", state,
                             "--max-frames", "3801"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return {n: s for n, s in scenes.items() if os.path.exists(s[0])}
+    missing = [n for n, scene in scenes.items() if not os.path.exists(scene[0])]
+    if missing:
+        sys.exit(f"{exe}: no state could be made for {', '.join(missing)} (see {folder})")
+    return scenes
 
 
 def gpu_busy(pid):
@@ -155,7 +158,7 @@ def main():
     kinds = {"": usual}
     if a.options:
         kinds.update({f"without {n}": {k: v for k, v in usual.items() if k != n} for n in usual})
-    states = {exe: make_states(exe, a.out, a.card) for exe in a.exe}
+    states = {exe: make_states(os.path.abspath(exe), a.out, a.card) for exe in a.exe}
     print(f"{'renderer':8} {'scene':16} {'':20}    time   99%  worst |   cpu |   gpu   99% ="
           + "".join(f"{p:>8}" for p in PARTS) + " | batches passes" + (" | busy  a second" if a.pace else ""))
     for renderer in a.renderer or ["vulkan", "gl"]:
