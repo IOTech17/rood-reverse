@@ -11,7 +11,7 @@ int pc_gpu_vk_device(SDL_Renderer* renderer);
  * of outW x outH: a larger picture is averaged down by whole factors. The
  * texture stays the renderer's. NULL when Vulkan failed (logged once; the
  * hardware renderer is then off). */
-SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH);
+SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH, int which);
 /* The most samples per pixel and the largest image, and the device's name. */
 void pc_gpu_vk_limits(int* samples, int* size, char* name, int nameSize);
 /* Before SDL's renderer is destroyed. */

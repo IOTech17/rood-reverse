@@ -54,6 +54,38 @@ PC_HOST const PcGpuBackend* pc_gpu_backend = &pc_gpu_backend_gl;
 static PC_HOST GLuint hiresTex, hiresFbo, movieProgram, movieTex, movieFbo, drawProgram, copyProgram, maskProgram, stencilRb, colourRb, vao, vbo, vramTex, target, targetFbo, flatFbo, tmpTex, tmpFbo, emptyVao;
 static PC_HOST int scale = 1, exactColours;
 static PC_HOST PcGpuVert* batch;
+static PC_HOST int targetSamples;
+/* --in-between: the batch's corners halfway, and whose each is (pc_between.h);
+ * everything drawn for a picture, to draw it again. */
+static PC_HOST PcGpuVert* batchMid;
+static PC_HOST uint32_t* batchFrom;
+typedef struct {
+    enum { OP_DRAW, OP_FILL, OP_KEEP, OP_MOVE, OP_LOAD } op;
+    PcGpuBatch b;
+    int first, count;
+    int at[6], area[4]; /* area: x0, y0, x1, y1 of what it drew */
+    float colour[3];
+    int elsewhere;
+} Op;
+static PC_HOST struct {
+    Op* ops;
+    PcGpuVert *now, *mid;
+    uint32_t* from;
+    int count, verts, whole; /* whole: all of it is here */
+    uint32_t read;           /* the tiles its textures are in */
+    uint16_t* had;           /* the texture copy's pixels, the whole VRAM */
+    uint16_t* pixels;        /* of the loads: what was there, then what came */
+    int pixelCount, loads;
+    uint32_t pictures;       /* those of the pictures: effects read what is drawn, as it is at the end */
+    int stash[4];
+} again;
+#define OPS 4096
+#define AGAIN_VERTS (1 << 17)
+#define AGAIN_PIXELS (1 << 20)
+static void again_log(const Op* op);
+static void again_load(int x, int y, int w, int h, int tile);
+static PC_HOST float shiftX, shiftY; /* of the next corner put */
+static PC_HOST uint32_t shiftFrom;
 static PC_HOST int batchCount;
 static PC_HOST PcGpuBatch cur; /* the batch's state */
 static PC_HOST uint32_t dirtyTiles; /* 16 x 2 tiles of 64 x 256 VRAM pixels */
@@ -73,7 +105,7 @@ typedef struct {
 } Upload;
 #define UPLOADS 2048
 #define PER_BLOCK 4
-static PC_HOST Upload uploads[UPLOADS];
+static PC_HOST Upload* uploads; /* heap */
 static PC_HOST int16_t uploadAt[PC_VRAM_H / 16][PC_VRAM_W / 16][PER_BLOCK]; /* index + 1 */
 static PC_HOST int uploadNext;
 /* The primitive being queued, when replaced (textured 3; 4 tinted from
@@ -329,6 +361,9 @@ static void hires_source(PcGlPrim* q, const int* r)
     }
     flush();
     pc_gpu_backend->keep(x0, y0, x1, y1);
+    if (again.ops != NULL) {
+        again_log(&(Op) { .op = OP_KEEP, .at = { x0, y0, x1, y1 } });
+    }
     q->textured = 2;
 }
 
@@ -789,6 +824,7 @@ static int gl_init(int s, int exact)
         gl_FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencilRb);
         status = gl_CheckFramebufferStatus(GL_FRAMEBUFFER);
     }
+    targetSamples = samples;
     gl_Disable(GL_DITHER); /* the 5-bit target's colours are exact */
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         pc_log("gl renderer: target incomplete (0x%X)", status);
@@ -849,7 +885,8 @@ int pc_gpu_gl_init(int s, int exact)
     scale = s < 1 ? 1 : s > 8 ? 8 : s;
     exactColours = exact;
     batch = malloc(sizeof *batch * PC_GPU_BATCH_MAX);
-    if (batch == NULL || !pc_gpu_backend->init(scale, exact)) {
+    uploads = calloc(UPLOADS, sizeof *uploads);
+    if (batch == NULL || uploads == NULL || !pc_gpu_backend->init(scale, exact)) {
         return 0;
     }
     cur.blend = -2; /* nothing yet */
@@ -1005,6 +1042,9 @@ static void flush(void)
     }
     if (cur.clip[2] >= cur.clip[0] && cur.clip[3] >= cur.clip[1]) {
         pc_gpu_backend->draw(&cur, batch, batchCount);
+        if (again.ops != NULL) {
+            again_log(&(Op) { .op = OP_DRAW, .b = cur, .count = batchCount });
+        }
     }
     batchCount = 0;
     cur.repTex = 0;
@@ -1054,12 +1094,17 @@ static void refresh_textures(const PcGlPrim* p)
         need |= tile_bits(p->clutX, p->clutY & 511, p->clutX + clutLen - 1, p->clutY & 511);
     }
     hit = need & dirtyTiles;
+    if (hit & again.read & ~again.pictures) {
+        again.whole = 0; /* a texture replaced within the picture */
+    }
+    again.read |= need;
     if (hit == 0) {
         return;
     }
     flush();
     for (int t = 0; t < 32; ++t) {
         if (hit & (1u << t)) {
+            again_load((t % 16) * 64, (t / 16) * 256, 64, 256, 1);
             pc_gpu_backend->upload((t % 16) * 64, (t / 16) * 256, 64, 256);
         }
     }
@@ -1123,6 +1168,28 @@ static void put(const PcGlPrim* p, float x, float y, float u, float v, int r, in
     } else {
         memcpy(o->rep, primBox, sizeof primBox);
     }
+    if (batchMid != NULL) {
+        PcGpuVert* m = &batchMid[batchCount - 1];
+        *m = *o;
+        m->x += shiftX;
+        m->y += shiftY;
+        batchFrom[batchCount - 1] = shiftFrom;
+    }
+}
+
+/* --in-between: what is put next goes halfway as the corner a does, or
+ * between a and b (at: 0-1). */
+static void shift_as(const PcGlVertex* a, const PcGlVertex* b, float at)
+{
+    shiftX = shiftY = 0;
+    shiftFrom = 0;
+    if (batchMid != NULL && a != NULL && (a->mid.from | b->mid.from) != 0) {
+        float ax = a->mid.from != 0 ? a->mid.x - (float)a->x : 0, ay = a->mid.from != 0 ? a->mid.y - (float)a->y : 0;
+        float bx = b->mid.from != 0 ? b->mid.x - (float)b->x : 0, by = b->mid.from != 0 ? b->mid.y - (float)b->y : 0;
+        shiftX = ax + (bx - ax) * at;
+        shiftY = ay + (by - ay) * at;
+        shiftFrom = a->mid.from != 0 ? a->mid.from : b->mid.from;
+    }
 }
 
 /* VS_GL_TRACE=FRAME (QA): log each triangle and rectangle of that frame. */
@@ -1147,8 +1214,20 @@ static void corner(const PcGlPrim* p, const PcGlVertex* a)
         put(p, a->fx - 0.5f, a->fy - 0.5f, (float)a->u, (float)a->v, a->r, a->g, a->b);
         batch[batchCount - 1].q = a->q;
         batch[batchCount - 1].info[1] |= 4;
+        if (batchMid != NULL) {
+            PcGpuVert* m = &batchMid[batchCount - 1];
+            *m = batch[batchCount - 1];
+            batchFrom[batchCount - 1] = a->mid.from;
+            if (a->mid.from != 0) {
+                m->x = a->mid.x - 0.5f;
+                m->y = a->mid.y - 0.5f;
+                m->q = a->mid.q;
+            }
+        }
     } else {
+        shift_as(a, a, 0);
         put(p, (float)a->x, (float)a->y, (float)a->u, (float)a->v, a->r, a->g, a->b);
+        shift_as(NULL, NULL, 0);
     }
 }
 
@@ -1251,6 +1330,9 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
     corner(p, c);
     if (p->steady && !p->semi) { /* see-through ones would blend twice where they overlap */
         widen(&batch[batchCount - 3]);
+        if (batchMid != NULL) {
+            widen(&batchMid[batchCount - 3]);
+        }
     }
 }
 
@@ -1291,7 +1373,9 @@ void pc_gpu_gl_rect(const PcGlPrim* p, const PcGlVertex* a, int w, int h)
             pc_log("gl trace: rect tex %d page %d,%d d%d clut %d,%d  (%d,%d %d,%d) %dx%d", p->textured,
                 p->texPageX, p->texPageY, p->texDepth, p->clutX, p->clutY, a->x, a->y, a->u, a->v, w, h);
         }
+        shift_as(a, a, 0);
         box(p, a->x, a->y, w, h, a->u, a->v, a->r, a->g, a->b);
+        shift_as(NULL, NULL, 0);
     }
 }
 
@@ -1331,12 +1415,14 @@ void pc_gpu_gl_line(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b)
         mark_blocks((a->x < b->x ? a->x : b->x) - 1, (a->y < b->y ? a->y : b->y) - 1,
             (a->x > b->x ? a->x : b->x) + 1, (a->y > b->y ? a->y : b->y) + 1, 1);
         begin(&q, 6);
-        put(&q, x0 + nx, y0 + ny, 0, 0, a->r, a->g, a->b);
-        put(&q, x1 + nx, y1 + ny, 0, 0, b->r, b->g, b->b);
-        put(&q, x0 - nx, y0 - ny, 0, 0, a->r, a->g, a->b);
-        put(&q, x1 + nx, y1 + ny, 0, 0, b->r, b->g, b->b);
-        put(&q, x1 - nx, y1 - ny, 0, 0, b->r, b->g, b->b);
-        put(&q, x0 - nx, y0 - ny, 0, 0, a->r, a->g, a->b);
+        for (int i = 0; i < 6; ++i) { /* two triangles */
+            int end = i == 1 || i == 3 || i == 4;
+            float side = i == 0 || i == 1 || i == 3 ? 1.0f : -1.0f;
+            const PcGlVertex* e = end ? b : a;
+            shift_as(a, b, (float)end);
+            put(&q, (end ? x1 : x0) + nx * side, (end ? y1 : y0) + ny * side, 0, 0, e->r, e->g, e->b);
+        }
+        shift_as(NULL, NULL, 0);
         return;
     }
     for (int i = 0; i <= steps; ++i) { /* gpu.c draw_line's pixels */
@@ -1345,8 +1431,253 @@ void pc_gpu_gl_line(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex* b)
         int r = steps ? a->r + (b->r - a->r) * i / steps : a->r;
         int g = steps ? a->g + (b->g - a->g) * i / steps : a->g;
         int bl = steps ? a->b + (b->b - a->b) * i / steps : a->b;
+        shift_as(a, b, steps ? (float)i / (float)steps : 0);
         box(&q, x, y, 1, 1, 0, 0, r, g, bl);
     }
+    shift_as(NULL, NULL, 0);
+}
+
+/* One thing drawn, as it was given to the backend. */
+/* Pixels sent over textures the picture was drawn with (a palette that
+ * glows): drawing it again needs the old ones, then these in their turn. */
+static void again_load(int x, int y, int w, int h, int tile)
+{
+    if (again.ops == NULL) {
+        return;
+    }
+    if (again.whole && (tile_bits(x, y, x + w - 1, y + h - 1) & again.read & (tile ? ~again.pictures : ~0u))) {
+        if (again.pixelCount + 2 * w * h > AGAIN_PIXELS) {
+            again.whole = 0;
+        } else {
+            uint16_t* p = again.pixels + again.pixelCount;
+            again_log(&(Op) { .op = OP_LOAD, .at = { x, y, w, h, again.pixelCount } });
+            for (int i = 0; i < h; ++i) {
+                memcpy(p + i * w, again.had + (y + i) * PC_VRAM_W + x, (size_t)w * 2);
+                memcpy(p + (h + i) * w, &pc_vram[y + i][x], (size_t)w * 2);
+            }
+            again.pixelCount += 2 * w * h;
+            ++again.loads;
+        }
+    }
+    for (int i = 0; i < h; ++i) {
+        memcpy(again.had + (y + i) * PC_VRAM_W + x, &pc_vram[y + i][x], (size_t)w * 2);
+    }
+}
+
+/* One load's pixels into the texture copy: what was there, or what came. */
+static void put_load(const Op* o, int came)
+{
+    const int* at = o->at;
+    const uint16_t* p = again.pixels + at[4] + (came ? at[2] * at[3] : 0);
+    for (int i = 0; i < at[3]; ++i) {
+        memcpy(&pc_vram[at[1] + i][at[0]], p + i * at[2], (size_t)at[2] * 2);
+    }
+    pc_gpu_backend->upload(at[0], at[1], at[2], at[3]);
+}
+
+static void again_log(const Op* op)
+{
+    const int* at = op->at;
+    int area[4] = { at[0], at[1], at[0] + at[2] - 1, at[1] + at[3] - 1 };
+    Op* o = &again.ops[again.count];
+    if (again.count == OPS || again.verts + op->count > AGAIN_VERTS) {
+        again.whole = 0;
+        return;
+    }
+    ++again.count;
+    *o = *op;
+    if (op->op == OP_KEEP || op->op == OP_LOAD) {
+        return;
+    }
+    if (op->op == OP_DRAW) {
+        o->first = again.verts;
+        memcpy(again.now + again.verts, batch, sizeof *batch * (size_t)op->count);
+        memcpy(again.mid + again.verts, batchMid, sizeof *batch * (size_t)op->count);
+        memcpy(again.from + again.verts, batchFrom, sizeof *batchFrom * (size_t)op->count);
+        again.verts += op->count;
+        memcpy(area, op->b.clip, sizeof area);
+    } else if (op->op == OP_MOVE) {
+        area[0] = at[2];
+        area[1] = at[3];
+        area[2] = at[2] + at[4] - 1;
+        area[3] = at[3] + at[5] - 1;
+    }
+    memcpy(o->area, area, sizeof area);
+}
+
+void pc_gpu_gl_between_begin(void)
+{
+    flush();
+    if (pc_between_on && again.ops == NULL) {
+        batchMid = malloc(PC_GPU_BATCH_MAX * sizeof *batchMid);
+        batchFrom = malloc(PC_GPU_BATCH_MAX * sizeof *batchFrom);
+        again.now = malloc(AGAIN_VERTS * sizeof *again.now);
+        again.mid = malloc(AGAIN_VERTS * sizeof *again.mid);
+        again.from = malloc(AGAIN_VERTS * sizeof *again.from);
+        again.ops = malloc(OPS * sizeof *again.ops);
+        again.had = malloc(PC_VRAM_W * PC_VRAM_H * 2);
+        again.pixels = malloc(AGAIN_PIXELS * 2);
+        if (!batchMid || !batchFrom || !again.now || !again.mid || !again.from || !again.ops || !again.had || !again.pixels) {
+            pc_log("in-between pictures: no memory");
+            pc_between_on = 0;
+            return;
+        }
+        memcpy(again.had, pc_vram, PC_VRAM_W * PC_VRAM_H * 2);
+    }
+    again.count = again.verts = again.pixelCount = again.loads = 0;
+    again.whole = 1;
+    again.read = 0;
+}
+
+int pc_gpu_gl_between(int x, int y, int w, int h, int whole)
+{
+    static PC_HOST PcGpuVert* v;
+    static PC_HOST uint32_t now;
+    static PC_HOST int check = -1;
+    static PC_HOST uint16_t* vram; /* the VRAM itself, while the loads are replayed */
+    PcGpuVert which = { 0 }; /* QA (VS_BETWEEN_CHECK): what has no place halfway */
+    float area[3] = { 0 }, most = 0;
+    int some = 0;
+    if (check < 0) {
+        check = getenv("VS_BETWEEN_CHECK") != NULL;
+    }
+    flush();
+    if (now != tile_bits(x, y, x + w - 1, y + h - 1)) {
+        again.pictures = now | tile_bits(x, y, x + w - 1, y + h - 1); /* both buffers */
+        now = tile_bits(x, y, x + w - 1, y + h - 1);
+    }
+    if (again.ops == NULL || (v == NULL && (v = malloc(PC_GPU_BATCH_MAX * sizeof *v)) == NULL) || !again.whole
+        || again.verts == 0) {
+        return 0;
+    }
+    /* What is drawn elsewhere (a texture moved on, a drawing of the scene for
+     * an effect) stays as it is. */
+    for (int i = 0; i < again.count; ++i) {
+        Op* o = &again.ops[i];
+        const int* a = o->area;
+        o->elsewhere = o->op != OP_KEEP && o->op != OP_LOAD && (a[2] < x || a[0] >= x + w || a[3] < y || a[1] >= y + h);
+        if (o->op != OP_KEEP && o->op != OP_LOAD && !o->elsewhere && (a[0] < x || a[2] >= x + w || a[1] < y || a[3] >= y + h)) {
+            return 0;
+        }
+    }
+    if ((again.loads != 0 && vram == NULL && (vram = malloc(PC_VRAM_W * PC_VRAM_H * 2)) == NULL)
+        || !pc_gpu_backend->stash(x, y, w, h, 0)) {
+        return 0;
+    }
+    again.stash[0] = x;
+    again.stash[1] = y;
+    again.stash[2] = w;
+    again.stash[3] = h;
+    if (again.loads != 0) {
+        memcpy(vram, pc_vram, PC_VRAM_W * PC_VRAM_H * 2);
+        for (int i = again.count - 1; i >= 0; --i) {
+            if (again.ops[i].op == OP_LOAD) {
+                put_load(&again.ops[i], 0);
+            }
+        }
+    }
+    for (int i = 0; i < again.count; ++i) {
+        const Op* o = &again.ops[i];
+        const int* at = o->at;
+        uint32_t last = 0;
+        int use = 0;
+        float dx = 0, dy = 0;
+        if (o->elsewhere) {
+            continue;
+        }
+        switch (o->op) {
+        case OP_FILL:
+            pc_gpu_backend->fill(at[0], at[1], at[2], at[3], o->colour[0], o->colour[1], o->colour[2]);
+            break;
+        case OP_KEEP:
+            pc_gpu_backend->keep(at[0], at[1], at[2], at[3]);
+            break;
+        case OP_LOAD:
+            put_load(o, 1);
+            break;
+        case OP_MOVE:
+            pc_gpu_backend->move(at[0], at[1], at[2], at[3], at[4], at[5]);
+            break;
+        case OP_DRAW:
+            for (int k = 0; k < o->count; ++k) {
+                uint32_t from = again.from[o->first + k];
+                if (from != last) {
+                    last = from;
+                    use = !whole && pc_between_use_corner(from, &dx, &dy);
+                }
+                v[k] = use ? again.mid[o->first + k] : again.now[o->first + k];
+                if (use) {
+                    v[k].x += dx;
+                    v[k].y += dy;
+                }
+                some |= use;
+                if (check && !whole && k % 3 == 2) {
+                    const PcGpuVert* c = &v[k - 2];
+                    float size = fabsf((c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x)) / 2;
+                    int hud = (from & 0x40000000u) != 0 || (c->info[1] & 2);
+                    area[hud ? 2 : use] += size;
+                    if (size > most && !use && !hud) {
+                        most = size;
+                        which = *c;
+                    }
+                }
+            }
+            pc_gpu_backend->draw(&o->b, v, o->count);
+            break;
+        }
+    }
+    if (again.loads != 0) {
+        memcpy(pc_vram, vram, PC_VRAM_W * PC_VRAM_H * 2);
+    }
+    if (check && !whole) {
+        pc_log("between: %ld still: %.1f %% of %.0f (HUD %.0f), most %.0f at %.0f,%.0f tex %d page %d,%d clut %d,%d", pc_frames_shown(),
+            (double)(area[0] * 100 / (area[0] + area[1] + 1)), (double)(area[0] + area[1]), (double)area[2], (double)most, (double)(which.x - (float)x),
+            (double)(which.y - (float)y), which.info[0], which.page[0], which.page[1], which.page[2], which.page[3]);
+    }
+    return 1 + some;
+}
+
+void pc_gpu_gl_between_end(void)
+{
+    pc_gpu_backend->stash(again.stash[0], again.stash[1], again.stash[2], again.stash[3], 1);
+}
+
+static PC_HOST GLuint stashFbo, stashRb;
+
+static int gl_stash(int x, int y, int w, int h, int back)
+{
+    static PC_HOST int stashW, stashH;
+    gl_Disable(GL_SCISSOR_TEST);
+    if (w > stashW || h > stashH) {
+        if (stashFbo == 0) {
+            gl_GenFramebuffers(1, &stashFbo);
+            gl_GenRenderbuffers(1, &stashRb);
+        }
+        stashW = w;
+        stashH = h;
+        gl_BindFramebuffer(GL_FRAMEBUFFER, stashFbo);
+        gl_BindRenderbuffer(GL_RENDERBUFFER, stashRb);
+        gl_RenderbufferStorageMultisample(GL_RENDERBUFFER, targetSamples, exactColours ? GL_RGB5_A1 : GL_RGBA8,
+            w * scale, h * scale);
+        gl_FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, stashRb);
+        if (gl_CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || gl_GetError() == GL_OUT_OF_MEMORY) {
+            stashW = stashH = 0;
+            return 0;
+        }
+    }
+    x *= scale;
+    y *= scale;
+    w *= scale;
+    h *= scale;
+    gl_BindFramebuffer(GL_READ_FRAMEBUFFER, back ? stashFbo : targetFbo);
+    gl_BindFramebuffer(GL_DRAW_FRAMEBUFFER, back ? targetFbo : stashFbo);
+    if (back) {
+        gl_BlitFramebuffer(0, 0, w, h, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    } else {
+        gl_BlitFramebuffer(x, y, x + w, y + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+    return 1;
 }
 
 static void gl_fill(int x, int y, int w, int h, float r, float g, float b)
@@ -1373,6 +1704,9 @@ void pc_gpu_gl_fill(int x, int y, int w, int h, uint32_t rgb24)
         b = (float)((int)b >> 3) * (255.0f / 31.0f);
     }
     pc_gpu_backend->fill(x, y, w, h, r / 255.0f, g / 255.0f, b / 255.0f);
+    if (again.ops != NULL) {
+        again_log(&(Op) { .op = OP_FILL, .at = { x, y, w, h }, .colour = { r / 255.0f, g / 255.0f, b / 255.0f } });
+    }
 }
 
 static void gl_copy(int x, int y, int w, int h)
@@ -1394,6 +1728,7 @@ static void gl_copy(int x, int y, int w, int h)
 /* The native VRAM's pixels into the texture copy and the target. */
 static void copy_native(int x, int y, int w, int h)
 {
+    again_load(x, y, w, h, 0);
     pc_gpu_backend->upload(x, y, w, h);
     pc_gpu_backend->copy(x, y, w, h);
 }
@@ -1405,6 +1740,10 @@ void pc_gpu_gl_load(int x, int y, int w, int h)
         return;
     }
     flush();
+    for (int i = 0; i < again.count && again.whole; ++i) { /* pixels into the picture */
+        const Op* o = &again.ops[i];
+        again.whole = o->op == OP_KEEP || o->op == OP_LOAD || x > o->area[2] || x1 <= o->area[0] || y > o->area[3] || y1 <= o->area[1];
+    }
     mark_blocks(x, y, x1 - 1, y1 - 1, 0);
     remember_upload(x, y, x1 - x, y1 - y);
     copy_native(x, y, x1 - x, y1 - y);
@@ -1416,6 +1755,8 @@ void pc_gpu_gl_reload(void)
         return;
     }
     flush();
+    again.whole = 0;
+    pc_between_forget();
     memset(drawnBlocks, 0, sizeof drawnBlocks);
     for (int i = 0; i < UPLOADS; ++i) { /* those the loaded VRAM still holds stay known */
         const Upload* u = &uploads[i];
@@ -1461,6 +1802,9 @@ void pc_gpu_gl_move(int sx, int sy, int dx, int dy, int w, int h)
     }
     flush();
     pc_gpu_backend->move(sx, sy, dx, dy, w, h);
+    if (again.ops != NULL) {
+        again_log(&(Op) { .op = OP_MOVE, .at = { sx, sy, dx, dy, w, h } });
+    }
     mark_blocks(dx, dy, dx + w - 1, dy + h - 1, 1); /* the scaled pixels moved with it */
 }
 
@@ -1570,4 +1914,4 @@ static unsigned gl_texture(const void* rgba, int pitch, int w, int h, int sharp)
 }
 
 const PcGpuBackend pc_gpu_backend_gl = { "gl", gl_init, gl_upload, gl_copy, gl_draw, gl_fill, gl_keep, gl_move,
-    gl_texture, gl_read };
+    gl_texture, gl_stash, gl_read };

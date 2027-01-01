@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include "pc_between.h"
+
 #include <stdint.h>
 
 /* A vertex as gpu.c decodes it (drawing offset added). */
@@ -15,6 +17,7 @@ typedef struct {
     int r, g, b;
     int u, v;
     float fx, fy, q; /* with PcGlPrim.steady: the exact place, H / depth */
+    PcBetween mid;   /* --in-between: as fx, fy or x, y (from 0: where it is) */
 } PcGlVertex;
 
 /* The primitive and the drawing state it is drawn with. */

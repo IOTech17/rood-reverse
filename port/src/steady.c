@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-PC_HOST int pc_steady_on;
+PC_HOST int pc_steady_on, pc_steady_shown;
 
 typedef struct {
     uint32_t cmd; /* the polygon's address */
@@ -49,7 +49,7 @@ void pc_steady_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const
 
 int pc_steady_whole_textures(void)
 {
-    return pc_steady_on && pc_gpu_gl_on && pc_gpu_gl_filter != 0;
+    return pc_steady_shown && pc_gpu_gl_on && pc_gpu_gl_filter != 0;
 }
 
 void pc_steady_vertices(int first, int n)
@@ -367,6 +367,7 @@ void pc_steady_joint_copy(const void* m, const void* from)
 void pc_steady_joint_use(const void* m)
 {
     const Joint* j = pc_steady_on ? joint_find(m) : NULL;
+    pc_between_use(m);
     if (j != NULL) {
         memcpy(pc_steady_shift, j->cut, sizeof pc_steady_shift);
         memcpy(pc_steady_bend, j->bend, sizeof pc_steady_bend);
@@ -624,6 +625,7 @@ void pc_steady_eyes(const int* lookAt, const int* lookAtChannel, const int* posi
 }
 
 static PC_HOST double sky[2], lookYaw, lookPitch;
+static PC_HOST double skyAt[2], skyStep[2]; /* --in-between: the scroll, and from the last picture's */
 
 void pc_steady_sky_scroll(int x, int y, int yaw, int pitch, int turnX, int turnY, int offsetX, int offsetY)
 {
@@ -633,6 +635,10 @@ void pc_steady_sky_scroll(int x, int y, int yaw, int pitch, int turnX, int turnY
     }
     sky[0] = (yaw + left) * turnX / 4096.0 - offsetX - x;
     sky[1] = offsetY - (pitch + up) * turnY / 4096.0 - y;
+    skyStep[0] = remainder((yaw + left) * turnX / 4096.0 - skyAt[0], turnX);
+    skyStep[1] = -((pitch + up) * turnY / 4096.0 - skyAt[1]);
+    skyAt[0] += skyStep[0];
+    skyAt[1] -= skyStep[1];
 }
 
 void pc_steady_sky(const void* cmd, const short xy[4][2], int x, int y, int roll)
@@ -646,20 +652,21 @@ void pc_steady_sky(const void* cmd, const short xy[4][2], int x, int y, int roll
         v[i].x = (float)(c * at[0] - s * at[1]);
         v[i].y = (float)(s * at[0] + c * at[1]);
         v[i].q = 1.0f;
+        v[i].mid.x = v[i].x - (float)(c * skyStep[0] + s * skyStep[1]) * 0.5f;
+        v[i].mid.y = v[i].y - (float)(s * skyStep[0] - c * skyStep[1]) * 0.5f;
+        v[i].mid.q = 1.0f;
+        v[i].mid.from = PC_BETWEEN_ALWAYS;
     }
     pc_steady_poly(cmd, &v[0], &v[1], &v[2], &v[3]);
 }
 
-void pc_steady_view(const void* m, const int* wholePosition, const int* wholeLookAt, int roll, int scale)
+static void exact_view(const void* m, const int* wholePosition, const int* wholeLookAt, int roll, int scale)
 {
     static const double vertical[3] = { 0, 1, 0 };
     const MATRIX* used = m;
     double c = cos(exact_roll(roll)), s = sin(exact_roll(roll)), position[3], lookAt[3];
     double axis[3][3], view[3][3], inverse[3][3], turn[3][3], move[3], det = 0, length = 0;
     int i, j, k;
-    if (!pc_steady_on) {
-        return;
-    }
     orbit(wholePosition, wholeLookAt, position);
     orbit(wholeLookAt, wholePosition, lookAt);
     lookYaw = atan2(position[0] - lookAt[0], position[2] - lookAt[2]) * 2048.0 / 3.14159265358979;
@@ -708,5 +715,13 @@ void pc_steady_view(const void* m, const int* wholePosition, const int* wholeLoo
             pc_steady_turn[i][j] = (float)turn[i][j];
         }
         pc_steady_move[i] = (float)move[i];
+    }
+}
+
+void pc_steady_view(const void* m, const int* position, const int* lookAt, int roll, int scale)
+{
+    if (pc_steady_on) {
+        exact_view(m, position, lookAt, roll, scale);
+        pc_between_view(m);
     }
 }

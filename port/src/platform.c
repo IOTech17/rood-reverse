@@ -278,6 +278,7 @@ static void usage(const char* argv0)
         "                     floors and walls, which stay clearer in the distance\n"
         "  --steady-textures  textures follow the 3D surfaces exactly: no bending, no jitter\n"
         "                     (with --gl or --vulkan)\n"
+        "  --in-between       a picture between every two of the game's: 60 a second\n"
         "  --smooth-text      letters, text boxes and lines at the picture's resolution\n"
         "                     (with --gl or --vulkan, above --scale 1)\n"
         "  --aspect W:H       picture shape, e.g. 16:9 (3D shows more of the world; default 4:3)\n"
@@ -715,7 +716,8 @@ static void apply_settings(const PcSettings* s)
     pc_gpu_gl_samples = s->antialias;
     pc_gpu_gl_filter = s->textureFilter;
     pc_gpu_gl_aniso = s->anisotropy > 1 ? s->anisotropy : 1;
-    pc_steady_on = s->steadyTextures;
+    pc_steady_shown = s->steadyTextures;
+    pc_between_on = s->inBetween;
     pc_letters_on = s->smoothText;
     pc_gpu_dither_enabled = s->dither;
     pc_aspect_w = s->aspectW;
@@ -884,12 +886,14 @@ int main(int argc, char** argv)
                 return 2;
             }
         } else if (strcmp(argv[i], "--steady-textures") == 0) {
-            pc_steady_on = 1;
+            pc_steady_shown = 1;
         } else if (strcmp(argv[i], "--times") == 0 && i + 1 < argc) {
             if (!pc_times_open(argv[++i])) {
                 pc_log("--times: cannot write %s", argv[i]);
                 return 1;
             }
+        } else if (strcmp(argv[i], "--in-between") == 0) {
+            pc_between_on = 1;
         } else if (strcmp(argv[i], "--smooth-text") == 0) {
             pc_letters_on = 1;
         } else if (strcmp(argv[i], "--hud-4-3") == 0) {
@@ -1098,9 +1102,10 @@ int main(int argc, char** argv)
         pc_log("--hud-4-3 needs --gl or --vulkan and a wide --aspect: ignored");
         pc_hud_on = 0;
     }
-    if (pc_steady_on && !pc_gpu_gl_on) {
-        pc_steady_on = 0; /* the software picture is the PS1's */
+    if (!pc_gpu_gl_on) {
+        pc_steady_shown = pc_between_on = 0; /* the software picture is the PS1's */
     }
+    pc_steady_on = pc_steady_shown || pc_between_on;
     if (!headless) {
         pc_audio_open(); /* silent if no sound card */
     }
@@ -1116,6 +1121,9 @@ int main(int argc, char** argv)
                              * kept valid every second in case of a crash) */
     pc_gpu_reset();
     pc_timing_set_present_hook(present_frame);
+    if (pc_between_on) {
+        pc_timing_set_blank_hook(pc_window_between);
+    }
     pc_timing_init();
     update_fast_mode(); /* for the first frame */
     if (fastMode) {

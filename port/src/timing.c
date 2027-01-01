@@ -31,6 +31,7 @@ static int64_t lastWaitVblank;/* vblank index of the previous VSync wait */
 static int64_t lastWaitNs;    /* host time of the previous VSync wait */
 static void (*vsyncCallback)(void);
 static void (*presentHook)(void);
+static PC_HOST void (*blankHook)(void); /* an option: not of a save state */
 
 /* Real or virtual time (pc_clock.h). */
 static int64_t now_ns(void) { return pc_clock_ns(); }
@@ -44,6 +45,7 @@ void pc_timing_init(void)
 }
 
 void pc_timing_set_present_hook(void (*hook)(void)) { presentHook = hook; }
+void pc_timing_set_blank_hook(void (*hook)(void)) { blankHook = hook; }
 
 /* Runs the per-vblank work for every blank that has elapsed on the host clock.
  * Capped so a long stall (debugger, slow load) does not replay hundreds of
@@ -113,9 +115,17 @@ PC_NO_CANARY int VSync(int mode)
         if (mode > 1 && lastWaitVblank + mode > target) {
             target = lastWaitVblank + mode;
         }
+        /* A blank just missed (4 ms): still worth a picture in the middle. */
+        if (blankHook != NULL && vblankCount > lastWaitVblank && vblankCount < target
+            && now_ns() - (bootNs + vblankCount * NTSC_VBLANK_NS) < 4000000) {
+            blankHook();
+        }
         while (vblankCount < target) {
             sleep_until(bootNs + (vblankCount + 1) * NTSC_VBLANK_NS);
             pc_timing_poll();
+            if (blankHook != NULL && vblankCount < target) {
+                blankHook();
+            }
         }
     }
 
@@ -128,6 +138,8 @@ PC_NO_CANARY int VSync(int mode)
 }
 
 /* PsyQ returns the previous callback through the int return value. */
+long pc_timing_blanks(void) { return (long)vblankCount; }
+
 int VSyncCallback(void (*func)(void))
 {
     void (*old)(void) = vsyncCallback;

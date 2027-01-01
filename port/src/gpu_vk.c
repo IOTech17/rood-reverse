@@ -9,7 +9,7 @@
  *
  * Images: vram (native, R16UI), target (scaled; several samples with
  * --antialias), tmp (a copy of target areas: mask test, moves, averaged
- * samples), kept (drawn VRAM read as a texture), pic (what is shown).
+ * samples), kept (drawn VRAM read as a texture), pics (what is shown).
  * Only core Vulkan 1.0, without optional features: SDL's device has none.
  * Hence the shader itself does the anisotropic filtering of texture packs. */
 #include "pc_gpu_vk.h"
@@ -111,9 +111,10 @@ static PC_HOST uint32_t family;
 static PC_HOST int scale, exactColours, failed;
 static PC_HOST VkFormat colourFormat, stencilFormat;
 static PC_HOST VkSampleCountFlagBits samples;
-static PC_HOST Image vram, target, stencil, tmp, kept, pic, none;
+static PC_HOST Image vram, target, stencil, tmp, kept, none, stash;
+static PC_HOST Image pics[2]; /* the game's, and the one between (pc_between.h) */
 static PC_HOST VkRenderPass targetPass, picPass;
-static PC_HOST VkFramebuffer targetFb, picFb;
+static PC_HOST VkFramebuffer targetFb, picFbs[2];
 static PC_HOST VkSampler nearest, smooth;
 static PC_HOST VkDescriptorSetLayout setLayout;
 static PC_HOST VkPipelineLayout layout;
@@ -123,7 +124,7 @@ static PC_HOST VkDescriptorSet keptSet, tmpSet, targetSet;
 static PC_HOST Slot slots[SLOTS];
 static PC_HOST Slot* slot; /* being recorded, or NULL */
 static PC_HOST int slotNext, inPass;
-static PC_HOST SDL_Texture* picTexture;
+static PC_HOST SDL_Texture* picTextures[2];
 static PC_HOST struct Pack {
     Image image;
     int sharp;
@@ -214,6 +215,8 @@ static int make_image(Image* i, VkFormat format, int w, int h, int levels, VkSam
 }
 
 /* --times: the time since the last mark went to this part. */
+static int finish(void);
+
 static void mark(int part)
 {
     if (pc_times_on && slot->marks < MARKS) {
@@ -482,6 +485,35 @@ static void vk_move(int sx, int sy, int dx, int dy, int w, int h)
         from_target(&tmp, cut(sx * scale, sy * scale, w * scale, h * scale));
         draw_rect(PIPE_MOVE, dx, dy, w, h, (sx - dx) * scale, (sy - dy) * scale);
     }
+}
+
+/* An area of the target with all its samples. */
+static int vk_stash(int x, int y, int w, int h, int back)
+{
+    VkImageSubresourceLayers one = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    VkOffset3D at = { x * scale, y * scale, 0 }, origin = { 0, 0, 0 };
+    VkImageCopy c = { one, back ? origin : at, one, back ? at : origin, { (uint32_t)(w * scale), (uint32_t)(h * scale), 1 } };
+    if (w * scale > stash.w || h * scale > stash.h) {
+        if (!finish()) {
+            return 0;
+        }
+        destroy_image(&stash);
+        if (!make_image(&stash, colourFormat, w * scale, h * scale, 1, samples,
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+            return 0;
+        }
+    }
+    if (!record(0)) {
+        return 0;
+    }
+    end_pass();
+    mark(PC_TIME_DRAW);
+    use_from(back ? &stash : &target);
+    use_to(back ? &target : &stash);
+    vkCmdCopyImage(slot->cb, back ? stash.image : target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        back ? target.image : stash.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    mark(PC_TIME_COPY);
+    return 1;
 }
 
 static void write_set(VkDescriptorSet set, const Image* source, const Image* rep, VkSampler repSampler, const Image* pal)
@@ -1027,24 +1059,24 @@ int pc_gpu_vk_device(SDL_Renderer* renderer)
     return 1;
 }
 
-/* pic and its SDL texture, w x h. */
-static int make_picture(int w, int h)
+/* A picture and its SDL texture, w x h. */
+static int make_picture(int which, int w, int h)
 {
     SDL_PropertiesID p;
-    if (picTexture != NULL && pic.w == w && pic.h == h) {
+    if (picTextures[which] != NULL && pics[which].w == w && pics[which].h == h) {
         return 1;
     }
     if (!finish()) {
         return 0;
     }
-    SDL_DestroyTexture(picTexture); /* waits for its last use */
-    vkDestroyFramebuffer(device, picFb, NULL);
-    destroy_image(&pic);
-    picFb = VK_NULL_HANDLE;
-    picTexture = NULL;
-    if (!make_image(&pic, VK_FORMAT_B8G8R8A8_UNORM, w, h, 1, VK_SAMPLE_COUNT_1_BIT,
+    SDL_DestroyTexture(picTextures[which]); /* waits for its last use */
+    vkDestroyFramebuffer(device, picFbs[which], NULL);
+    destroy_image(&pics[which]);
+    picFbs[which] = VK_NULL_HANDLE;
+    picTextures[which] = NULL;
+    if (!make_image(&pics[which], VK_FORMAT_B8G8R8A8_UNORM, w, h, 1, VK_SAMPLE_COUNT_1_BIT,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
-        || !make_framebuffer(&picFb, picPass, &pic, NULL)) {
+        || !make_framebuffer(&picFbs[which], picPass, &pics[which], NULL)) {
         return 0;
     }
     p = SDL_CreateProperties();
@@ -1052,20 +1084,20 @@ static int make_picture(int w, int h)
     SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
     SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, w);
     SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, h);
-    SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER, (Sint64)pic.image);
+    SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER, (Sint64)pics[which].image);
     SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_VULKAN_LAYOUT_NUMBER, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    picTexture = SDL_CreateTextureWithProperties(sdl, p);
+    picTextures[which] = SDL_CreateTextureWithProperties(sdl, p);
     SDL_DestroyProperties(p);
-    if (picTexture == NULL) {
+    if (picTextures[which] == NULL) {
         pc_log("vulkan: no texture for the picture: %s", SDL_GetError());
         failed = 1;
         return 0;
     }
-    SDL_SetTextureBlendMode(picTexture, SDL_BLENDMODE_NONE);
+    SDL_SetTextureBlendMode(picTextures[which], SDL_BLENDMODE_NONE);
     return 1;
 }
 
-SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH)
+SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH, int which)
 {
     int k = 1;
     VkRenderPassBeginInfo b = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
@@ -1073,10 +1105,10 @@ SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH)
     while (k < scale && scale % (k * 2) == 0 && w / (k * 2) >= outW && h / (k * 2) >= outH) {
         k *= 2;
     }
-    if (make_picture(w / k, h / k) && record(0)) {
+    if (make_picture(which, w / k, h / k) && record(0)) {
         CopyPush p = { { 0, 0, 0, 0 }, { x, y }, k, 0 };
-        VkViewport v = { 0, 0, (float)pic.w, (float)pic.h, 0, 1 };
-        VkRect2D all = { { 0, 0 }, { (uint32_t)pic.w, (uint32_t)pic.h } };
+        VkViewport v = { 0, 0, (float)pics[which].w, (float)pics[which].h, 0, 1 };
+        VkRect2D all = { { 0, 0 }, { (uint32_t)pics[which].w, (uint32_t)pics[which].h } };
         end_pass();
         if (samples != VK_SAMPLE_COUNT_1_BIT) {
             from_target(&tmp, cut(x, y, w, h));
@@ -1084,10 +1116,10 @@ SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH)
         } else {
             use_read(&target);
         }
-        use(&pic, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        use(&pics[which], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         b.renderPass = picPass;
-        b.framebuffer = picFb;
+        b.framebuffer = picFbs[which];
         b.renderArea = all;
         vkCmdBeginRenderPass(slot->cb, &b, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdSetViewport(slot->cb, 0, 1, &v);
@@ -1098,14 +1130,14 @@ SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH)
         vkCmdDraw(slot->cb, 4, 1, 0, 0);
         vkCmdEndRenderPass(slot->cb);
         mark(PC_TIME_PICTURE);
-        use_read(&pic);
+        use_read(&pics[which]);
         submit();
     }
     if (failed) {
         pc_gpu_gl_on = 0;
         return NULL;
     }
-    return picTexture;
+    return picTextures[which];
 }
 
 void pc_gpu_vk_close(void)
@@ -1115,8 +1147,10 @@ void pc_gpu_vk_close(void)
     }
     submit();
     vkDeviceWaitIdle(device);
-    SDL_DestroyTexture(picTexture);
-    picTexture = NULL;
+    for (int i = 0; i < 2; ++i) {
+        SDL_DestroyTexture(picTextures[i]);
+        picTextures[i] = NULL;
+    }
     pc_gpu_gl_on = 0;
     for (int i = 0; i < SLOTS; ++i) {
         vkDestroyQueryPool(device, slots[i].times, NULL);
@@ -1142,7 +1176,8 @@ void pc_gpu_vk_close(void)
     vkDestroySampler(device, nearest, NULL);
     vkDestroySampler(device, smooth, NULL);
     vkDestroyFramebuffer(device, targetFb, NULL);
-    vkDestroyFramebuffer(device, picFb, NULL);
+    vkDestroyFramebuffer(device, picFbs[0], NULL);
+    vkDestroyFramebuffer(device, picFbs[1], NULL);
     vkDestroyRenderPass(device, targetPass, NULL);
     vkDestroyRenderPass(device, picPass, NULL);
     destroy_image(&vram);
@@ -1150,13 +1185,15 @@ void pc_gpu_vk_close(void)
     destroy_image(&stencil);
     destroy_image(&tmp);
     destroy_image(&kept);
-    destroy_image(&pic);
+    destroy_image(&pics[0]);
+    destroy_image(&pics[1]);
+    destroy_image(&stash);
     destroy_image(&none);
     sdl = NULL;
 }
 
 const PcGpuBackend pc_gpu_backend_vk = { "vulkan", vk_init, vk_upload, vk_copy, vk_draw, vk_fill, vk_keep, vk_move,
-    vk_texture, vk_read };
+    vk_texture, vk_stash, vk_read };
 
 #else /* built without the Vulkan headers */
 
@@ -1166,7 +1203,7 @@ int pc_gpu_vk_device(SDL_Renderer* renderer)
     pc_log("vulkan: this build has no Vulkan renderer");
     return 0;
 }
-SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH)
+SDL_Texture* pc_gpu_vk_picture(int x, int y, int w, int h, int outW, int outH, int which)
 {
     (void)x, (void)y, (void)w, (void)h, (void)outW, (void)outH;
     return NULL;

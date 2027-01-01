@@ -14,6 +14,7 @@ extern int pc_times_on;
 extern int64_t pc_times_waited;
 int pc_times_open(const char* path);
 void pc_times_picture(long frame);
+void pc_times_between(long frame); /* an in-between picture is shown */
 void pc_times_gpu(const int64_t* parts, int batches, int passes);
 
 #endif

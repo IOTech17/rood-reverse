@@ -8,15 +8,19 @@
  * polygons themselves never change. */
 #pragma once
 
+#include "pc_between.h"
+
 #include <stdint.h>
 
 typedef struct {
     uint32_t sxy; /* the GTE's own result, y << 16 | x */
     float x, y;   /* before rounding */
     float q;      /* the scale it was projected with, H / depth */
+    PcBetween mid; /* --in-between: halfway from the last picture */
 } PcSteady;
 
-extern int pc_steady_on;
+extern int pc_steady_on;    /* kept: for --steady-textures or --in-between */
+extern int pc_steady_shown; /* --steady-textures: drawn with */
 
 /* The last n (1-3) projected points, oldest first. */
 void pc_steady_get(PcSteady* out, int n);

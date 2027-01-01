@@ -5,6 +5,9 @@
 
 /* Loads GL and builds the presentation; 0 on failure (GL unusable). */
 int pc_present_gl_init(void);
+/* Which picture the next calls make or draw: 0 the game's, 1 the one between
+ * two of them (pc_between.h). */
+void pc_present_gl_which(int which);
 /* The game picture (8-bit RGB, w x h) for the next draws. */
 void pc_present_gl_upload(const uint8_t* rgb, int w, int h);
 /* The picture from a framebuffer's rectangle (the GL renderer's target). */

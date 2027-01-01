@@ -25,6 +25,7 @@
 #define pc_steady_face(i0, i1, i2, i3)
 #define pc_steady_face_poly(cmd, n, s0, s1, s2, s3)
 #define pc_steady_joint_use(m)
+#define pc_between_group(bones)
 #endif
 
 #define MAX_OTZ 1984
@@ -802,6 +803,8 @@ int func_800B3A68(void* entity, MATRIX* bones, UNUSED int nearClip, void* model)
     int vertexIndex = 0;
     u_long visibleMask = 0;
 
+    pc_between_group(bones);
+
     do {
         MATRIX* bone = &bones[groups->boneIndex];
         int endVertex = groups->endVertex;
@@ -884,6 +887,7 @@ int func_800B3A68(void* entity, MATRIX* bones, UNUSED int nearClip, void* model)
     } while (--groupCount != 0);
 
     pc_steady_joint_use(NULL);
+    pc_between_group(NULL);
     return visibleMask;
 }
 

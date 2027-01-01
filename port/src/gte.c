@@ -219,6 +219,13 @@ static void keep_exact(int v)
         q = q * (4 * pc_aspect_h) / (3 * pc_aspect_w); /* as rtp() */
     }
     o->x = (float)(at[0] * q + (int32_t)C[24] / 65536.0);
+    o->mid.from = 0;
+    if (pc_between_on) {
+        int wide = pc_aspect_w * 3 != pc_aspect_h * 4 && pc_hud_x < 0 && !(pc_hud_on && pc_hud_flat == 1);
+        pc_between_point((const int32_t*)C, (const int32_t*)&C[24], (int)h,
+            (int)h == pc_steady_zoom_whole ? pc_steady_zoom_exact : h,
+            wide ? (4.0 * pc_aspect_h) / (3 * pc_aspect_w) : 1.0, in, D[14], &o->mid);
+    }
 }
 
 void pc_steady_get(PcSteady* out, int n)

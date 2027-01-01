@@ -46,6 +46,8 @@ typedef struct {
     void (*move)(int sx, int sy, int dx, int dy, int w, int h);
     /* A texture pack's image; sharp: not filtered. 0 on failure. */
     unsigned (*texture)(const void* rgba, int pitch, int w, int h, int sharp);
+    /* The target's area set aside, or put back. 0 on failure. */
+    int (*stash)(int x, int y, int w, int h, int back);
     /* The target's pixels (x, y, w, h in its own pixels). */
     int (*read)(int x, int y, int w, int h, uint8_t* rgba);
 } PcGpuBackend;

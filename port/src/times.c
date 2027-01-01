@@ -24,6 +24,13 @@ int pc_times_open(const char* path)
     return pc_times_on;
 }
 
+void pc_times_between(long frame)
+{
+    if (pc_times_on) {
+        fprintf(out, "B %ld %lld\n", frame, now(CLOCK_MONOTONIC));
+    }
+}
+
 void pc_times_picture(long frame)
 {
     if (pc_times_on) {

@@ -13,8 +13,11 @@
 
 #define MAX_UPSCALED 4096
 
-static PC_HOST GLuint program, vao, gameTex, upTex, upFbo, gameFbo;
-static PC_HOST int gameW, gameH, upW, upH;
+static PC_HOST GLuint program, vao, gameTexs[2], upTex, upFbo, gameFbo;
+#define gameTex gameTexs[which]
+#define gameW gameWs[which]
+#define gameH gameHs[which]
+static PC_HOST int which, gameWs[2], gameHs[2], upW, upH;
 static PC_HOST GLint uSource, uToTarget;
 
 static const char* const vertexSrc =
@@ -47,15 +50,20 @@ int pc_present_gl_init(void)
     uSource = gl_GetUniformLocation(program, "source");
     uToTarget = gl_GetUniformLocation(program, "toTarget");
     gl_GenVertexArrays(1, &vao);
-    gl_GenTextures(1, &gameTex);
-    gl_BindTexture(GL_TEXTURE_2D, gameTex);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    for (which = 1; which >= 0; --which) {
+        gl_GenTextures(1, &gameTex);
+        gl_BindTexture(GL_TEXTURE_2D, gameTex);
+        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    which = 0;
     pc_log("gl: %s, %s", (const char*)gl_GetString(GL_RENDERER), (const char*)gl_GetString(GL_VERSION));
     return 1;
 }
+
+void pc_present_gl_which(int w) { which = w; }
 
 void pc_present_gl_upload(const uint8_t* rgb, int w, int h)
 {

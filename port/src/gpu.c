@@ -232,11 +232,17 @@ static PC_HOST struct {
     int x;
 } hudMarks[256];
 static PC_HOST int hudCount;
-static PC_HOST int hudAt = -1; /* the part of the command being drawn */
+static PC_HOST int hudAt = -1, hudPart; /* the part of the command being drawn */
 
 void pc_hud(const void* nextPrim, int x)
 {
-    if (!pc_hud_on || x == pc_hud_x) {
+    if (!pc_hud_on) {
+        static PC_HOST int last = -1;
+        if (!pc_between_on || (x == last && hudCount > 0)) {
+            return;
+        }
+        last = x;
+    } else if (x == pc_hud_x) {
         return;
     }
     if (hudCount == (int)(sizeof hudMarks / sizeof hudMarks[0])) {
@@ -245,7 +251,9 @@ void pc_hud(const void* nextPrim, int x)
     }
     hudMarks[hudCount].from = (uintptr_t)nextPrim;
     hudMarks[hudCount++].x = x;
-    pc_hud_x = x;
+    if (pc_hud_on) {
+        pc_hud_x = x;
+    }
 }
 
 /* The screen blur's packets this frame. The game lays a drawing of the scene
@@ -312,6 +320,7 @@ static int hud_part(uintptr_t command)
     int x = -1;
     for (int i = 0; i < hudCount && hudMarks[i].from <= command; ++i) {
         x = hudMarks[i].x;
+        hudPart = i;
     }
     return x;
 }
@@ -479,7 +488,7 @@ static void gl_prim(const PrimInfo* p, PcGlPrim* g)
     g->checkMask = st.checkMask;
     g->steady = g->blur = 0;
     g->tileU = g->tileV = 0;
-    g->hud = hudAt >= 0;
+    g->hud = pc_hud_on && hudAt >= 0;
     g->hudSpan = 0;
     if (g->hud) {
         g->hudAt = (float)(st.offsetX + hudAt);
@@ -836,6 +845,35 @@ static int command_words(uint32_t cmd)
     }
 }
 
+/* --in-between: a command without records: its corners' places halfway.
+ * Parts around a 3D point move with it as one; the others stay. */
+static void between(const PrimInfo* p, Vertex* v, int n, int size)
+{
+    int xy[4][2], i, part = hudAt == -1 ? 0 : hudAt == 0 || hudAt == 160 || hudAt == 320 ? -1 : hudPart + 1;
+    uint32_t key = (*p->src >> 24) * 16777619u + (uint32_t)size + (uint32_t)n;
+    PcBetween mid[4];
+    for (i = 0; i < n; ++i) {
+        uint32_t look = p->textured ? (uint32_t)(v[i].u | v[i].v << 8) : (uint32_t)(v[i].r | v[i].g << 8 | v[i].b << 16);
+        key = (key ^ look) * 16777619u;
+        xy[i][0] = v[i].x - st.offsetX;
+        xy[i][1] = v[i].y - st.offsetY;
+        v[i].mid.from = 0;
+    }
+    key = (key ^ (uint32_t)(p->textured ? p->clutX | p->clutY << 10 | st.texPageX << 19 | st.texPageY << 21 : 0)) * 16777619u;
+    /* A see-through square facing the screen is a puff of smoke, a flame: its
+     * picture goes from one to the next, and says nothing of which one it is. */
+    if (part < 0 || (part == 0 && p->textured && p->semi && n == 4 && xy[0][0] == xy[2][0] && xy[0][1] == xy[1][1])
+        || (part == 0 && p->textured && p->semi && n == 4 && xy[0][0] == xy[1][0] && xy[0][1] == xy[2][1])) {
+        return;
+    }
+    pc_between_find(key ^ key >> 15, n, (const int (*)[2])xy, part, mid);
+    for (i = 0; i < n; ++i) {
+        v[i].mid = mid[i];
+        v[i].mid.x += (float)st.offsetX;
+        v[i].mid.y += (float)st.offsetY;
+    }
+}
+
 static int exec_polygon(const uint32_t* w, int avail)
 {
     uint32_t cmd = w[0], xy[4];
@@ -898,12 +936,22 @@ static int exec_polygon(const uint32_t* w, int avail)
         PcSteady exact[4];
         gl_prim(&p, &g);
         if (pc_steady_on && !g.hud && pc_steady_find(w, verts, xy, exact)) {
-            g.steady = 1;
+            g.steady = pc_steady_shown;
             for (i = 0; i < verts; ++i) {
+                v[i].mid = exact[i].mid;
+                if (g.steady) {
+                    v[i].mid.x += (float)st.offsetX;
+                    v[i].mid.y += (float)st.offsetY;
+                } else { /* whole pixels, as the corners are */
+                    v[i].mid.x = (float)v[i].x + floorf(exact[i].mid.x - exact[i].x + 0.5f);
+                    v[i].mid.y = (float)v[i].y + floorf(exact[i].mid.y - exact[i].y + 0.5f);
+                }
                 v[i].fx = exact[i].x + (float)st.offsetX;
                 v[i].fy = exact[i].y + (float)st.offsetY;
                 v[i].q = exact[i].q;
             }
+        } else if (pc_between_on) {
+            between(&p, v, verts, 0);
         }
         if (verts == 4 && !p.textured && v[0].x == v[2].x && v[1].x == v[3].x) {
             hud_span(&g);
@@ -953,6 +1001,12 @@ static int exec_line(const uint32_t* w, int avail)
             gl_prim(&p, &g);
             if (a.y == b.y) { /* a bar drawn line by line */
                 hud_span(&g);
+            }
+            if (pc_between_on) {
+                Vertex ends[2] = { a, b };
+                between(&p, ends, 2, 0);
+                a.mid = ends[0].mid;
+                b.mid = ends[1].mid;
             }
             pc_gpu_gl_line(&g, &a, &b);
         }
@@ -1023,6 +1077,9 @@ static int exec_rect(const uint32_t* w, int avail)
         }
         if (!p.textured || st.texDepth == 2) { /* 2: the picture behind, copied (fading rows) */
             hud_span(&g);
+        }
+        if (pc_between_on) {
+            between(&p, &a, 1, width << 16 | height);
         }
         pc_gpu_gl_rect(&g, &a, width, height);
     }

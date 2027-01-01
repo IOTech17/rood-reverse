@@ -25,6 +25,7 @@
 #include "pc_iso9660.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
+#include "pc_timing.h"
 #include "pc_times.h"
 #include "pc_present_gl.h"
 #include "pc_state.h"
@@ -466,9 +467,13 @@ void pc_window_poll_input(void)
     pc_pad_set_buttons((uint16_t)(keyboardButtons | gamepad_buttons()));
 }
 
+/* --in-between: the picture to show halfway to the next one. */
+static PC_HOST int betweenReady, betweenLate, betweenRest;
+static PC_HOST SDL_Texture* betweenPicture;
+
 /* Shows the frame: the game picture alone, or the editor (F1) with the
  * picture in its Game panel. */
-static void show_frame(int w, int h)
+static void show_frame(int w, int h, int between)
 {
     int editor = pc_editor_is_open(), shapeW, shapeH;
     if (pc_state_trying) {
@@ -483,7 +488,7 @@ static void show_frame(int w, int h)
         } else {
             pc_present_gl_draw(winW, winH);
         }
-        if (shot_due()) {
+        if (!between && shot_due()) {
             save_window_shot();
             shotPath = NULL;
         }
@@ -502,7 +507,7 @@ static void show_frame(int w, int h)
     } else if (vkPicture != NULL || texture != NULL) {
         draw_sharp(vkPicture ? vkPicture : texture);
     }
-    if (shot_due()) {
+    if (!between && shot_due()) {
         save_window_shot();
         shotPath = NULL;
     }
@@ -588,6 +593,155 @@ static void compare_pictures(unsigned fbo, int x0, int y0, int s)
     free(gl);
 }
 
+/* No picture between: what was drawn is not the next one. */
+static void skip_between(void)
+{
+    betweenReady = 0;
+    pc_between_next();
+    pc_gpu_gl_between_begin();
+}
+
+/* QA. VS_BETWEEN_SAME=1: everything drawn once more must give the same
+ * picture. VS_BETWEEN_DUMP=FIRST-LAST:FILE: PPM pictures one after another,
+ * "# F next" the next picture, "# F mid" the one before it, if there is one. */
+static void between_test(int x, int y, int w, int h)
+{
+    static PC_HOST int same = -1;
+    static PC_HOST long first = -1, last;
+    static PC_HOST FILE* out;
+    unsigned fbo;
+    int s, drew;
+    uint8_t *a, *b;
+    if (same < 0) {
+        const char* e = SDL_getenv("VS_BETWEEN_DUMP");
+        same = SDL_getenv("VS_BETWEEN_SAME") != NULL;
+        if (e != NULL && SDL_strchr(e, ':') != NULL && SDL_sscanf(e, "%ld-%ld", &first, &last) == 2) {
+            out = fopen(SDL_strchr(e, ':') + 1, "wb");
+        }
+    }
+    int dump = out != NULL && pc_frames_shown() >= first && pc_frames_shown() <= last;
+    if (!same && !dump) {
+        return;
+    }
+    pc_gpu_gl_finish(&fbo, &s);
+    size_t size = (size_t)(w * s) * (size_t)(h * s) * 3;
+    a = malloc(size);
+    b = malloc(size);
+    read_target(fbo, x * s, y * s, w * s, h * s, a);
+    for (int whole = same; whole >= 0; --whole) {
+        drew = pc_gpu_gl_between(x, y, w, h, whole);
+        if (drew) {
+            pc_gpu_gl_finish(&fbo, &s);
+            read_target(fbo, x * s, y * s, w * s, h * s, b);
+            pc_gpu_gl_between_end();
+        }
+        if (whole) {
+            int x0 = 1 << 20, y0 = x0, x1 = -1, y1 = -1, n = 0;
+            for (size_t i = 0; drew && i < size; ++i) {
+                if (a[i] != b[i]) {
+                    int px = (int)(i / 3) % (w * s) / s, py = (int)(i / 3) / (w * s) / s;
+                    x0 = px < x0 ? px : x0;
+                    x1 = px > x1 ? px : x1;
+                    y0 = py < y0 ? py : y0;
+                    y1 = py > y1 ? py : y1;
+                    ++n;
+                }
+            }
+            pc_log("between: %ld again: %s %d in %d,%d-%d,%d", pc_frames_shown(), !drew ? "not possible" : n != 0 ? "differs" : "same",
+                n, x0, y0, x1, y1);
+        } else if (dump) {
+            fprintf(out, "P6\n# %ld next\n%d %d\n255\n", pc_frames_shown(), w * s, h * s);
+            fwrite(a, 1, size, out);
+            if (drew && pc_between_follows()) {
+                fprintf(out, "P6\n# %ld mid\n%d %d\n255\n", pc_frames_shown(), w * s, h * s);
+                fwrite(b, 1, size, out);
+            }
+            fflush(out);
+        }
+    }
+    free(a);
+    free(b);
+}
+
+/* The next picture is in the other buffer already: the one between it and
+ * the one just shown. */
+static void make_between(void)
+{
+    static PC_HOST int lastX, lastY, otherX, otherY, lastW, lastH, restNext = 120, good;
+    static PC_HOST long lastBlank;
+    /* At 60 a second already (title, loading): no gap to fill. */
+    int gap = pc_timing_blanks() - lastBlank > 1;
+    int s;
+    unsigned fbo;
+    if (pc_display.x != lastX || pc_display.y != lastY) {
+        otherX = lastX;
+        otherY = lastY;
+        lastX = pc_display.x;
+        lastY = pc_display.y;
+    }
+    /* Not shown in time: the computer is too slow for it. A rest of 4 s, then
+     * twice as long each time, up to a minute. */
+    lastBlank = pc_timing_blanks();
+    if (betweenReady && gap) {
+        betweenLate += 8;
+        good = 0;
+    } else if (betweenLate > 0) {
+        --betweenLate;
+    }
+    if (gap && betweenRest == 0 && ++good > 90) { /* 3 s without one */
+        restNext = 120;
+    }
+    if (betweenLate > 64) {
+        betweenLate = 0;
+        betweenRest = restNext;
+        restNext = restNext < 1800 ? restNext * 2 : restNext;
+        pc_log("in-between pictures: too slow here, 30 a second for a while");
+    }
+    betweenReady = 0;
+    if (betweenRest > 0) {
+        --betweenRest;
+    } else if (gap && pc_display.w == lastW && pc_display.h == lastH && (otherX != lastX || otherY != lastY)) {
+        between_test(otherX, otherY, lastW, lastH);
+        if (pc_between_follows() && pc_gpu_gl_between(otherX, otherY, lastW, lastH, 0)) {
+            pc_gpu_gl_finish(&fbo, &s);
+            if (glContext != NULL) {
+                pc_present_gl_which(1);
+                pc_present_gl_from_fbo(fbo, otherX * s, otherY * s, lastW * s, lastH * s);
+                pc_present_gl_which(0);
+                betweenReady = 1;
+            } else {
+                int outW = 0, outH = 0;
+                SDL_GetWindowSizeInPixels(window, &outW, &outH);
+                betweenPicture = pc_gpu_vk_picture(otherX * s, otherY * s, lastW * s, lastH * s, outW, outH, 1);
+                betweenReady = betweenPicture != NULL;
+            }
+            pc_gpu_gl_between_end();
+        }
+    }
+    lastW = pc_display.w;
+    lastH = pc_display.h;
+    pc_between_next();
+    pc_gpu_gl_between_begin();
+}
+
+void pc_window_between(void)
+{
+    SDL_Texture* real = vkPicture;
+    if (!betweenReady || window == NULL) {
+        return;
+    }
+    betweenReady = 0;
+    if (glContext != NULL) {
+        pc_present_gl_which(1);
+    } else {
+        vkPicture = betweenPicture;
+    }
+    pc_times_between(pc_frames_shown());
+    show_frame(texW, texH, 1);
+    pc_present_gl_which(0);
+    vkPicture = real;
+}
+
 void pc_window_present(void)
 {
     int w = texW, h = texH;
@@ -608,7 +762,10 @@ void pc_window_present(void)
         pc_present_gl_from_fbo(fbo, 0, 0, pc_display.w, pc_display.h);
         texW = pc_display.w;
         texH = pc_display.h;
-        show_frame(texW, texH);
+        show_frame(texW, texH, 0);
+        if (pc_between_on && !pc_state_trying) {
+            skip_between();
+        }
         goto held;
     }
     if (pc_gpu_gl_on && pc_display.enabled && !pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
@@ -629,16 +786,22 @@ void pc_window_present(void)
             int outW = 0, outH = 0;
             SDL_GetWindowSizeInPixels(window, &outW, &outH);
             vkPicture = pc_gpu_vk_picture(pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s,
-                outW, outH);
+                outW, outH, 0);
         } else {
             pc_present_gl_from_fbo(fbo, pc_display.x * s, pc_display.y * s, pc_display.w * s, pc_display.h * s);
         }
         if (glContext != NULL || vkPicture != NULL) {
             texW = pc_display.w;
             texH = pc_display.h;
-            show_frame(texW, texH);
+            show_frame(texW, texH, 0);
+            if (pc_between_on && !pc_state_trying) {
+                make_between();
+            }
             goto held;
         }
+    }
+    if (pc_between_on && !pc_state_trying) {
+        skip_between();
     }
     fresh = pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0;
     if (fresh && glContext != NULL) {
@@ -661,7 +824,7 @@ void pc_window_present(void)
         texH = h;
         SDL_UpdateTexture(texture, NULL, rgb, w * 3);
     }
-    show_frame(w, h);
+    show_frame(w, h, 0);
 held:
     if (pc_state_trying) {
         if (previewY != pc_display.y) {
@@ -694,7 +857,7 @@ held:
                     pc_clock_trial(0);
                 }
             }
-            show_frame(texW, texH);
+            show_frame(texW, texH, 0);
             SDL_Delay(15);
         }
         pc_clock_resume(heldAt);

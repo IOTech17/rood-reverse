@@ -8,6 +8,10 @@ int pc_window_open(void);
 /* Shows the current PS1 display and processes input. Called once per frame. */
 void pc_window_present(void);
 
+/* --in-between: at a blank in the middle of a picture, the one halfway to
+ * the next, if there is one. */
+void pc_window_between(void);
+
 /* Processes window and input events only. */
 void pc_window_poll_input(void);
 
