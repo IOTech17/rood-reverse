@@ -1232,6 +1232,42 @@ static void corner(const PcGlPrim* p, const PcGlVertex* a)
     }
 }
 
+/* Half of an upright rectangle (corners a, b, c). A polygon's pixels are the
+ * ones whose top left corner is inside, so at a higher scale its sides run
+ * through the middle of its outer pixels: a fade over the whole picture left
+ * half a pixel of it uncovered at the top and the left. Its sides go to the
+ * pixels' outer edges, as a rectangle command's (box()); the texture and the
+ * colours go on to there as they are inside. */
+static void put_upright(const PcGlPrim* p, const PcGlVertex* const t[3])
+{
+    float value[3][5], at[5];
+    float ax = (float)(t[1]->x - t[0]->x), ay = (float)(t[1]->y - t[0]->y);
+    float bx = (float)(t[2]->x - t[0]->x), by = (float)(t[2]->y - t[0]->y), area = ax * by - ay * bx;
+    if (area == 0.0f) {
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        float v[5] = { (float)t[i]->u, (float)t[i]->v, (float)t[i]->r, (float)t[i]->g, (float)t[i]->b };
+        memcpy(value[i], v, sizeof v);
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 5; ++k) { /* half a pixel up and left along its slope */
+            float b = value[1][k] - value[0][k], c = value[2][k] - value[0][k];
+            at[k] = value[i][k] - 0.5f * (b * (by - bx) + c * (ax - ay)) / area;
+        }
+        shift_as(t[i], t[i], 0);
+        put(p, (float)t[i]->x - 0.5f, (float)t[i]->y - 0.5f, at[0], at[1], 0, 0, 0);
+        PcGpuVert* o = &batch[batchCount - 1];
+        for (int pass = 0; pass < (batchMid != NULL ? 2 : 1); ++pass) {
+            o->r = fminf(fmaxf(at[2], 0.0f), 255.0f);
+            o->g = fminf(fmaxf(at[3], 0.0f), 255.0f);
+            o->b = fminf(fmaxf(at[4], 0.0f), 255.0f);
+            o = &batchMid[batchCount - 1];
+        }
+        shift_as(NULL, NULL, 0);
+    }
+}
+
 /* Moves the sides of the triangle just put out by a quarter of a PS1 pixel.
  * Surfaces that only meet once rounded to whole pixels (a wall behind a door
  * frame) would show a thin gap at their exact places. The texture and the
@@ -1326,6 +1362,11 @@ void pc_gpu_gl_triangle(const PcGlPrim* p, const PcGlVertex* a, const PcGlVertex
             b->x, b->y, b->u, b->v, c->x, c->y, c->u, c->v);
     }
     begin(p, 3);
+    if (p->upright) {
+        const PcGlVertex* t[3] = { a, b, c };
+        put_upright(p, t);
+        return;
+    }
     corner(p, a);
     corner(p, b);
     corner(p, c);

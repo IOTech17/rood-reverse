@@ -302,12 +302,18 @@ static void hud_span(PcGlPrim* g)
     }
 }
 
+/* A polygon that is an upright rectangle, its texture too. */
+static int is_upright(const PcGlPrim* g, const Vertex* v)
+{
+    return v[0].x == v[2].x && v[1].x == v[3].x && v[0].y == v[1].y && v[2].y == v[3].y
+        && (!g->textured || (v[0].u == v[2].u && v[1].u == v[3].u && v[0].v == v[1].v && v[2].v == v[3].v));
+}
+
 /* A flat upright rectangle of a texture, drawn as a polygon: a piece of a
  * 2D picture. The next piece on the screen is anywhere in the texture. */
 static void picture_tile(PcGlPrim* g, const Vertex* v)
 {
-    if (v[0].x == v[2].x && v[1].x == v[3].x && v[0].y == v[1].y && v[2].y == v[3].y && v[0].u == v[2].u
-        && v[1].u == v[3].u && v[0].v == v[1].v && v[2].v == v[3].v) {
+    if (is_upright(g, v)) {
         int du = v[1].x > v[0].x ? v[1].u - v[0].u : v[0].u - v[1].u;
         int dv = v[2].y > v[0].y ? v[2].v - v[0].v : v[0].v - v[2].v;
         g->tileU = (du > 0) - (du < 0);
@@ -959,6 +965,7 @@ static int exec_polygon(const uint32_t* w, int avail)
         if (verts == 4 && p.textured && !p.gouraud && !g.steady) {
             picture_tile(&g, v);
         }
+        g.upright = verts == 4 && !g.steady && is_upright(&g, v);
         pc_gpu_gl_triangle(&g, &v[0], &v[1], &v[2]);
         if (verts == 4) {
             pc_gpu_gl_triangle(&g, &v[1], &v[2], &v[3]);

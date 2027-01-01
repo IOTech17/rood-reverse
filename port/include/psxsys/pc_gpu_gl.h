@@ -37,6 +37,7 @@ typedef struct {
     /* A flat upright picture tile: the way u and v go (-1, 0, 1) to the right
      * and down, to its far texels, which the PS1 never shows. */
     int tileU, tileV;
+    int upright; /* half of an upright rectangle: drawn to its pixels' outer edges */
     int blur;   /* the screen blur as one piece (pc_gpu_blur) */
     int steady; /* its corners' exact places are known (pc_steady.h) */
 } PcGlPrim;
