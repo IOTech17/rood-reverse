@@ -228,6 +228,12 @@ static void keep_exact(int v)
     }
 }
 
+double pc_steady_depth(const PcSteady* p)
+{
+    int h = C[26] & 0xFFFF;
+    return (h == pc_steady_zoom_whole ? pc_steady_zoom_exact : h) / p->q;
+}
+
 void pc_steady_get(PcSteady* out, int n)
 {
     if (pc_steady_on) {

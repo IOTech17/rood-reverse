@@ -28,6 +28,12 @@ void pc_steady_get(PcSteady* out, int n);
 /* cmd: the polygon's first command word (colour and code). d NULL: 3 corners. */
 void pc_steady_poly(const void* cmd, const PcSteady* a, const PcSteady* b, const PcSteady* c, const PcSteady* d);
 
+/* Which side of a, b, c is seen: whole, their NormalClip, or with
+ * --steady-textures its like at the exact corners. The polygon is drawn with
+ * those: decided at the whole ones, what is seen almost from the side comes
+ * and goes while it is still wide enough to notice. */
+double pc_steady_side(const PcSteady* a, const PcSteady* b, const PcSteady* c, long whole);
+
 /* The game draws far room polygons with half-size textures, one polygon at a
  * time: walls jump and blur as the camera passes. A texture filter does this
  * job at every distance: then the whole ones are used. */
@@ -37,6 +43,22 @@ int pc_steady_whole_textures(void);
  * being drawn, then its polygons, each corner found by its rounded place. */
 void pc_steady_vertices(int first, int n);
 void pc_steady_face(unsigned i0, unsigned i1, unsigned i2, unsigned i3);
+/* pc_steady_side of its corners a, b, c, whose places are s0-s2. */
+double pc_steady_clip(int a, int b, int c, uint32_t s0, uint32_t s1, uint32_t s2);
+/* The same for the whole face, s0-s2 its first three: a bent one is seen when
+ * either half is, as the game has it for rooms. By the first half alone, the
+ * other goes in one blink while it is still wide. */
+double pc_steady_front(uint32_t s0, uint32_t s1, uint32_t s2);
+/* Its place in the drawing order, which the game takes from the rounded depth
+ * of its corners (whole, a quarter of the mean): with --steady-textures from
+ * the exact one, and the place of the last picture is kept until the depth is
+ * clearly past it. Otherwise two surfaces that are about as far take turns in
+ * front with each breath. polygon: in the model; corners: a bit for each. */
+unsigned pc_steady_order(const void* polygon, int corners, unsigned whole);
+/* The same for a polygon of its own, at its nearest corner. */
+unsigned pc_steady_order_near(const void* polygon, const PcSteady* a, const PcSteady* b, const PcSteady* c, unsigned whole);
+/* (gte.c) How far it is, in the GTE's units. */
+double pc_steady_depth(const PcSteady* p);
 void pc_steady_face_poly(const void* cmd, int n, uint32_t s0, uint32_t s1, uint32_t s2, uint32_t s3);
 
 /* Models hang on joints, each placed from its parent's and cut to a whole

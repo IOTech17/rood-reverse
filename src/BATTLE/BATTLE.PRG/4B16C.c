@@ -23,6 +23,11 @@
 #define pc_steady_poly(cmd, a, b, c, d)
 #define pc_steady_vertices(first, n)
 #define pc_steady_face(i0, i1, i2, i3)
+#define pc_steady_clip(a, b, c, s0, s1, s2) NormalClip(s0, s1, s2)
+#define pc_steady_front(s0, s1, s2) NormalClip(s0, s1, s2)
+#define pc_steady_side(a, b, c, whole) (whole)
+#define pc_steady_order(polygon, corners, whole) (whole)
+#define pc_steady_order_near(polygon, a, b, c, whole) (whole)
 #define pc_steady_face_poly(cmd, n, s0, s1, s2, s3)
 #define pc_steady_joint_use(m)
 #define pc_between_group(bones)
@@ -252,28 +257,28 @@ static u_char* emitSplitFlatQuad(u_char* nextPrim, u_long* ot, FlatQuad* quad,
     u_int otz;
 
     if (splitQuadUsesDiagonal12(sxy0, sxy1, sxy2, sxy3, sz0, sz1, sz2, sz3) != 0) {
-        if (NormalClip(sxy0, sxy1, sxy2) > 0) {
-            otz = averageZ3(sz0, sz1, sz2);
+        if (pc_steady_clip(0, 1, 2, sxy0, sxy1, sxy2) > 0) {
+            otz = pc_steady_order(quad, 7, averageZ3(sz0, sz1, sz2));
             nextPrim =
                 emitSplitFlatTri(nextPrim, ot, otz, checkBeforeOffset, code, color, sxy0,
                     sxy1, sxy2, quad->uv0, quad->uv1, quad->uv2, quad->uv3, clut, tpage);
         }
 
-        if (NormalClip(sxy1, sxy3, sxy2) > 0) {
-            otz = averageZ3(sz3, sz1, sz2);
+        if (pc_steady_clip(1, 3, 2, sxy1, sxy3, sxy2) > 0) {
+            otz = pc_steady_order(quad, 14, averageZ3(sz3, sz1, sz2));
             nextPrim =
                 emitSplitFlatTri(nextPrim, ot, otz, checkBeforeOffset, code, color, sxy1,
                     sxy3, sxy2, quad->uv1, quad->uv3, quad->uv2, quad->uv3, clut, tpage);
         }
     } else {
-        if (NormalClip(sxy0, sxy1, sxy3) > 0) {
-            otz = averageZ3(sz0, sz1, sz3);
+        if (pc_steady_clip(0, 1, 3, sxy0, sxy1, sxy3) > 0) {
+            otz = pc_steady_order(quad, 11, averageZ3(sz0, sz1, sz3));
             nextPrim = emitSplitFlatTri(nextPrim, ot, otz, checkBeforeOffset, code, color,
                 sxy0, sxy1, sxy3, quad->uv0, quad->uv1, quad->uv3, 0, clut, tpage);
         }
 
-        if (NormalClip(sxy0, sxy3, sxy2) > 0) {
-            otz = averageZ3(sz0, sz2, sz3);
+        if (pc_steady_clip(0, 3, 2, sxy0, sxy3, sxy2) > 0) {
+            otz = pc_steady_order(quad, 13, averageZ3(sz0, sz2, sz3));
             nextPrim =
                 emitSplitFlatTri(nextPrim, ot, otz, checkBeforeOffset, code, color, sxy0,
                     sxy3, sxy2, quad->uv0, quad->uv3, quad->uv2, quad->uv3, clut, tpage);
@@ -304,9 +309,10 @@ static u_char* renderFlatTriBatch(D_800F2458_t* vertices, u_char** polyPtr, u_in
 
         pc_steady_face(i0, i1, i2, i2);
 
-        if (NormalClip(sxy0, sxy1, sxy2) > 0) {
-            u_int otz = averageZ3(
-                vertices->vertexSz[i0], vertices->vertexSz[i1], vertices->vertexSz[i2]);
+        if (pc_steady_front(sxy0, sxy1, sxy2) > 0) {
+            u_int otz = pc_steady_order(tri, 7,
+                averageZ3(vertices->vertexSz[i0], vertices->vertexSz[i1],
+                    vertices->vertexSz[i2]));
 
             if (otz < MAX_OTZ) {
                 nextPrim = emitFlatTri((POLY_FT3*)nextPrim, ot, otz, code, color, sxy0,
@@ -337,10 +343,11 @@ static u_char* renderFlatQuadBatch(D_800F2458_t* vertices, u_char** polyPtr, u_i
 
         pc_steady_face(i0, i1, i2, i3);
 
-        if (NormalClip(sxy0, sxy1, sxy2) > 0) {
-            u_int otz = (vertices->vertexSz[i0] + vertices->vertexSz[i1]
-                            + vertices->vertexSz[i2] + vertices->vertexSz[i3])
-                     >> 4;
+        if (pc_steady_front(sxy0, sxy1, sxy2) > 0) {
+            u_int otz = pc_steady_order(quad, 15,
+                (vertices->vertexSz[i0] + vertices->vertexSz[i1]
+                    + vertices->vertexSz[i2] + vertices->vertexSz[i3])
+                    >> 4);
 
             if (otz < MAX_OTZ) {
                 nextPrim = emitFlatQuad((POLY_FT4*)nextPrim, ot, otz, code, color, sxy0,
@@ -372,10 +379,10 @@ static u_char* renderFlatOtherBatch(D_800F2458_t* vertices, u_char** polyPtr, u_
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
 
-        pc_steady_face(i0, i1, i2, i2);
+        pc_steady_face(i0, i1, i2, quad->code == primPolyFT4 ? quad->v3 >> 2 : i2);
 
         if (!(flags & 1)) {
-            if (NormalClip(sxy0, sxy1, sxy2) <= 0) {
+            if (pc_steady_front(sxy0, sxy1, sxy2) <= 0) {
                 poly += quad->size;
                 continue;
             }
@@ -399,8 +406,9 @@ static u_char* renderFlatOtherBatch(D_800F2458_t* vertices, u_char** polyPtr, u_
 
         if (quad->code != primPolyFT4) {
             FlatTri* tri = (FlatTri*)poly;
-            u_int otz = averageZ3(
-                vertices->vertexSz[i0], vertices->vertexSz[i1], vertices->vertexSz[i2]);
+            u_int otz = pc_steady_order(poly, 7,
+                averageZ3(vertices->vertexSz[i0], vertices->vertexSz[i1],
+                    vertices->vertexSz[i2]));
             u_int otOffset = ((flags >> 2) & 3) * 4;
             u_char polyCode = primPolyFT3 | (((flags >> 4) & 1) << 1);
             u_short polyTpage = tpage | (flags & 0x60);
@@ -414,9 +422,10 @@ static u_char* renderFlatOtherBatch(D_800F2458_t* vertices, u_char** polyPtr, u_
             poly += sizeof(FlatTri);
         } else {
             u_int i3 = quad->v3 >> 2;
-            u_int otz = (vertices->vertexSz[i0] + vertices->vertexSz[i1]
-                            + vertices->vertexSz[i2] + vertices->vertexSz[i3])
-                     >> 4;
+            u_int otz = pc_steady_order(poly, 15,
+                (vertices->vertexSz[i0] + vertices->vertexSz[i1]
+                    + vertices->vertexSz[i2] + vertices->vertexSz[i3])
+                    >> 4);
             u_int otOffset = ((flags >> 2) & 3) * 4;
             u_char polyCode = primPolyFT4 | (((flags >> 4) & 1) << 1);
             u_short polyTpage = tpage | (flags & 0x60);
@@ -452,9 +461,10 @@ static u_char* renderGouraudTriBatch(D_800F2458_t* vertices, u_char** polyPtr,
 
         pc_steady_face(i0, i1, i2, i2);
 
-        if (NormalClip(sxy0, sxy1, sxy2) > 0) {
-            u_int otz = averageZ3(
-                vertices->vertexSz[i0], vertices->vertexSz[i1], vertices->vertexSz[i2]);
+        if (pc_steady_front(sxy0, sxy1, sxy2) > 0) {
+            u_int otz = pc_steady_order(tri, 7,
+                averageZ3(vertices->vertexSz[i0], vertices->vertexSz[i1],
+                    vertices->vertexSz[i2]));
 
             if (otz < MAX_OTZ) {
                 CVECTOR c0;
@@ -503,10 +513,11 @@ static u_char* renderGouraudQuadBatch(D_800F2458_t* vertices, u_char** polyPtr,
 
         pc_steady_face(i0, i1, i2, i3);
 
-        if (NormalClip(sxy0, sxy1, sxy2) > 0) {
-            u_int otz = (vertices->vertexSz[i0] + vertices->vertexSz[i1]
-                            + vertices->vertexSz[i2] + vertices->vertexSz[i3])
-                     >> 4;
+        if (pc_steady_front(sxy0, sxy1, sxy2) > 0) {
+            u_int otz = pc_steady_order(quad, 15,
+                (vertices->vertexSz[i0] + vertices->vertexSz[i1]
+                    + vertices->vertexSz[i2] + vertices->vertexSz[i3])
+                    >> 4);
 
             if (otz < MAX_OTZ) {
                 CVECTOR c0;
@@ -559,9 +570,9 @@ static u_char* renderGouraudOtherBatch(D_800F2458_t* vertices, u_char** polyPtr,
         u_long sxy1 = vertices->vertexSxy[i1];
         u_long sxy2 = vertices->vertexSxy[i2];
 
-        pc_steady_face(i0, i1, i2, i2);
+        pc_steady_face(i0, i1, i2, quad->c0.cd == primPolyGT4 ? quad->v3 >> 2 : i2);
 
-        if ((!(flags & 1)) && (NormalClip(sxy0, sxy1, sxy2) <= 0)) {
+        if ((!(flags & 1)) && (pc_steady_front(sxy0, sxy1, sxy2) <= 0)) {
             poly += quad->c1.cd;
 
             // Potential bug in the original, needs investigating.
@@ -576,8 +587,9 @@ static u_char* renderGouraudOtherBatch(D_800F2458_t* vertices, u_char** polyPtr,
 
         if (quad->c0.cd != primPolyGT4) {
             GouraudTri* tri = (GouraudTri*)poly;
-            u_int otz = averageZ3(
-                vertices->vertexSz[i0], vertices->vertexSz[i1], vertices->vertexSz[i2]);
+            u_int otz = pc_steady_order(poly, 7,
+                averageZ3(vertices->vertexSz[i0], vertices->vertexSz[i1],
+                    vertices->vertexSz[i2]));
             u_int otOffset = ((tri->c2.cd >> 2) & 3) * 4;
             CVECTOR c0 = tri->c0;
             CVECTOR c1 = tri->c1;
@@ -613,9 +625,10 @@ static u_char* renderGouraudOtherBatch(D_800F2458_t* vertices, u_char** polyPtr,
             poly += sizeof(GouraudTri);
         } else {
             u_int i3 = quad->v3 >> 2;
-            u_int otz = (vertices->vertexSz[i0] + vertices->vertexSz[i1]
-                            + vertices->vertexSz[i2] + vertices->vertexSz[i3])
-                     >> 4;
+            u_int otz = pc_steady_order(poly, 15,
+                (vertices->vertexSz[i0] + vertices->vertexSz[i1]
+                    + vertices->vertexSz[i2] + vertices->vertexSz[i3])
+                    >> 4);
             u_int otOffset = ((quad->c2.cd >> 2) & 3) * 4;
             CVECTOR c0 = quad->c0;
             CVECTOR c1 = quad->c1;
@@ -1108,8 +1121,11 @@ void func_800B4B14(D_800F4538_t* actor)
             minZ = z2;
         }
 
-        if (NormalClip(sxy0, sxy1, sxy2) <= 0) {
-            u_int otz = ((minZ >> 2) & 0x3FFFFFFF) - 2;
+        if (pc_steady_side(&exact[i0], &exact[i1], &exact[i2],
+                NormalClip(sxy0, sxy1, sxy2)) <= 0) {
+            u_int otz = pc_steady_order_near(&D_800E9AD4[i], &exact[i0], &exact[i1],
+                            &exact[i2], (minZ >> 2) & 0x3FFFFFFF)
+                      - 2;
 
             if (otz < MAX_OTZ) {
                 ShadowPrim* prim = (ShadowPrim*)nextPrim;

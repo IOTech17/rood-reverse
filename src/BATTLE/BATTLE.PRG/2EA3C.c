@@ -20,6 +20,7 @@
 #else
 #define pc_steady_get(out, n)
 #define pc_steady_poly(cmd, a, b, c, d)
+#define pc_steady_side(a, b, c, whole) (whole)
 #define pc_steady_object(m)
 #define pc_steady_joint_use(m)
 #endif
@@ -453,11 +454,12 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
         pc_steady_get(exact, 3);
         area = NormalClip(packSxy(sxy0), packSxy(sxy1), packSxy(sxy2));
 
-        if (area < 0) {
-            if (!(tri->color[0].cd & 1)) {
-                continue;
-            }
+        if (pc_steady_side(&exact[0], &exact[1], &exact[2], area) < 0
+            && !(tri->color[0].cd & 1)) {
+            continue;
+        }
 
+        if (area < 0) {
             area = -area;
         }
 
@@ -614,7 +616,8 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
         projectPoints3(&p0, &p1, &p2, &sxy0, &sxy1, &sxy2, &sz0, &sz1, &sz2);
         pc_steady_get(exact, 3);
         area = NormalClip(packSxy(sxy0), packSxy(sxy1), packSxy(sxy2));
-        visible = (quad->color[0].cd & 1) || (area >= 0);
+        visible = (quad->color[0].cd & 1)
+               || (pc_steady_side(&exact[0], &exact[1], &exact[2], area) >= 0);
 
         projectPoint(&p3, &sxy3, &sz3);
         pc_steady_get(&exact[3], 1);
@@ -626,7 +629,7 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
         if (!visible) {
             area = NormalClip(packSxy(sxy3), packSxy(sxy2), packSxy(sxy1));
 
-            if (area < 0) {
+            if (pc_steady_side(&exact[3], &exact[2], &exact[1], area) < 0) {
                 continue;
             }
         }
@@ -645,6 +648,11 @@ static void func_80097388(SubdivContext* ctx, const MeshHeader* mesh, int vertex
         // Back-facing double-sided quads skip negation and always pass the unsigned >=
         // 512 subdivision check, and quad subdivision depth ignores sz3.
         depthU = maxZ;
+#ifdef PLATFORM_PC
+        if (area < 0 && !(quad->color[0].cd & 1)) {
+            area = 0; /* seen by its exact corners only: as good as no area */
+        }
+#endif
         areaUnsigned = area;
         subdivDepth = subdivLevel - (depthU >> 9);
 

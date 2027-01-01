@@ -69,6 +69,90 @@ void pc_steady_face(unsigned i0, unsigned i1, unsigned i2, unsigned i3)
     }
 }
 
+/* The GTE keeps places within -1024 to 1023: beyond, the two differ widely. */
+static int held(uint32_t sxy)
+{
+    short x = (short)sxy, y = (short)(sxy >> 16);
+    return x <= -0x400 || x >= 0x3FF || y <= -0x400 || y >= 0x3FF;
+}
+
+double pc_steady_side(const PcSteady* a, const PcSteady* b, const PcSteady* c, long whole)
+{
+    if (!pc_steady_shown || held(a->sxy) || held(b->sxy) || held(c->sxy)) {
+        return whole;
+    }
+    return ((double)b->x - a->x) * ((double)c->y - a->y) - ((double)c->x - a->x) * ((double)b->y - a->y);
+}
+
+double pc_steady_clip(int a, int b, int c, uint32_t s0, uint32_t s1, uint32_t s2)
+{
+    long whole = NormalClip(s0, s1, s2);
+    if (face[a].sxy != s0 || face[b].sxy != s1 || face[c].sxy != s2) {
+        return whole;
+    }
+    return pc_steady_side(&face[a], &face[b], &face[c], whole);
+}
+
+double pc_steady_front(uint32_t s0, uint32_t s1, uint32_t s2)
+{
+    double first = pc_steady_clip(0, 1, 2, s0, s1, s2);
+    return first > 0 || !pc_steady_shown ? first : fmax(first, pc_steady_side(&face[1], &face[3], &face[2], -1));
+}
+
+/* Places in the drawing order, by model polygon and who has it. */
+#define ORDERS 16384
+typedef struct {
+    uint32_t polygon, who;
+    int place;
+    long seen; /* the picture */
+} Order;
+
+static PC_HOST Order* orders;
+static PC_HOST uint32_t orderOf; /* who is being drawn */
+
+static unsigned order(const void* polygon, double depth, unsigned whole)
+{
+    uint32_t at = (uint32_t)(uintptr_t)polygon;
+    long now = pc_frames_shown();
+    double exact = depth / 4.0;
+    Order* o;
+    if ((orders == NULL && (orders = calloc(ORDERS, sizeof *orders)) == NULL) || !(fabs(exact - whole) < 3.0)) {
+        return whole;
+    }
+    o = &orders[(at * 31 + orderOf / 4 * 17) % ORDERS];
+    if (o->polygon != at || o->who != orderOf || now - o->seen > 8 || now < o->seen || exact < o->place - 0.5
+        || exact >= o->place + 1.5) {
+        o->place = (int)exact;
+    }
+    o->polygon = at;
+    o->who = orderOf;
+    o->seen = now;
+    return (unsigned)o->place;
+}
+
+unsigned pc_steady_order(const void* polygon, int corners, unsigned whole)
+{
+    double sum = 0;
+    int i, n = 0;
+    if (!pc_steady_shown) {
+        return whole;
+    }
+    for (i = 0; i < 4; ++i) {
+        if (corners >> i & 1) {
+            sum += pc_steady_depth(&face[i]);
+            ++n;
+        }
+    }
+    /* the halves of a split one apart */
+    return order((const char*)polygon + (corners == 15 ? 0 : corners & 3), sum / n, whole);
+}
+
+unsigned pc_steady_order_near(const void* polygon, const PcSteady* a, const PcSteady* b, const PcSteady* c, unsigned whole)
+{
+    return pc_steady_shown ? order(polygon, fmin(fmin(pc_steady_depth(a), pc_steady_depth(b)), pc_steady_depth(c)), whole)
+                           : whole;
+}
+
 void pc_steady_face_poly(const void* cmd, int n, uint32_t s0, uint32_t s1, uint32_t s2, uint32_t s3)
 {
     uint32_t s[4] = { s0, s1, s2, s3 };
@@ -324,6 +408,7 @@ void pc_steady_root(const void* m, const void* camera, const short* position, co
     const Pose* smooth = pose_find(track);
     double s[3], c[3], v[3], at[3], part[3];
     int i;
+    orderOf = (uint32_t)(uintptr_t)position;
     if (joint_find(m) == NULL || !pc_steady_on || scale[0] != scale[1] || scale[0] != scale[2]) {
         return;
     }
