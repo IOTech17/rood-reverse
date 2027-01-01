@@ -1506,7 +1506,11 @@ static void renderTitleMenu(int animState)
  */
 static void renderTitleNo(int x, int y, int titleNo, int dimmed)
 {
+#ifdef PLATFORM_PC
+    char digits[4]; /* what sprintf writes; the PS1 stack has room behind two */
+#else
     char digits[2];
+#endif
     int i;
     POLY_FT4* poly;
 
@@ -1551,7 +1555,11 @@ static void renderTitleNo(int x, int y, int titleNo, int dimmed)
  */
 static void renderEnemyNo(int x, int y, int enemyNo, int dimmed)
 {
+#ifdef PLATFORM_PC
+    char digits[4]; /* what sprintf writes; the PS1 stack has room behind two */
+#else
     char digits[2];
+#endif
     int i;
     POLY_FT4* poly;
 
