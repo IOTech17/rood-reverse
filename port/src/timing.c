@@ -62,12 +62,33 @@ PC_NO_CANARY void pc_timing_flip(void)
 
 void pc_timing_set_blank_hook(void (*hook)(void)) { blankHook = hook; }
 
+static int inPoll;
+
+/* Sound up to now, or to the sound driver's first tick not run yet: what it
+ * plays must start at the tick's own time, not at that of this call. */
+static void make_sound(void)
+{
+    int64_t now = pc_spu_now_ns(), tick = pc_events_next_ns();
+    pc_spu_render_until(tick < now ? tick : now);
+}
+
+void pc_timing_wait_poll(void)
+{
+    if (!inPoll) {
+        inPoll = 1;
+        make_sound();
+        pc_spu_apply_keys();
+        pc_events_poll();
+        make_sound();
+        inPoll = 0;
+    }
+}
+
 /* Runs the per-vblank work for every blank that has elapsed on the host clock.
  * Capped so a long stall (debugger, slow load) does not replay hundreds of
  * callbacks at once. */
 void pc_timing_poll(void)
 {
-    static int inPoll;
     int64_t due = (now_ns() - bootNs) / NTSC_VBLANK_NS;
     int burst = 0;
 
@@ -83,9 +104,9 @@ void pc_timing_poll(void)
     pc_clock_poll_step(); /* deterministic runs: busy-wait loops see time pass */
 
     /* Interrupts not tied to the vblank: DMA completion and root counters.
-     * Audio is rendered up to now first, with the registers as they were,
+     * Audio is rendered first, with the registers as they were,
      * then callbacks run and their key-on/off writes are applied. */
-    pc_spu_render_until(pc_spu_now_ns());
+    make_sound();
     pc_spu_poll();
     pc_spu_apply_keys();
     pc_events_poll();

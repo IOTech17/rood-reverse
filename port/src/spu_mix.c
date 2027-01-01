@@ -671,6 +671,8 @@ void pc_spu_latch(void)
 
 int64_t pc_spu_now_ns(void) { return now_ns(); }
 
+int64_t pc_spu_made_ns(void) { return startNs + samplesDone * 1000000000LL / SAMPLE_RATE; }
+
 void pc_spu_set_irq(int enable, uint32_t addr)
 {
     irqAddr = addr & SPU_RAM_MASK;

@@ -40,6 +40,20 @@ void pc_times_picture(long frame)
     }
 }
 
+void pc_times_audio(int queuedMs, int frames)
+{
+    if (pc_times_on) {
+        fprintf(out, "A %lld %d %d\n", now(CLOCK_MONOTONIC), queuedMs, frames);
+    }
+}
+
+void pc_times_tick(int64_t lateNs)
+{
+    if (pc_times_on) {
+        fprintf(out, "T %lld\n", (long long)lateNs);
+    }
+}
+
 void pc_times_gpu(const int64_t* parts, int batches, int passes)
 {
     fputc('G', out);

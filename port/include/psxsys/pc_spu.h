@@ -22,6 +22,7 @@ void pc_spu_apply_keys(void);
 
 /* Host time now (CLOCK_MONOTONIC, ns). */
 int64_t pc_spu_now_ns(void);
+int64_t pc_spu_made_ns(void); /* the time the sound has been made up to */
 
 /* Both, up to now: used at poll points outside the sound tick. */
 void pc_spu_latch(void);

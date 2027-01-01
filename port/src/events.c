@@ -21,6 +21,7 @@
 #include "pc_events.h"
 #include "pc_platform.h"
 #include "pc_spu.h"
+#include "pc_times.h"
 #include "psx_types.h"
 #include <kernel.h>
 #include <libapi.h>
@@ -215,6 +216,19 @@ int EnterCriticalSection(void) { return 1; }
 
 void ExitCriticalSection(void) {}
 
+int64_t pc_events_next_ns(void)
+{
+    int64_t next = INT64_MAX;
+    for (int e = 0; e < MAX_EVENTS; ++e) {
+        int c = events[e].used && events[e].enabled && events[e].handler != NULL ? counter_index(events[e].desc) : -1;
+        if (c >= 0 && counters[c].running && counters[c].target != 0) {
+            int64_t t = tick_time_ns(c, counters[c].fired + 1);
+            next = t < next ? t : next;
+        }
+    }
+    return next;
+}
+
 void pc_events_poll(void)
 {
     int c, e;
@@ -244,6 +258,7 @@ void pc_events_poll(void)
                      * run it, then apply its key-on/off writes before the
                      * next tick can overwrite them. */
                     pc_spu_render_until(tick_time_ns(c, counters[c].fired));
+                    pc_times_tick(pc_spu_made_ns() - tick_time_ns(c, counters[c].fired));
                     events[e].handler();
                     pc_spu_apply_keys();
                 }

@@ -6,6 +6,8 @@ void pc_timing_init(void);
 /* Runs vblank work (CD interrupts, the game's VSyncCallback) for every blank
  * elapsed on the host clock. Safe to call often from polling loops. */
 void pc_timing_poll(void);
+/* While the game waits: the sound and its driver's ticks only. */
+void pc_timing_wait_poll(void);
 
 /* The vertical blanks so far. */
 long pc_timing_blanks(void);

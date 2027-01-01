@@ -8,17 +8,21 @@
 #include "pc_state.h"
 #include "pc_audio.h"
 #include "pc_platform.h"
+#include "pc_times.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SAMPLE_RATE   44100
-/* Output latency target: the queue is pre-filled to TARGET with silence
- * (and refilled after an underrun), and never grows past MAX: samples that
- * do not fit are dropped, so latency cannot creep up. */
-#define TARGET_QUEUED_MS 50
-#define MAX_QUEUED_MS    150
+/* What waits to be played is the sound's delay behind the picture. It starts
+ * with CUSHION of silence (and again when it ran dry) and never grows past
+ * MAX: after a stall the game makes the sound it missed at once, and what
+ * does not fit is dropped. Within that, steady(): the least of each second is
+ * kept near CUSHION, by playing up to 0.5 % faster or slower. */
+#define CUSHION_MS    25
+#define MAX_QUEUED_MS 70
 #define BYTES_PER_MS     (SAMPLE_RATE * 4 / 1000)
 
 static PC_HOST SDL_AudioStream* stream;
@@ -41,7 +45,7 @@ void pc_audio_flush(void)
 {
     if (stream != NULL) {
         SDL_ClearAudioStream(stream);
-        prefill_silence(TARGET_QUEUED_MS);
+        prefill_silence(CUSHION_MS);
     }
 }
 
@@ -61,7 +65,10 @@ int pc_audio_open(void)
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return 0;
     }
-    prefill_silence(TARGET_QUEUED_MS);
+    prefill_silence(CUSHION_MS);
+    if (SDL_getenv("VS_AUDIO_MUTE") != NULL) { /* QA: the real device's pace, unheard */
+        SDL_SetAudioStreamGain(stream, 0.0f);
+    }
     SDL_ResumeAudioStreamDevice(stream);
     pc_log("audio: %s output", SDL_GetCurrentAudioDriver());
     return 1;
@@ -111,6 +118,22 @@ int pc_audio_dump_open(const char* path)
 
 unsigned long pc_audio_dump_frames(void) { return wavFrames; }
 
+static void steady(int queuedMs, int count)
+{
+    static PC_HOST int least = MAX_QUEUED_MS, pushed;
+    float off;
+    least = queuedMs < least ? queuedMs : least;
+    pushed += count;
+    if (pushed < SAMPLE_RATE) {
+        return;
+    }
+    off = (float)(least - CUSHION_MS) / 5000.0f; /* all of it in 5 s */
+    off = off > 0.005f ? 0.005f : off < -0.005f ? -0.005f : off;
+    SDL_SetAudioStreamFrequencyRatio(stream, abs(least - CUSHION_MS) < 4 ? 1.0f : 1.0f + off);
+    least = MAX_QUEUED_MS;
+    pushed = 0;
+}
+
 void pc_audio_push(const int16_t* frames, int count)
 {
     if (count <= 0 || pc_state_trying) {
@@ -119,9 +142,11 @@ void pc_audio_push(const int16_t* frames, int count)
     if (stream != NULL) {
         int queued = SDL_GetAudioStreamQueued(stream);
         int room;
+        pc_times_audio(queued / BYTES_PER_MS, count);
+        steady(queued / BYTES_PER_MS, count);
         if (queued == 0) {
-            prefill_silence(TARGET_QUEUED_MS); /* underrun: rebuild the cushion */
-            queued = TARGET_QUEUED_MS * BYTES_PER_MS;
+            prefill_silence(CUSHION_MS); /* underrun: rebuild the cushion */
+            queued = CUSHION_MS * BYTES_PER_MS;
         }
         room = (MAX_QUEUED_MS * BYTES_PER_MS - queued) / 4;
         if (room > 0) {
