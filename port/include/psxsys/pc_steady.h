@@ -57,6 +57,20 @@ double pc_steady_front(uint32_t s0, uint32_t s1, uint32_t s2);
 unsigned pc_steady_order(const void* polygon, int corners, unsigned whole);
 /* The same for a polygon of its own, at its nearest corner. */
 unsigned pc_steady_order_near(const void* polygon, const PcSteady* a, const PcSteady* b, const PcSteady* c, unsigned whole);
+/* An effect's sprite, flat and turned around a point just projected from a
+ * matrix m: _at keeps the point with the fraction (4096ths) the game drops, and
+ * the place halfway from the last picture's, velocity before; _poly records
+ * the textured quad w the game built around it, of the sprite's corners xy,
+ * turned and sized by cosine and sine (4096ths) times zoom / (depth / 4). */
+void pc_steady_sprite_at(const void* m, const int position[3], const int velocity[3]);
+void pc_steady_sprite_poly(const uint32_t* w, const short xy[4][2], int cosine, int sine, int zoom);
+/* A particle (rain, a leaf) just projected from now, which was at was in the
+ * last picture: what is drawn at x, y moves with it (--in-between). */
+void pc_steady_particle(const void* m, const short now[3], const short was[3], int x, int y);
+/* One placed on the screen: at x, y now, dx, dy further than in the last picture. */
+void pc_steady_dot(int x, int y, int dx, int dy);
+/* (gte_lib.c) Records the polygon w of the last RotAverage4's points. */
+void pc_steady_average4(const void* w);
 /* (gte.c) How far it is, in the GTE's units. */
 double pc_steady_depth(const PcSteady* p);
 void pc_steady_face_poly(const void* cmd, int n, uint32_t s0, uint32_t s1, uint32_t s2, uint32_t s3);

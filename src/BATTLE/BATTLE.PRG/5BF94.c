@@ -43,6 +43,9 @@
 #include "vs_inline_c.h"
 #include "vs_string.h"
 #include <inline_c.h>
+#ifdef PLATFORM_PC
+#include "pc_steady.h"
+#endif
 #include <memory.h>
 #include <libetc.h>
 #include <libgte.h>
@@ -4978,6 +4981,9 @@ void func_800CDCBC(EffectTrailState* t, int head, int tail)
         p->b2 = p->b3 = (D_800EC2E8[t->config.color].b * tail) / 8;
         addPrim(vs_scratch.depthOt + depth, p);
     }
+#ifdef PLATFORM_PC
+    pc_steady_average4(&p->r0);
+#endif
 }
 
 int func_800CE174(func_800D4910_t* node, u_int mode, int config)

@@ -20,6 +20,9 @@
 #include "src/SLUS_010.40/31724.h"
 #include "vs_inline_c.h"
 #include <inline_c.h>
+#ifdef PLATFORM_PC
+#include "pc_steady.h"
+#endif
 
 typedef struct {
     int unk0;
@@ -225,6 +228,11 @@ void func_800D6E44(func_800D2904_t* node)
         gte_rtps2();
         gte_stsxy2reg(xy);
         gte_stsz3reg(sz);
+#ifdef PLATFORM_PC
+        pc_steady_sprite_at((node->flags & 0x20000) ? &effect->unk1C[node->unk6A[0]].view
+                                                    : &vs_scratch.viewMatrix,
+            &node->motion.position.vx, &node->motion.velocity.vx);
+#endif
 
         flags = *(u_int*)&node->scale;
         sz >>= 2;
@@ -506,6 +514,15 @@ void func_800D6E44(func_800D2904_t* node)
             gte_stir1ir2reg(xy, cos);
 
             poly[8] = (xy & 0xFFFF) + (cos << 16);
+#ifdef PLATFORM_PC
+            {
+                short corners[4][2];
+                memcpy(corners, &texture[-1].x0, sizeof corners);
+                pc_steady_sprite_poly((u_int*)&poly[1], corners,
+                    rcos(node->unk3C.angle) * node->scale / 4,
+                    rsin(node->unk3C.angle) * node->scale / 4, projection);
+            }
+#endif
         }
 
         prim = vs_scratch.nextPrim;

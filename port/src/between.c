@@ -83,7 +83,7 @@ static PC_HOST long picture = 4, drawn;  /* being projected; that of the command
 static PC_HOST View views[4];
 static PC_HOST uint32_t used, group, groupFixed; /* group: a slot */
 static PC_HOST Entry* entry;
-static PC_HOST int dirty, keysNow, placeCount;
+static PC_HOST int dirty, keysNow, placeCount, around; /* around: points, with an effect's matrix */
 static PC_HOST int32_t lastRegs[11];
 
 static int tables(void)
@@ -114,7 +114,19 @@ static uint32_t slot_of(uint32_t at)
 void pc_between_use(const void* m)
 {
     used = (uint32_t)(uintptr_t)m;
+    around = 0;
     dirty = 1;
+}
+
+void pc_between_effect(const void* m)
+{
+    uint32_t at = (uint32_t)(uintptr_t)m;
+    at = at - 0x80000000u < 0x200000u ? at : 0; /* allocated by the game */
+    if (at != used) {
+        used = at;
+        dirty = 1;
+    }
+    around = at != 0;
 }
 
 void pc_between_group(const void* bones) { groupFixed = (uint32_t)(uintptr_t)bones; }
@@ -215,6 +227,12 @@ static void place(const int32_t* reg, float h)
     const View *v = view_of(picture), *was = view_of(picture - 1);
     uint32_t key = used;
     entry = NULL;
+    if (around) {
+        const MATRIX* m = (const MATRIX*)(uintptr_t)used;
+        if (memcmp(reg, m->m, sizeof m->m) != 0 || memcmp(reg + 5, m->t, 3 * sizeof *reg) != 0) {
+            key = 0; /* another one since */
+        }
+    }
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 4; ++c) {
             now.m[r][c] = c == 3 ? pc_steady_move[r] : 0;
@@ -351,12 +369,21 @@ void pc_between_point(const int32_t* rotation, const int32_t* screen, int h, dou
     if (checking > 0) {
         check_point(entry, v, screen[0] / 65536.0, screen[1] / 65536.0, wide, out->from);
     }
-    if (used == 0) { /* something built around points: its packets have no records */
-        Point* p = &t->points[(sxy * 2654435761u) >> 19];
-        p->sxy = sxy;
-        p->picture = picture;
-        p->at = *out;
+    if (used == 0 || around) { /* something built around points: its packets have no records */
+        pc_between_point_at(sxy, out);
     }
+}
+
+void pc_between_point_at(uint32_t sxy, const PcBetween* at)
+{
+    Point* p;
+    if (!tables()) {
+        return;
+    }
+    p = &t->points[(sxy * 2654435761u) >> 19];
+    p->sxy = sxy;
+    p->picture = picture;
+    p->at = *at;
 }
 
 /* What a HUD part moved by: nearly all of it, and not far; else it is a new one. */

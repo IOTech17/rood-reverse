@@ -28,10 +28,16 @@ typedef struct {
  * jump together. */
 void pc_between_use(const void* m);
 void pc_between_view(const void* m);
+/* gte_lib.c, steady.c: the matrix set by an effect, which draws around points:
+ * its own (it is kept as long as the effect) or the camera's. */
+void pc_between_effect(const void* m);
 void pc_between_group(const void* bones);
 /* gte.c: m: view from v, 3 x 4, exact; the corner at v, projected to sxy. */
 void pc_between_point(const int32_t* rotation, const int32_t* screen, int h, double zoom, double wide, const int32_t v[3],
     uint32_t sxy, PcBetween* out);
+
+/* steady.c: a point of what is built around points, shown at sxy. */
+void pc_between_point_at(uint32_t sxy, const PcBetween* at);
 
 /* gpu.c: the corners of a command without records (x, y of the packet), n of
  * them, 1 for a rectangle. part: the HUD part it belongs to + 1, 0 none. key:

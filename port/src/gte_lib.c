@@ -4,6 +4,8 @@
  * rotation matrix, which later GTE macros may rely on.
  */
 #include "pc_gte.h"
+#include "pc_platform.h"
+#include "pc_steady.h"
 #include "psx_types.h"
 #include <libgte.h>
 
@@ -42,7 +44,11 @@ void SetFarColor(long rfc, long gfc, long bfc)
 
 void SetRotMatrix(MATRIX* m) { gte_SetRotMatrix(m); }
 
-void SetTransMatrix(MATRIX* m) { gte_SetTransMatrix(m); }
+void SetTransMatrix(MATRIX* m)
+{
+    gte_SetTransMatrix(m);
+    pc_between_effect(m);
+}
 
 MATRIX* TransMatrix(MATRIX* m, VECTOR* v)
 {
@@ -154,6 +160,8 @@ long RotTransPers(SVECTOR* v0, long* sxy, long* p, long* flag)
     return (long)(pc_gte_mfc2(19) >> 2);
 }
 
+static PC_HOST PcSteady average4[4];
+
 /* Projects four vertices and returns the averaged Z (ordering table index). */
 long RotAverage4(SVECTOR* v0, SVECTOR* v1, SVECTOR* v2, SVECTOR* v3, long* sxy0, long* sxy1,
     long* sxy2, long* sxy3, long* p, long* flag)
@@ -163,13 +171,20 @@ long RotAverage4(SVECTOR* v0, SVECTOR* v1, SVECTOR* v2, SVECTOR* v3, long* sxy0,
     if (sxy0 != NULL) *sxy0 = (long)pc_gte_mfc2(12);
     if (sxy1 != NULL) *sxy1 = (long)pc_gte_mfc2(13);
     if (sxy2 != NULL) *sxy2 = (long)pc_gte_mfc2(14);
+    pc_steady_get(average4, 3);
     gte_ldv0(v3);
     pc_gte_rtps(1, 0);
+    pc_steady_get(&average4[3], 1);
     if (sxy3 != NULL) *sxy3 = (long)pc_gte_mfc2(14);
     if (p != NULL) *p = (long)(int32_t)pc_gte_mfc2(8);
     if (flag != NULL) *flag = 0;
     pc_gte_avsz4();
     return (long)pc_gte_mfc2(7);
+}
+
+void pc_steady_average4(const void* w)
+{
+    pc_steady_poly(w, &average4[0], &average4[1], &average4[2], &average4[3]);
 }
 
 long RotTransPers4(SVECTOR* v0, SVECTOR* v1, SVECTOR* v2, SVECTOR* v3, long* sxy0, long* sxy1,

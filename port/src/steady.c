@@ -2,6 +2,7 @@
  * neither holds it nor needs it (polygons built before a load are drawn as
  * on the PS1, for one frame). */
 #include "pc_gpu_gl.h"
+#include "pc_gte.h"
 #include "pc_platform.h"
 #include "pc_steady.h"
 
@@ -170,6 +171,101 @@ void pc_steady_face_poly(const void* cmd, int n, uint32_t s0, uint32_t s1, uint3
         v[i] = &face[(i + k) & 3];
     }
     pc_steady_poly(cmd, v[0], v[1], v[2], v[3]);
+}
+
+static PC_HOST PcSteady spriteAt;
+static PC_HOST float spriteMid[2]; /* --in-between: halfway from it */
+
+/* The point just projected, moved by v (4096ths); the registers stay the same. */
+static void sprite_moved(const MATRIX* view, const double v[3], PcSteady* out)
+{
+    float shift[3];
+    int i;
+    memcpy(shift, pc_steady_shift, sizeof shift);
+    for (i = 0; i < 3; ++i) {
+        pc_steady_shift[i] += (float)((view->m[i][0] * v[0] + view->m[i][1] * v[1] + view->m[i][2] * v[2])
+            / (4096.0 * 4096.0));
+    }
+    pc_gte_rtps(1, 0);
+    pc_steady_get(out, 1);
+    memcpy(pc_steady_shift, shift, sizeof shift);
+}
+
+void pc_steady_sprite_at(const void* m, const int position[3], const int velocity[3])
+{
+    double now[3], before[3];
+    PcSteady whole, halfway;
+    int i;
+    if (!pc_steady_on) {
+        return;
+    }
+    if (pc_between_on) {
+        pc_between_effect(m);
+        pc_gte_rtps(1, 0);
+    }
+    pc_steady_get(&whole, 1);
+    for (i = 0; i < 3; ++i) {
+        now[i] = position[i] & 0xFFF;
+        before[i] = now[i] - velocity[i] * 0.5;
+    }
+    sprite_moved(m, before, &halfway);
+    sprite_moved(m, now, &spriteAt);
+    spriteAt.mid = whole.mid;
+    spriteMid[0] = whole.mid.x - whole.x + halfway.x - spriteAt.x;
+    spriteMid[1] = whole.mid.y - whole.y + halfway.y - spriteAt.y;
+}
+
+void pc_steady_particle(const void* m, const short now[3], const short was[3], int x, int y)
+{
+    const double back[3] = { (was[0] - now[0]) * 2048.0, (was[1] - now[1]) * 2048.0, (was[2] - now[2]) * 2048.0 };
+    PcSteady whole, halfway;
+    PcBetween mid;
+    if (!pc_steady_on || !pc_between_on) {
+        return;
+    }
+    pc_steady_get(&whole, 1);
+    sprite_moved(m, back, &halfway);
+    mid = whole.mid;
+    mid.x += halfway.x - whole.x + (float)(x - (short)whole.sxy);
+    mid.y += halfway.y - whole.y + (float)(y - (short)(whole.sxy >> 16));
+    pc_between_point_at((uint32_t)(uint16_t)y << 16 | (uint16_t)x, &mid);
+}
+
+void pc_steady_dot(int x, int y, int dx, int dy)
+{
+    PcBetween mid = { (float)x - (float)dx * 0.5f, (float)y - (float)dy * 0.5f, 1.0f, PC_BETWEEN_ALWAYS };
+    if (!pc_steady_on || !pc_between_on) {
+        return;
+    }
+    if (abs(dx) > 64 || abs(dy) > 64) { /* come back at the other side */
+        mid.x = (float)x;
+        mid.y = (float)y;
+    }
+    pc_between_point_at((uint32_t)(uint16_t)y << 16 | (uint16_t)x, &mid);
+}
+
+void pc_steady_sprite_poly(const uint32_t* w, const short xy[4][2], int cosine, int sine, int zoom)
+{
+    double size;
+    PcSteady v[4];
+    int i;
+    if (!pc_steady_on) {
+        return;
+    }
+    size = zoom / (pc_steady_depth(&spriteAt) / 4.0) / 4096.0 / 4096.0;
+    for (i = 0; i < 4; ++i) {
+        uint32_t sxy = w[1 + 2 * i];
+        v[i] = spriteAt;
+        v[i].sxy = sxy;
+        v[i].x += (float)((xy[i][0] * (double)cosine - xy[i][1] * (double)sine) * size);
+        v[i].y += (float)((xy[i][0] * (double)sine + xy[i][1] * (double)cosine) * size);
+        if (held(sxy) || fabs(v[i].x - (short)sxy) > 16.0 || fabs(v[i].y - (short)(sxy >> 16)) > 16.0) {
+            return;
+        }
+        v[i].mid.x = v[i].x + spriteMid[0];
+        v[i].mid.y = v[i].y + spriteMid[1];
+    }
+    pc_steady_poly(w, &v[0], &v[1], &v[2], &v[3]);
 }
 
 int pc_steady_find(const uint32_t* cmd, int n, const uint32_t* xy, PcSteady* out)

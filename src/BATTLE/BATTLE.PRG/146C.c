@@ -329,6 +329,9 @@ void pc_steady_view(const void* m, const int* position, const int* lookAt, int r
     int scale); /* port/include/psxsys/pc_steady.h */
 void pc_steady_sky_scroll(int x, int y, int yaw, int pitch, int turnX, int turnY,
     int offsetX, int offsetY);
+void pc_steady_particle(const void* m, const short* now, const short* was, int x, int y);
+void pc_steady_dot(int x, int y, int dx, int dy);
+void pc_steady_average4(const void* w);
 void pc_steady_orbit(const int* at, const int* from, int yaw, int pitch, int distance);
 int pc_mod_size(unsigned int lba);                           /* port/include/psxsys/pc_mods.h */
 int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
@@ -18058,6 +18061,9 @@ void func_8008F440(void)
     SetTransMatrix(&VS_SCRATCH->viewMatrix);
     particle = D_800F1DD4;
     for (i = 0; i < D_800F1DC0; ++i, ++particle) {
+#ifdef PLATFORM_PC
+        SVECTOR was = particle->position;
+#endif
         if (particle->unkC == 0) {
             if (D_800F1BA4 == 0) {
                 for (j = 0; j < (vs_gametime_vblanksPerFrame >> 1); ++j) {
@@ -18072,6 +18078,10 @@ void func_8008F440(void)
             line = VS_SCRATCH->nextPrim;
             depth =
                 RotTransPers(&particle->position, (long*)&line->x0, &projection, &flags);
+#ifdef PLATFORM_PC
+            pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+                line->x0, line->y0);
+#endif
             if ((line->x0 >= -639) && (line->x0 < 960) && (depth < 2048)) {
                 if ((line->y0 > 0) && (line->y0 < 240) && (line->x0 > 0)
                     && (line->x0 < 320) && (depth > 4)) {
@@ -18079,6 +18089,10 @@ void func_8008F440(void)
                         particle->position.vy - D_800F1D98[1],
                         particle->position.vz - D_800F1D98[2]);
                     RotTransPers(&vertices[0], (long*)&line->x1, &projection, &flags);
+#ifdef PLATFORM_PC
+                    pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+                        line->x1, line->y1);
+#endif
                     setLineG2(line);
                     setSemiTrans(line, 1);
                     setRGB0(line, 96, 96, 128);
@@ -18132,6 +18146,9 @@ void func_8008F440(void)
                 setRGB0(splash, 128, 128, 128);
                 setTPage(splash, 0, 3, 64, 256);
                 setClut(splash, 1008, 226);
+#ifdef PLATFORM_PC
+                pc_steady_average4(&splash->r0);
+#endif
                 AddPrim(VS_SCRATCH->depthOt + depth, splash++);
                 VS_SCRATCH->nextPrim = splash;
                 if (D_800F1BA4 == 0) {
@@ -18185,6 +18202,9 @@ void func_8008FAC8(void)
     SetTransMatrix(&VS_SCRATCH->viewMatrix);
     particle = D_800F1DD4;
     for (i = 0; i < D_800F1DC0; ++i, ++particle) {
+#ifdef PLATFORM_PC
+        SVECTOR was = particle->position;
+#endif
         if (particle->unkC != 0) {
             continue;
         }
@@ -18200,15 +18220,29 @@ void func_8008FAC8(void)
             || (depth <= 64) || (depth >= 2048)) {
             continue;
         }
+#ifdef PLATFORM_PC
+        pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+            prim->x1, prim->y1);
+#endif
         particle->position.vy += 192;
         depth = RotTransPers(&particle->position, (long*)&prim->x2, &dx, &dy);
         particle->position.vy -= 192;
+#ifdef PLATFORM_PC
+        pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+            prim->x2, prim->y2);
+#endif
         dx = (prim->x2 - prim->x1) / 32;
         dy = (prim->y2 - prim->y1) / 32;
         prim->x0 = prim->x1 + dx + dy;
         prim->y0 = prim->y1 + dy - dx;
         prim->x3 = prim->x1 + dx - dy;
         prim->y3 = dx + (prim->y1 + dy);
+#ifdef PLATFORM_PC
+        pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+            prim->x0, prim->y0);
+        pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+            prim->x3, prim->y3);
+#endif
         setPolyG4(prim);
         setSemiTrans(prim, 1);
         setRGB1(prim, 192, 64, 64);
@@ -18238,6 +18272,9 @@ void func_8008FDC4(void)
     SetTransMatrix(&VS_SCRATCH->viewMatrix);
     particle = D_800F1DD4;
     for (i = 0; i < D_800F1DC0; ++i, ++particle) {
+#ifdef PLATFORM_PC
+        SVECTOR was = particle->position;
+#endif
         if (particle->unkC == 0) {
             if (D_800F1BA4 == 0) {
                 for (j = 0; j < (vs_gametime_vblanksPerFrame >> 1); ++j) {
@@ -18277,6 +18314,10 @@ void func_8008FDC4(void)
                 if (depth > 4) {
                     x = prim->x0;
                     y = prim->y0;
+#ifdef PLATFORM_PC
+                    pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+                        x, y);
+#endif
                     if ((y > 0) && (y < 240) && (x > 0) && (x < 320)) {
                         setTile(prim);
                         setSemiTrans(prim, 1);
@@ -18295,6 +18336,10 @@ void func_8008FDC4(void)
                         && (projection < 320) && (depth > 4)) {
                         setTile(prim);
                         setXY0(prim, projection, flags);
+#ifdef PLATFORM_PC
+                        pc_steady_particle(&VS_SCRATCH->viewMatrix, &particle->position.vx, &was.vx,
+                            projection, flags);
+#endif
                         setSemiTrans(prim, 1);
                         if ((i & 1) == 0) {
                             setWH(prim, 2, 2);
@@ -18368,6 +18413,10 @@ void func_80090434(void)
     int brightness;
     int fade;
     int j;
+#ifdef PLATFORM_PC
+    int dx;
+    int dy;
+#endif
 
     SetRotMatrix(&VS_SCRATCH->viewMatrix);
     SetTransMatrix(&VS_SCRATCH->viewMatrix);
@@ -18427,6 +18476,10 @@ void func_80090434(void)
           + 160;
         y = ((particle->position.vy - 120) << 12) / ((particle->position.vz << 2) + 3072)
           + 120;
+#ifdef PLATFORM_PC
+        dx = D_800F1BA4 == 0 ? x - particle->unk8 : 0;
+        dy = D_800F1BA4 == 0 ? y - particle->unkA : 0;
+#endif
         brightness = (255 - particle->position.vz) / 4;
         fade = D_800F1DC7 - 32;
         color = brightness - fade;
@@ -18436,6 +18489,9 @@ void func_80090434(void)
         if ((x < 320u) && (y < 240u)) {
             setTile(prim);
             setXY0(prim, x, y);
+#ifdef PLATFORM_PC
+            pc_steady_dot(x, y, dx, dy);
+#endif
             setSemiTrans(prim, 1);
             if (flags & 1) {
                 setWH(prim, 2, 2);
@@ -18449,6 +18505,9 @@ void func_80090434(void)
         if (((u_short)particle->unk8 < 320) && ((u_short)particle->unkA < 240)) {
             setTile(prim);
             setXY0(prim, particle->unk8, particle->unkA);
+#ifdef PLATFORM_PC
+            pc_steady_dot(particle->unk8, particle->unkA, dx, dy);
+#endif
             setSemiTrans(prim, 1);
             color >>= 1;
             if (flags & 1) {
@@ -18461,6 +18520,9 @@ void func_80090434(void)
             cursor += sizeof(TILE);
             setTile(prim);
             setXY0(prim, x - ((x - particle->unk8) * 2), y - ((y - particle->unkA) * 2));
+#ifdef PLATFORM_PC
+            pc_steady_dot(prim->x0, prim->y0, dx, dy);
+#endif
             setSemiTrans(prim, 1);
             color >>= 1;
             if (flags & 1) {
