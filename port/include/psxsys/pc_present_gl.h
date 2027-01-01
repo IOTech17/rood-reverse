@@ -9,7 +9,8 @@ int pc_present_gl_init(void);
  * two of them (pc_between.h). */
 void pc_present_gl_which(int which);
 /* The game picture (8-bit RGB, w x h) for the next draws. */
-void pc_present_gl_upload(const uint8_t* rgb, int w, int h);
+/* smooth: its pixels are not to be seen as squares when it is enlarged. */
+void pc_present_gl_upload(const uint8_t* rgb, int w, int h, int smooth);
 /* The picture from a framebuffer's rectangle (the GL renderer's target). */
 void pc_present_gl_from_fbo(unsigned fbo, int x, int y, int w, int h);
 /* Clears the window, then draws the picture into its 4:3 area. */

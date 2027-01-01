@@ -16,6 +16,7 @@
 #include "pc_editor.h"
 #include "pc_gl.h"
 #include "pc_mods.h"
+#include "pc_movie.h"
 #include "pc_gpu.h"
 #include "pc_gpu_backend.h"
 #include "pc_gpu_gl.h"
@@ -44,6 +45,7 @@ static PC_HOST SDL_Window* window;
 static PC_HOST SDL_Renderer* renderer;
 static PC_HOST SDL_Texture* texture;
 static PC_HOST int texW, texH;
+static PC_HOST int textureSmooth, movieShown; /* show_picture, show_movie */
 /* Sharp-bilinear scaling: the game picture is first enlarged by a whole
  * factor with nearest-neighbour (every PS1 pixel the same size, edges
  * crisp), then only the remaining fractional step to the window size is
@@ -826,6 +828,61 @@ void pc_window_between(void)
     vkPicture = real;
 }
 
+/* An RGB picture as the next one shown. */
+static int show_picture(const uint8_t* picture, int w, int h, int smooth)
+{
+    if (glContext != NULL) {
+        pc_present_gl_upload(picture, w, h, smooth);
+        return 1;
+    }
+    vkPicture = NULL;
+    if (texture == NULL || w != texture->w || h != texture->h) {
+        SDL_DestroyTexture(texture);
+        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
+        if (texture == NULL) {
+            pc_log("window: cannot create a %dx%d texture: %s", w, h, SDL_GetError());
+            return 0;
+        }
+    }
+    SDL_SetTextureScaleMode(texture, smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+    textureSmooth = smooth;
+    SDL_UpdateTexture(texture, NULL, picture, w * 3);
+    return 1;
+}
+
+/* --clean-movies: the 24-bit picture cleaned, near the window's size. A movie
+ * changes 15 times a second: the same picture again is not done twice. */
+static int show_movie(void)
+{
+    static PC_HOST uint8_t* last;
+    static PC_HOST int lastSize, lastK;
+    int w = 0, h = 0, winW = 0, winH = 0, x, y, outW = 0, outH = 0, k;
+    const uint8_t* clean;
+    if (!pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h)) {
+        return 0;
+    }
+    SDL_GetWindowSizeInPixels(window, &winW, &winH);
+    pc_picture_area(winW, winH, &x, &y, &outW, &outH);
+    k = SDL_clamp((outH + h - 1) / h, 2, PC_MOVIE_MAX);
+    if (last == NULL || k != lastK || lastSize != w * h * 3 || !movieShown || SDL_memcmp(last, rgb, (size_t)lastSize) != 0) {
+        clean = pc_movie_clean(rgb, w, h, k);
+        if (clean == NULL || !show_picture(clean, (w & ~1) * k, (h & ~1) * k, 1)) {
+            return 0;
+        }
+        lastK = k;
+        lastSize = w * h * 3;
+        if (last == NULL) {
+            last = malloc(PC_VRAM_W * PC_VRAM_H * 3);
+        }
+        if (last != NULL) {
+            SDL_memcpy(last, rgb, (size_t)lastSize);
+        }
+    }
+    texW = w;
+    texH = h;
+    return 1;
+}
+
 PC_NO_CANARY void pc_window_picture(void)
 {
     int w = texW, h = texH;
@@ -836,6 +893,11 @@ PC_NO_CANARY void pc_window_picture(void)
         pc_times_picture(pc_frames_shown());
     }
     int fresh;
+    movieShown = pc_movie_on && pc_display.enabled && pc_display.rgb24 && show_movie();
+    if (movieShown) {
+        show_frame(texW, texH, 0);
+        goto shown;
+    }
     /* (With --vulkan a 24-bit movie is shown from the software GPU's
      * picture below: the same pixels.) */
     if (glContext != NULL && pc_gpu_gl_on && pc_display.enabled && pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
@@ -878,25 +940,12 @@ PC_NO_CANARY void pc_window_picture(void)
         }
     }
     fresh = pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0;
-    if (fresh && glContext != NULL) {
-        pc_present_gl_upload(rgb, w, h);
+    if (fresh && !show_picture(rgb, w, h, 0)) {
+        return;
+    }
+    if (fresh) {
         texW = w;
         texH = h;
-    } else if (fresh) {
-        vkPicture = NULL;
-        if (texture == NULL || w != texture->w || h != texture->h) {
-            SDL_DestroyTexture(texture);
-            texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24,
-                SDL_TEXTUREACCESS_STREAMING, w, h);
-            if (texture == NULL) {
-                pc_log("window: cannot create a %dx%d texture: %s", w, h, SDL_GetError());
-                return;
-            }
-            SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
-        }
-        texW = w;
-        texH = h;
-        SDL_UpdateTexture(texture, NULL, rgb, w * 3);
     }
     show_frame(w, h, 0);
 shown:
@@ -963,7 +1012,7 @@ static void draw_sharp(SDL_Texture* picture)
     ky = (outH + h - 1) / h;
     k = kx > ky ? kx : ky;
     if (k < 1) k = 1;
-    if (picture == vkPicture && (w > outW || h > outH)) { /* --scale above the window's size: smoothed down */
+    if (picture == vkPicture ? w > outW || h > outH : textureSmooth) { /* --scale above the window's size: smoothed down */
         SDL_SetTextureScaleMode(picture, SDL_SCALEMODE_LINEAR);
         SDL_RenderTexture(renderer, picture, NULL, &area);
         return;

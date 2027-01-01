@@ -28,6 +28,7 @@ typedef struct PcSettings {
     int steadyTextures;
     int inBetween;
     int smoothText;
+    int cleanMovies;
     int ps1Colours;
     int dither;
     int aspectW, aspectH;

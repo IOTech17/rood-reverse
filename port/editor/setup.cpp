@@ -367,6 +367,8 @@ void picture_step()
         "The game itself runs as before.");
     check("Smooth text", &settings->smoothText,
         "Letters, text boxes and lines at the picture's resolution. Not at 1x or with PS1 colours.");
+    check("Clean movies", &settings->cleanMovies,
+        "The movies without the blocks and ripples of their compression, enlarged smoothly.");
     check("PS1 colours", &settings->ps1Colours, "The console's 32 shades per colour, with visible steps. Off: smooth shades.");
     ImGui::EndDisabled();
 

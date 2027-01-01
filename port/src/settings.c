@@ -188,6 +188,9 @@ int pc_settings_set(PcSettings* s, const char* key, const char* v)
     if (strcmp(key, "smooth_text") == 0) {
         return set_flag(&s->smoothText, v);
     }
+    if (strcmp(key, "clean_movies") == 0) {
+        return set_flag(&s->cleanMovies, v);
+    }
     if (strcmp(key, "ps1_colours") == 0) {
         return set_flag(&s->ps1Colours, v);
     }
@@ -304,12 +307,12 @@ int pc_settings_save(const PcSettings* s)
 #define FLAG(v) ((v) ? "on" : "off")
     fprintf(f, "# Vagrant Story PC port. Change these with the setup window (--setup) or by hand.\n"
         "disc = %s\nrenderer = %s\nscale = %d\nantialias = %d\ntexture_filter = %s\nanisotropy = %d\n"
-        "steady_textures = %s\nin_between = %s\nsmooth_text = %s\nps1_colours = %s\n"
+        "steady_textures = %s\nin_between = %s\nsmooth_text = %s\nclean_movies = %s\nps1_colours = %s\n"
         "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\nfast_loading = %s\n"
         "sticks = %s\nstick_dead_zone = %d\ncamera_speed = %d\ninvert_camera_x = %s\ninvert_camera_y = %s\n"
         "texture_pack = %s\nmod = %s\n",
         s->disc, rendererNames[s->renderer], s->scale, s->antialias, filterNames[s->textureFilter], s->anisotropy,
-        FLAG(s->steadyTextures), FLAG(s->inBetween), FLAG(s->smoothText), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), FLAG(s->fastLoading),
+        FLAG(s->steadyTextures), FLAG(s->inBetween), FLAG(s->smoothText), FLAG(s->cleanMovies), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), FLAG(s->fastLoading),
         stickNames[s->sticks], s->deadZone, s->cameraSpeed, FLAG(s->invertX), FLAG(s->invertY), s->texturePack, s->mod);
     for (i = 0; i < PC_BUTTONS; ++i) {
         fprintf(f, "key_%s = %s\npad_%s = %s\n", buttons[i].name, button_value(0, s->keys[i]), buttons[i].name,

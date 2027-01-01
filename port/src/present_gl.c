@@ -17,7 +17,7 @@ static PC_HOST GLuint program, vao, gameTexs[2], upTex, upFbo, gameFbo;
 #define gameTex gameTexs[which]
 #define gameW gameWs[which]
 #define gameH gameHs[which]
-static PC_HOST int which, gameWs[2], gameHs[2], upW, upH;
+static PC_HOST int which, gameWs[2], gameHs[2], upW, upH, gameSmooth;
 static PC_HOST GLint uSource, uToTarget;
 
 static const char* const vertexSrc =
@@ -65,8 +65,9 @@ int pc_present_gl_init(void)
 
 void pc_present_gl_which(int w) { which = w; }
 
-void pc_present_gl_upload(const uint8_t* rgb, int w, int h)
+void pc_present_gl_upload(const uint8_t* rgb, int w, int h, int smooth)
 {
+    gameSmooth = smooth;
     gl_BindTexture(GL_TEXTURE_2D, gameTex);
     gl_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     if (w != gameW || h != gameH) {
@@ -83,6 +84,7 @@ void pc_present_gl_from_fbo(unsigned fbo, int x, int y, int w, int h)
     if (w <= 0 || h <= 0) {
         return;
     }
+    gameSmooth = 0;
     if (gameFbo == 0) {
         gl_GenFramebuffers(1, &gameFbo);
     }
@@ -157,7 +159,7 @@ void pc_present_gl_draw(int winW, int winH)
         gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); /* the editor: level 0 only */
         return;
     }
-    if (k <= 1) {
+    if (k <= 1 || gameSmooth) {
         blit(gameTex, GL_LINEAR, x, y, outW, outH, 0);
         return;
     }

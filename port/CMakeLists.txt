@@ -186,6 +186,8 @@ target_compile_options(vagrantstory PRIVATE -std=gnu11 -Wall -Wextra
 # Optimised in Debug builds too (the AppImage is one): the game's code stays
 # at -O0 there, this layer is most of the processor's work.
 target_compile_options(vagrantstory PRIVATE $<$<CONFIG:Debug>:-O2>)
+# A million pixels per movie picture: 370 ms on the x87, 17 ms with SSE.
+set_source_files_properties(src/movie.c PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;$<$<BOOL:${VS_PORT_M32}>:-msse2;-mfpmath=sse>")
 if(NOT VS_PORT_M32)
     # The PsyQ types it shares with the game keep their 32-bit `long`.
     set_target_properties(vagrantstory PROPERTIES C_COMPILER_LAUNCHER "${VS_HOST_LAUNCHER}")

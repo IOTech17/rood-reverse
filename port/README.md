@@ -46,6 +46,7 @@ opens at the next start with software drawing chosen.
 | `steady_textures` | `on`, `off`: textures follow the 3D surfaces exactly, without bending or shaking | `--steady-textures` |
 | `in_between` | `on`, `off`: 60 pictures a second; each second one is drawn halfway between two of the game's 30 (OpenGL and Vulkan) | `--in-between` |
 | `smooth_text` | `on`, `off`: letters, text boxes, lines and the HP, MP and RISK display at the picture's resolution (above 1x, without PS1 colours) | `--smooth-text` |
+| `clean_movies` | `on`, `off`: the movies without the blocks and ripples of their compression, enlarged smoothly | `--clean-movies` |
 | `ps1_colours` | `on`, `off` | `--ps1-colours` |
 | `dither` | `on`, `off` (software only) | `--dither` |
 | `aspect` | `4:3` to `4:1` | `--aspect` |

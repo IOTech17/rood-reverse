@@ -10,6 +10,7 @@
 #include "pc_gpu_gl.h"
 #include "pc_hud.h"
 #include "pc_letters.h"
+#include "pc_movie.h"
 #include "pc_gte.h"
 #include "pc_pad.h"
 #include "pc_platform.h"
@@ -281,6 +282,7 @@ static void usage(const char* argv0)
         "  --in-between       a picture between every two of the game's: 60 a second\n"
         "  --smooth-text      letters, text boxes and lines at the picture's resolution\n"
         "                     (with --gl or --vulkan, above --scale 1)\n"
+        "  --clean-movies     the movies without blocks and ripples, enlarged smoothly\n"
         "  --aspect W:H       picture shape, e.g. 16:9 (3D shows more of the world; default 4:3)\n"
         "  --hud-4-3          with --aspect and --gl: the HUD, menus, text boxes, the title\n"
         "                     and movies keep their 4:3 shape\n"
@@ -755,6 +757,7 @@ static void apply_settings(const PcSettings* s)
     pc_steady_shown = s->steadyTextures;
     pc_between_on = s->inBetween;
     pc_letters_on = s->smoothText;
+    pc_movie_on = s->cleanMovies;
     pc_gpu_dither_enabled = s->dither;
     pc_aspect_w = s->aspectW;
     pc_aspect_h = s->aspectH;
@@ -939,6 +942,8 @@ int main(int argc, char** argv)
             pc_between_on = 1;
         } else if (strcmp(argv[i], "--smooth-text") == 0) {
             pc_letters_on = 1;
+        } else if (strcmp(argv[i], "--clean-movies") == 0) {
+            pc_movie_on = 1;
         } else if (strcmp(argv[i], "--fast-loading") == 0) {
             pc_cd_fast = 1;
         } else if (strcmp(argv[i], "--hud-4-3") == 0) {

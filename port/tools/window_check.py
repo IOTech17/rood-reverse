@@ -2,8 +2,9 @@
 """What the window shows, checked off screen with the hardware renderers:
 the game's picture reaches the window's edges whatever its size, a fade to
 black leaves no line lit, in-between pictures leave still backdrops alone, the
-room's depth hides what is behind its walls and nothing else, and the letters
-of --smooth-text are ready before the first speech bubble.
+room's depth hides what is behind its walls and nothing else, --clean-movies
+smooths a movie, and the letters of --smooth-text are ready before the first
+speech bubble.
 
   window_check.py EXE OUT     (about a minute; EXE's disc as usual)
 """
@@ -107,6 +108,15 @@ def main():
                 last, mid = g, None
         bad += moved > 0
         print("ok  " if not moved else "BAD ", renderer, "backdrop:", moved, "in-between pictures with a tile out of place")
+    film = {}
+    for name, args in (("plain", ["--vulkan"]), ("vulkan", ["--vulkan", "--clean-movies"]), ("gl", ["--gl", "--clean-movies"])):
+        film[name] = run("film", args + ["--press", PRESS, "--max-frames", "1151"], {"VS_WINDOW_SEQ": "1150-1150:@"})[0][2].astype(np.int16)
+    steps = {k: int((abs(np.diff(v, axis=1)).max(2) > 12).sum()) for k, v in film.items()}
+    far = float(abs(film["vulkan"] - film["plain"]).mean())
+    apart = float(abs(film["vulkan"] - film["gl"]).mean())
+    good = steps["vulkan"] < 0.7 * steps["plain"] and far < 8 and apart < 1
+    bad += not good
+    print("ok  " if good else "BAD ", f"clean movies: {steps['vulkan']} hard steps of {steps['plain']}, {far:.1f} from the plain picture, renderers {apart:.2f} apart")
     run("text", ["--vulkan", "--press", PRESS, "--smooth-text", "--max-frames", "3100"] + SKY)
     waits = open(os.path.join(OUT, "text", "log")).read().count("waits for the font")
     bad += waits > 0
