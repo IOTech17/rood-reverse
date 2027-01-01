@@ -28,6 +28,7 @@
 #include "pc_timing.h"
 #include "pc_times.h"
 #include "pc_present_gl.h"
+#include "pc_settings.h"
 #include "pc_state.h"
 
 #include <SDL3/SDL.h>
@@ -163,50 +164,13 @@ static void save_window_shot(void)
     SDL_DestroySurface(s);
 }
 
-typedef struct {
-    SDL_Scancode key;
-    uint16_t button;
-} KeyBinding;
+static PC_HOST int keys[PC_BUTTONS], pads[PC_BUTTONS]; /* PcSettings */
 
-static const KeyBinding keyBindings[] = {
-    { SDL_SCANCODE_UP, PC_BTN_UP },
-    { SDL_SCANCODE_DOWN, PC_BTN_DOWN },
-    { SDL_SCANCODE_LEFT, PC_BTN_LEFT },
-    { SDL_SCANCODE_RIGHT, PC_BTN_RIGHT },
-    { SDL_SCANCODE_X, PC_BTN_CROSS },
-    { SDL_SCANCODE_C, PC_BTN_CIRCLE },
-    { SDL_SCANCODE_S, PC_BTN_SQUARE },
-    { SDL_SCANCODE_D, PC_BTN_TRIANGLE },
-    { SDL_SCANCODE_Q, PC_BTN_L1 },
-    { SDL_SCANCODE_E, PC_BTN_R1 },
-    { SDL_SCANCODE_1, PC_BTN_L2 },
-    { SDL_SCANCODE_3, PC_BTN_R2 },
-    { SDL_SCANCODE_RETURN, PC_BTN_START },
-    { SDL_SCANCODE_BACKSPACE, PC_BTN_SELECT },
-};
-
-typedef struct {
-    SDL_GamepadButton button;
-    uint16_t psx;
-} PadBinding;
-
-/* SDL names buttons by position: south = Cross, east = Circle, ... */
-static const PadBinding padBindings[] = {
-    { SDL_GAMEPAD_BUTTON_DPAD_UP, PC_BTN_UP },
-    { SDL_GAMEPAD_BUTTON_DPAD_DOWN, PC_BTN_DOWN },
-    { SDL_GAMEPAD_BUTTON_DPAD_LEFT, PC_BTN_LEFT },
-    { SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PC_BTN_RIGHT },
-    { SDL_GAMEPAD_BUTTON_SOUTH, PC_BTN_CROSS },
-    { SDL_GAMEPAD_BUTTON_EAST, PC_BTN_CIRCLE },
-    { SDL_GAMEPAD_BUTTON_WEST, PC_BTN_SQUARE },
-    { SDL_GAMEPAD_BUTTON_NORTH, PC_BTN_TRIANGLE },
-    { SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, PC_BTN_L1 },
-    { SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PC_BTN_R1 },
-    { SDL_GAMEPAD_BUTTON_LEFT_STICK, PC_BTN_L3 },
-    { SDL_GAMEPAD_BUTTON_RIGHT_STICK, PC_BTN_R3 },
-    { SDL_GAMEPAD_BUTTON_START, PC_BTN_START },
-    { SDL_GAMEPAD_BUTTON_BACK, PC_BTN_SELECT },
-};
+void pc_window_buttons(const int* newKeys, const int* newPads)
+{
+    memcpy(keys, newKeys, sizeof keys);
+    memcpy(pads, newPads, sizeof pads);
+}
 
 /* For the editor: a whole file of the disc, in a malloc'd buffer. */
 static uint32_t read_disc_file(const char* path, void** data)
@@ -362,17 +326,14 @@ static uint16_t gamepad_buttons(void)
         if (gamepads[i] == NULL) {
             continue;
         }
-        for (b = 0; b < SDL_arraysize(padBindings); ++b) {
-            if (SDL_GetGamepadButton(gamepads[i], padBindings[b].button)) {
-                pressed |= padBindings[b].psx;
+        for (b = 0; b < PC_BUTTONS; ++b) {
+            /* Triggers are analog on modern pads: treat half travel as pressed. */
+            if (pads[b] == PC_UNBOUND                 ? 0
+                    : pads[b] >= PC_PAD_TRIGGER
+                    ? SDL_GetGamepadAxis(gamepads[i], (SDL_GamepadAxis)(pads[b] - PC_PAD_TRIGGER)) > 16384
+                    : SDL_GetGamepadButton(gamepads[i], (SDL_GamepadButton)pads[b])) {
+                pressed |= (uint16_t)(1u << b);
             }
-        }
-        /* Triggers are analog on modern pads: treat half travel as pressed. */
-        if (SDL_GetGamepadAxis(gamepads[i], SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) {
-            pressed |= PC_BTN_L2;
-        }
-        if (SDL_GetGamepadAxis(gamepads[i], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) {
-            pressed |= PC_BTN_R2;
         }
     }
     return pressed;
@@ -450,12 +411,12 @@ static void handle_key(const SDL_KeyboardEvent* k)
             return;
         }
     }
-    for (i = 0; i < SDL_arraysize(keyBindings); ++i) {
-        if (keyBindings[i].key == k->scancode) {
+    for (i = 0; i < PC_BUTTONS; ++i) {
+        if (keys[i] == (int)k->scancode) {
             if (k->down) {
-                keyboardButtons |= keyBindings[i].button;
+                keyboardButtons |= (uint16_t)(1u << i);
             } else {
-                keyboardButtons &= (uint16_t)~keyBindings[i].button;
+                keyboardButtons &= (uint16_t)~(1u << i);
             }
         }
     }
@@ -463,7 +424,7 @@ static void handle_key(const SDL_KeyboardEvent* k)
 
 /* VS_TEST_PAD=FILE (QA): a simulated controller. Lines "FRAME NAME VALUE" in
  * order, NAME one of SDL's buttons (a, dpup...), axes (leftx... with -32768 to
- * 32767) or "plug" (1 with sticks, 2 without, 0 out). */
+ * 32767), "plug" (1 with sticks, 2 without, 0 out) or "key_" and a key. */
 static void test_pad(void)
 {
     static PC_HOST FILE* f;
@@ -504,6 +465,15 @@ static void test_pad(void)
                 id = SDL_AttachVirtualJoystick(&d);
                 joystick = SDL_OpenJoystick(id);
             }
+        } else if (strncmp(name, "key_", 4) == 0) {
+            SDL_Event e;
+            SDL_zero(e);
+            e.type = value ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            e.key.scancode = SDL_GetScancodeFromName(name + 4);
+            e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, true);
+            e.key.down = value != 0;
+            e.key.windowID = SDL_GetWindowID(window);
+            SDL_PushEvent(&e);
         } else if (SDL_GetGamepadAxisFromString(name) != SDL_GAMEPAD_AXIS_INVALID) {
             SDL_SetJoystickVirtualAxis(joystick, SDL_GetGamepadAxisFromString(name), (Sint16)value);
         } else {

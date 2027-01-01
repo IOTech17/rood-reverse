@@ -5,6 +5,7 @@
 #include "pc_platform.h"
 #include "pc_settings.h"
 
+#include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,9 +15,82 @@ static const char* const rendererNames[] = { "software", "opengl", "vulkan" };
 static const char* const filterNames[] = { "off", "bilinear", "trilinear" };
 static const char* const stickNames[] = { "off", "ps1", "camera" };
 
+/* "key_<name>" and "pad_<name>" in the file. SDL names a controller's buttons
+ * by position: south = Cross, east = Circle, ... */
+static const struct {
+    const char* name;
+    int key, pad;
+} buttons[PC_BUTTONS] = {
+    { "l2", SDL_SCANCODE_1, PC_PAD_TRIGGER + SDL_GAMEPAD_AXIS_LEFT_TRIGGER },
+    { "r2", SDL_SCANCODE_3, PC_PAD_TRIGGER + SDL_GAMEPAD_AXIS_RIGHT_TRIGGER },
+    { "l1", SDL_SCANCODE_Q, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER },
+    { "r1", SDL_SCANCODE_E, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
+    { "triangle", SDL_SCANCODE_D, SDL_GAMEPAD_BUTTON_NORTH },
+    { "circle", SDL_SCANCODE_C, SDL_GAMEPAD_BUTTON_EAST },
+    { "cross", SDL_SCANCODE_X, SDL_GAMEPAD_BUTTON_SOUTH },
+    { "square", SDL_SCANCODE_S, SDL_GAMEPAD_BUTTON_WEST },
+    { "select", SDL_SCANCODE_BACKSPACE, SDL_GAMEPAD_BUTTON_BACK },
+    { "l3", PC_UNBOUND, SDL_GAMEPAD_BUTTON_LEFT_STICK },
+    { "r3", PC_UNBOUND, SDL_GAMEPAD_BUTTON_RIGHT_STICK },
+    { "start", SDL_SCANCODE_RETURN, SDL_GAMEPAD_BUTTON_START },
+    { "up", SDL_SCANCODE_UP, SDL_GAMEPAD_BUTTON_DPAD_UP },
+    { "right", SDL_SCANCODE_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT },
+    { "down", SDL_SCANCODE_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN },
+    { "left", SDL_SCANCODE_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT },
+};
+
+int pc_settings_key_free(int k)
+{
+    return k != SDL_SCANCODE_ESCAPE && k != SDL_SCANCODE_F1 && k != SDL_SCANCODE_F2 && k != SDL_SCANCODE_F3
+        && k != SDL_SCANCODE_F5 && k != SDL_SCANCODE_F9 && k != SDL_SCANCODE_F11
+        && (int)SDL_GetScancodeFromName(SDL_GetScancodeName((SDL_Scancode)k)) == k;
+}
+
+/* "key_cross", "X" or "pad_l2", "lefttrigger", with SDL's names; "none". */
+static int set_button(PcSettings* s, const char* key, const char* v)
+{
+    int pad = strncmp(key, "pad_", 4) == 0, n, code;
+    for (n = 0; n < PC_BUTTONS && strcmp(key + 4, buttons[n].name) != 0; ++n) {
+    }
+    if (n == PC_BUTTONS) {
+        return 0;
+    }
+    if (strcmp(v, "none") == 0) {
+        code = PC_UNBOUND;
+    } else if (!pad) {
+        code = SDL_GetScancodeFromName(v);
+        if (code == SDL_SCANCODE_UNKNOWN || !pc_settings_key_free(code)) {
+            return 0;
+        }
+    } else if (strcmp(v, "lefttrigger") == 0 || strcmp(v, "righttrigger") == 0) {
+        code = PC_PAD_TRIGGER + SDL_GetGamepadAxisFromString(v);
+    } else {
+        code = SDL_GetGamepadButtonFromString(v);
+        if (code == SDL_GAMEPAD_BUTTON_INVALID) {
+            return 0;
+        }
+    }
+    (pad ? s->pads : s->keys)[n] = code;
+    return 1;
+}
+
+static const char* button_value(int pad, int code)
+{
+    return code == PC_UNBOUND ? "none"
+        : !pad                ? SDL_GetScancodeName((SDL_Scancode)code)
+        : code >= PC_PAD_TRIGGER
+        ? SDL_GetGamepadStringForAxis((SDL_GamepadAxis)(code - PC_PAD_TRIGGER))
+        : SDL_GetGamepadStringForButton((SDL_GamepadButton)code);
+}
+
 void pc_settings_default(PcSettings* s)
 {
+    int i;
     memset(s, 0, sizeof *s);
+    for (i = 0; i < PC_BUTTONS; ++i) {
+        s->keys[i] = buttons[i].key;
+        s->pads[i] = buttons[i].pad;
+    }
     s->scale = 1;
     s->aspectW = 4;
     s->aspectH = 3;
@@ -129,6 +203,9 @@ int pc_settings_set(PcSettings* s, const char* key, const char* v)
     if (strcmp(key, "fast_loading") == 0) {
         return set_flag(&s->fastLoading, v);
     }
+    if (strncmp(key, "key_", 4) == 0 || strncmp(key, "pad_", 4) == 0) {
+        return set_button(s, key, v);
+    }
     if (strcmp(key, "sticks") == 0) {
         for (n = 0; n < 3; ++n) {
             if (strcmp(v, stickNames[n]) == 0) {
@@ -214,7 +291,7 @@ int pc_settings_save(const PcSettings* s)
     char temp[1040];
     const char* path = pc_config_path("settings.ini");
     FILE* f;
-    int ok;
+    int ok, i;
     if (path == NULL) {
         return 0;
     }
@@ -234,6 +311,10 @@ int pc_settings_save(const PcSettings* s)
         s->disc, rendererNames[s->renderer], s->scale, s->antialias, filterNames[s->textureFilter], s->anisotropy,
         FLAG(s->steadyTextures), FLAG(s->inBetween), FLAG(s->smoothText), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), FLAG(s->fastLoading),
         stickNames[s->sticks], s->deadZone, s->cameraSpeed, FLAG(s->invertX), FLAG(s->invertY), s->texturePack, s->mod);
+    for (i = 0; i < PC_BUTTONS; ++i) {
+        fprintf(f, "key_%s = %s\npad_%s = %s\n", buttons[i].name, button_value(0, s->keys[i]), buttons[i].name,
+            button_value(1, s->pads[i]));
+    }
     ok = !ferror(f);
     ok = fclose(f) == 0 && ok && rename(temp, path) == 0;
     if (!ok) {

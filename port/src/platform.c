@@ -761,6 +761,7 @@ static void apply_settings(const PcSettings* s)
     pc_hud_on = s->hud43;
     pc_window_fullscreen(s->fullscreen);
     pc_cd_fast = s->fastLoading;
+    pc_window_buttons(s->keys, s->pads);
     pc_pad_sticks = s->sticks;
     pc_pad_dead_zone = s->deadZone;
     pc_pad_camera_speed = s->cameraSpeed;
@@ -774,7 +775,7 @@ static void apply_settings(const PcSettings* s)
 static int run_setup(PcSettings* s, const char* notice, char** argv)
 {
     static PC_HOST char settingsPath[1024];
-    PcSetupHost host = { pc_settings_set, pc_settings_save, pc_disc_check, pc_disc_verify, NULL,
+    PcSetupHost host = { pc_settings_set, pc_settings_default, pc_settings_key_free, pc_settings_save, pc_disc_check, pc_disc_verify, NULL,
         default_card_path(), notice };
     const char* path = pc_config_path("settings.ini");
     int result, from, to = 1;

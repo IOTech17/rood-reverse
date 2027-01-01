@@ -9,6 +9,13 @@ extern "C" {
 
 enum { PC_RENDER_SOFTWARE, PC_RENDER_OPENGL, PC_RENDER_VULKAN };
 
+/* The pad's buttons, in the order of the bits PC_BTN_* (pc_pad.h). */
+#define PC_BUTTONS 16
+/* A controller's button for one of them: SDL_GamepadButton, or
+ * PC_PAD_TRIGGER + SDL_GamepadAxis. */
+#define PC_PAD_TRIGGER 0x100
+#define PC_UNBOUND (-1)
+
 typedef struct PcSettings {
     char disc[1024];        /* the player's disc image */
     char mod[1024];         /* --mod folder, "" none */
@@ -31,6 +38,8 @@ typedef struct PcSettings {
     int deadZone;    /* of the sticks, percent */
     int cameraSpeed; /* percent */
     int invertX, invertY;
+    int keys[PC_BUTTONS]; /* SDL_Scancode of each button, or PC_UNBOUND */
+    int pads[PC_BUTTONS]; /* PC_PAD_TRIGGER above, or PC_UNBOUND */
 } PcSettings;
 
 /* The look the game has without any option. */
@@ -39,6 +48,11 @@ void pc_settings_default(PcSettings* s);
 /* One setting by its name in the file ("texture_filter", "bilinear"). 0 if the
  * name or the value is not valid (s is then unchanged). */
 int pc_settings_set(PcSettings* s, const char* key, const char* value);
+
+/* 1 if a key can be one of the pad's buttons: not the port's own (F1, F2, F3,
+ * F5, F9, F11), nor Escape, which ends the setup window's question, nor one
+ * without a name for the file. */
+int pc_settings_key_free(int scancode);
 
 /* $XDG_CONFIG_HOME/vagrantstory/<name> (default ~/.config); NULL without a
  * home folder. The result is overwritten by the next call. */
@@ -67,6 +81,8 @@ int pc_disc_verify(const char* image, volatile int* percent, volatile int* stop)
 /* What the setup window needs from the executable. */
 typedef struct PcSetupHost {
     int (*set)(PcSettings* s, const char* key, const char* value);
+    void (*defaults)(PcSettings* s);
+    int (*key_free)(int scancode);
     int (*save)(const PcSettings* s);
     int (*disc_check)(const char* path, char* image, int imageSize, char* message, int messageSize);
     int (*disc_verify)(const char* image, volatile int* percent, volatile int* stop);

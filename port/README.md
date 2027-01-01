@@ -22,7 +22,8 @@ restarts at the title screen).
 2. **Picture**: each renderer is tried first, and only those that work on
    your computer can be chosen. Without a change the game looks as it always
    did: software, 4:3, PS1 resolution.
-3. **Controls**: what the sticks of a controller do. By default nothing, as
+3. **Controls**: the key and the controller's button for each button of the
+   pad, with a warning when one is used twice or missing, and what the sticks of a controller do. By default nothing, as
    with the PS1's first pads.
 4. **Start**: window or full screen, a texture pack, a mod.
 
@@ -55,6 +56,8 @@ opens at the next start with software drawing chosen.
 | `stick_dead_zone` | 5 to 80: how far a stick moves before it counts, percent (50 = the game's own) | `--set` |
 | `camera_speed` | 25 to 300: of the right stick, percent (100 = as fast as L1 and R1) | `--set` |
 | `invert_camera_x`, `invert_camera_y` | `on`, `off`: of the right stick | `--set` |
+| `key_cross`, `key_l1`, ... | the key of each button of the pad: `up`, `down`, `left`, `right`, `cross`, `circle`, `square`, `triangle`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3`, `start`, `select`. SDL's names of the keys, by their place on a US keyboard; `none`. Not F1, F2, F3, F5, F9, F11 and Escape | `--set` |
+| `pad_cross`, `pad_l1`, ... | the controller's button, by its place: `a` (bottom), `b` (right), `x` (left), `y` (top), `leftshoulder`, `lefttrigger`, `leftstick`, `back`, `start`, `dpup`, ...; `none` | `--set` |
 | `texture_pack` | folder | `--texture-pack` |
 | `mod` | folder | `--mod` |
 

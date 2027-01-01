@@ -28,6 +28,8 @@ void pc_window_open_editor_at_start(void);
 
 /* The window starts in full screen. */
 void pc_window_fullscreen(int on);
+/* The key and the controller's button of each button of the pad (PcSettings). */
+void pc_window_buttons(const int* newKeys, const int* newPads);
 
 /* --probe: tries renderer 1 (OpenGL) or 2 (Vulkan); 1 if it works. */
 int pc_window_probe(int renderer);

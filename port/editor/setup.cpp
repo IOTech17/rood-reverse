@@ -395,6 +395,254 @@ void picture_step()
     ImGui::EndDisabled();
 }
 
+// --- the buttons ---
+
+// A question "press a key / a button" for one button of the pad. While it is
+// open, and until the controller is let go, neither reaches the window's own
+// controls (wait_for_button).
+int asked = -1;    // PC_BTN_* bit number, -1 none
+bool askedPad;     // the controller's button, else the key
+Uint64 askedUntil; // so that it also ends without a keyboard
+const char* refused = nullptr;
+
+SDL_Gamepad* controller() // the one in use: the last plugged in
+{
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    SDL_Gamepad* pad = count > 0 ? SDL_GetGamepadFromID(ids[count - 1]) : nullptr;
+    SDL_free(ids);
+    return pad;
+}
+
+// What is written on the controller's button.
+std::string pad_button_name(SDL_Gamepad* pad, int code)
+{
+    const SDL_GamepadType type = pad != nullptr ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    const bool sony = type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
+    const bool nintendo = type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
+    auto by = [&](const char* s, const char* n, const char* other) { return std::string(sony ? s : nintendo ? n : other); };
+    if (code == PC_UNBOUND) {
+        return "none";
+    }
+    if (code == PC_PAD_TRIGGER + SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
+        return by("L2", "ZL", "LT");
+    }
+    if (code == PC_PAD_TRIGGER + SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+        return by("R2", "ZR", "RT");
+    }
+    switch (pad != nullptr ? SDL_GetGamepadButtonLabel(pad, (SDL_GamepadButton)code) : SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN) {
+    case SDL_GAMEPAD_BUTTON_LABEL_A: return "A";
+    case SDL_GAMEPAD_BUTTON_LABEL_B: return "B";
+    case SDL_GAMEPAD_BUTTON_LABEL_X: return "X";
+    case SDL_GAMEPAD_BUTTON_LABEL_Y: return "Y";
+    case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return "Cross";
+    case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return "Circle";
+    case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return "Square";
+    case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return "Triangle";
+    default: break;
+    }
+    switch (code) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return "Bottom button";
+    case SDL_GAMEPAD_BUTTON_EAST: return "Right button";
+    case SDL_GAMEPAD_BUTTON_WEST: return "Left button";
+    case SDL_GAMEPAD_BUTTON_NORTH: return "Top button";
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return by("L1", "L", "LB");
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return by("R1", "R", "RB");
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return by("L3", "Left stick click", "Left stick click");
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return by("R3", "Right stick click", "Right stick click");
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D-pad up";
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D-pad down";
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D-pad left";
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D-pad right";
+    case SDL_GAMEPAD_BUTTON_START: return type == SDL_GAMEPAD_TYPE_PS3 ? "Start" : by("Options", "+", "Menu");
+    case SDL_GAMEPAD_BUTTON_BACK: return type == SDL_GAMEPAD_TYPE_PS3 ? "Select" : by(type == SDL_GAMEPAD_TYPE_PS5 ? "Create" : "Share", "-", "View");
+    default: break;
+    }
+    const char* name = SDL_GetGamepadStringForButton((SDL_GamepadButton)code);
+    return name != nullptr ? name : "?";
+}
+
+// As printed on this keyboard (the file has the key's place, as on a US one).
+std::string key_name(int code)
+{
+    if (code == PC_UNBOUND) {
+        return "none";
+    }
+    const char* name = SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)code, SDL_KMOD_NONE, false));
+    return name[0] != 0 ? name : SDL_GetScancodeName((SDL_Scancode)code);
+}
+
+void ask_button(int button, bool pad)
+{
+    asked = button;
+    askedPad = pad;
+    askedUntil = SDL_GetTicks() + 8000;
+    refused = nullptr;
+}
+
+// 1: the event belongs to the question, the window's controls do not get it.
+bool answer_button(const SDL_Event& e)
+{
+    if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
+        SDL_OpenGamepad(e.gdevice.which);
+    }
+    if (asked < 0) {
+        return false;
+    }
+    int code = PC_UNBOUND;
+    if (e.type == SDL_EVENT_KEY_DOWN) {
+        if (e.key.scancode == SDL_SCANCODE_ESCAPE) {
+            asked = -1;
+        } else if (!askedPad && !e.key.repeat) {
+            if (host->key_free(e.key.scancode)) {
+                code = e.key.scancode;
+            } else {
+                refused = "That key is used by the game window itself: choose another.";
+            }
+        }
+    } else if (askedPad && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        code = e.gbutton.button;
+    } else if (askedPad && e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.value > 16384
+        && (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+        code = PC_PAD_TRIGGER + e.gaxis.axis;
+    } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        asked = -1;
+    } else {
+        return false;
+    }
+    if (code != PC_UNBOUND) {
+        (askedPad ? settings->pads : settings->keys)[asked] = code;
+        asked = -1;
+        refused = nullptr;
+    }
+    return true;
+}
+
+void wait_for_button()
+{
+    if (asked >= 0 && SDL_GetTicks() > askedUntil) {
+        asked = -1;
+    }
+    bool held = asked >= 0;
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    ImGuiIO& io = ImGui::GetIO();
+    for (int i = 0; i < count && (io.ConfigFlags & ImGuiConfigFlags_NavEnableGamepad) == 0; ++i) {
+        SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
+        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
+            held |= SDL_GetGamepadButton(pad, (SDL_GamepadButton)b);
+        }
+    }
+    SDL_free(ids);
+    if (held) {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+    } else {
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    }
+}
+
+struct Button {
+    int bit;
+    const char* name;
+};
+// Two columns side by side.
+const Button kButtons[] = { { 12, "Up" }, { 6, "Cross" }, { 14, "Down" }, { 5, "Circle" }, { 15, "Left" }, { 7, "Square" },
+    { 13, "Right" }, { 4, "Triangle" }, { 11, "Start" }, { 2, "L1" }, { 8, "Select" }, { 3, "R1" }, { 9, "L3" }, { 0, "L2" },
+    { 10, "R3" }, { 1, "R2" } };
+
+// Warnings on one of the two columns of bindings; the same test colours its cells.
+bool shared(const int* codes, int bit)
+{
+    int n = 0;
+    for (int i = 0; i < PC_BUTTONS; ++i) {
+        n += codes[i] != PC_UNBOUND && codes[i] == codes[bit];
+    }
+    return n > 1;
+}
+
+void warn_buttons(const int* codes, bool pad)
+{
+    std::string missing;
+    for (const Button& b : kButtons) {
+        // L3 does nothing in this game, and R3 does what Start does.
+        if (codes[b.bit] == PC_UNBOUND && b.bit != 9 && b.bit != 10) {
+            missing += (missing.empty() ? "" : ", ") + std::string(b.name);
+        }
+        if (!shared(codes, b.bit)) {
+            continue;
+        }
+        std::string both;
+        bool first = true;
+        for (const Button& o : kButtons) {
+            if (codes[o.bit] == codes[b.bit]) {
+                first &= !both.empty() || o.bit == b.bit; // one line for each group
+                both += (both.empty() ? "" : " and ") + std::string(o.name);
+            }
+        }
+        if (first) {
+            coloured(kWarn, ((pad ? pad_button_name(controller(), codes[b.bit]) : key_name(codes[b.bit]))
+                + (pad ? " on the controller" : " on the keyboard") + " presses " + both + " at once.").c_str());
+        }
+    }
+    if (!missing.empty()) {
+        coloured(kWarn, ((pad ? "No button of the controller for: " : "No key for: ") + missing + ".").c_str());
+    }
+}
+
+void buttons_table()
+{
+    SDL_Gamepad* pad = controller();
+    if (ImGui::BeginTable("buttons", 6, ImGuiTableFlags_SizingStretchProp)) {
+        for (int c = 0; c < 6; ++c) {
+            ImGui::TableSetupColumn(nullptr, 0, c % 3 == 0 ? 0.6f : 1);
+        }
+        for (int c = 0; c < 6; ++c) { // plain text: a header would take a controller's focus
+            ImGui::TableNextColumn();
+            hint(c % 3 == 0 ? "Button" : c % 3 == 1 ? "Keyboard" : "Controller");
+        }
+        for (const Button& b : kButtons) {
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(b.name);
+            for (int p = 0; p < 2; ++p) {
+                const int* codes = p ? settings->pads : settings->keys;
+                const bool open = asked == b.bit && askedPad == (p != 0);
+                std::string text = open ? (p ? "press a button..." : "press a key...")
+                    : p                 ? pad_button_name(pad, codes[b.bit])
+                                        : key_name(codes[b.bit]);
+                ImGui::TableNextColumn();
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                    shared(codes, b.bit) ? kWarn : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+                text += "###" + std::to_string(b.bit * 2 + p); // the same control whatever its text
+                if (ImGui::Button(text.c_str(), ImVec2(-1, 0))) {
+                    ask_button(b.bit, p != 0);
+                }
+                ImGui::PopStyleColor();
+            }
+        }
+        ImGui::EndTable();
+    }
+    if (refused != nullptr) {
+        coloured(kWarn, refused);
+    }
+    warn_buttons(settings->keys, false);
+    warn_buttons(settings->pads, true);
+    if (ImGui::Button("Back to the default buttons")) {
+        PcSettings d;
+        host->defaults(&d);
+        memcpy(settings->keys, d.keys, sizeof d.keys);
+        memcpy(settings->pads, d.pads, sizeof d.pads);
+        asked = -1;
+        refused = nullptr;
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    hint(asked >= 0 && askedPad && pad == nullptr ? "No controller is plugged in. Escape: leave it as it is."
+            : asked >= 0                          ? "Escape: leave it as it is."
+            : pad != nullptr                      ? SDL_GetGamepadName(pad)
+                                                  : "No controller is plugged in.");
+}
+
 void percent(const char* label, int* value, int low, int high)
 {
     row(label);
@@ -408,9 +656,10 @@ void controls_step()
 {
     static const int kSticks[] = { PC_STICKS_OFF, PC_STICKS_PS1, PC_STICKS_CAMERA };
     static const char* const kStickNames[] = { "Off", "As on the PS1", "Right stick turns the camera" };
-    hint("On the keyboard: arrows, X = Cross, C = Circle, S = Square, D = Triangle, Q/E = L1/R1, 1/3 = L2/R2, Enter = Start, "
-         "Backspace = Select.\n"
+    hint("Choose a button of the game's pad, then press what you want for it. This window always keeps its own controls.\n"
          "F5 saves the moment, F9 goes back to it. F1 opens the editor; its Game menu brings you back to these settings.");
+    ImGui::Spacing();
+    buttons_table();
     ImGui::SeparatorText("Sticks of a controller");
     pick("Use them", &settings->sticks, kSticks, kStickNames, 3, PC_STICKS_CAMERA);
     row_hint(settings->sticks == PC_STICKS_OFF ? "The controller is a pad without sticks, as the game's first players had."
@@ -491,7 +740,7 @@ void draw()
         coloured(kBad, problem.c_str());
     }
     const float foot = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2;
-    ImGui::BeginChild("step", ImVec2(0, -foot));
+    ImGui::BeginChild("step", ImVec2(0, -foot), ImGuiChildFlags_NavFlattened);
     ImGui::Spacing();
     if (step == 0) {
         files_step();
@@ -529,6 +778,8 @@ void draw()
     ImGui::End();
 }
 
+SDL_Joystick* testPad;
+
 // VS_SETUP_TEST (QA): "disc=PATH;wait;step=1;set KEY=VALUE;shot=FILE;start", one a picture.
 void run_test(std::string& todo, std::string& shot)
 {
@@ -548,6 +799,37 @@ void run_test(std::string& todo, std::string& shot)
     } else if (one.rfind("set ", 0) == 0 && eq != std::string::npos) {
         SDL_Log("setup: %s: %s", one.c_str(),
             host->set(settings, one.substr(4, eq - 4).c_str(), value.c_str()) ? "done" : "FAILED");
+    } else if (one.rfind("askkey=", 0) == 0 || one.rfind("askpad=", 0) == 0) { // PC_BTN_* bit number
+        ask_button(atoi(value.c_str()), one[3] == 'p');
+    } else if (one.rfind("key=", 0) == 0) {
+        SDL_Event e = {};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.scancode = SDL_GetScancodeFromName(value.c_str());
+        e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, true);
+        e.key.down = true;
+        e.key.windowID = SDL_GetWindowID(window);
+        SDL_PushEvent(&e);
+        e.type = SDL_EVENT_KEY_UP;
+        e.key.down = false;
+        SDL_PushEvent(&e);
+    } else if (one.rfind("plug=", 0) == 0) { // VENDOR:PRODUCT, in hexadecimal
+        SDL_VirtualJoystickDesc d;
+        SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        d.nbuttons = SDL_GAMEPAD_BUTTON_MISC1;
+        d.vendor_id = (Uint16)strtol(value.c_str(), nullptr, 16);
+        d.product_id = (Uint16)strtol(value.c_str() + value.find(':') + 1, nullptr, 16);
+        testPad = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&d));
+    } else if (one.rfind("down=", 0) == 0 || one.rfind("up=", 0) == 0) { // a button or a trigger
+        SDL_GamepadAxis axis = SDL_GetGamepadAxisFromString(value.c_str());
+        if (axis != SDL_GAMEPAD_AXIS_INVALID) {
+            SDL_SetJoystickVirtualAxis(testPad, axis, one[0] == 'd' ? 32767 : -32768);
+        } else {
+            SDL_SetJoystickVirtualButton(testPad, SDL_GetGamepadButtonFromString(value.c_str()), one[0] == 'd');
+        }
+    } else if (one == "reset") {
+        host->defaults(settings);
     } else if (one.rfind("shot=", 0) == 0) {
         shot = value;
     } else if (one == "state") {
@@ -603,7 +885,9 @@ extern "C" int pc_setup_run(PcSettings* s, const PcSetupHost* h)
     while (running) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            ImGui_ImplSDL3_ProcessEvent(&e);
+            if (!answer_button(e)) {
+                ImGui_ImplSDL3_ProcessEvent(&e);
+            }
             if (e.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data != nullptr) {
@@ -612,6 +896,7 @@ extern "C" int pc_setup_run(PcSettings* s, const PcSetupHost* h)
             }
         }
         take_answers();
+        wait_for_button();
         if (Probe* p = chosen_probe()) { // a saved choice this computer cannot do
             if (p->state == 2) {
                 settings->renderer = PC_RENDER_SOFTWARE;
