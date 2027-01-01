@@ -52,3 +52,6 @@ int pc_between_follows(void);
 void pc_gpu_gl_between_begin(void);
 int pc_gpu_gl_between(int x, int y, int w, int h, int whole);
 void pc_gpu_gl_between_end(void);
+/* 1: more was drawn in the picture since (a list over a menu): the one between
+ * lacks it. */
+int pc_gpu_gl_between_late(void);

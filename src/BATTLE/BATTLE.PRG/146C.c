@@ -335,6 +335,8 @@ int pc_mod_read(unsigned int lba, void* out, unsigned int capacity);
 int pc_room_reload_take(void);
 void pc_hud(const void* nextPrim, int x);                    /* port/include/psxsys/pc_hud.h */
 void pc_hud_drawn(void);
+void pc_timing_flip_follows(void);                           /* port/include/psxsys/pc_timing.h */
+void pc_picture_drawn(void);                                 /* port/include/psxsys/pc_window.h */
 static void pcReloadRoom(ActorLocation* at);
 static unsigned int pcModLba; /* the room file loadMpd queued */
 static int pcModSize = -1;
@@ -5921,6 +5923,9 @@ int func_8007629C(u_long* otag)
     SetGeomOffset(160, 112);
     DrawSync(0);
 
+#ifdef PLATFORM_PC
+    pc_timing_flip_follows();
+#endif
     ret = vs_main_gametimeUpdate(vs_gametime_vblanksPerFrame);
 
     if (vs_main_debugPause != 0) {
@@ -5959,6 +5964,9 @@ int func_8007629C(u_long* otag)
     pc_hud_drawn();
 #endif
     FntFlush(-1);
+#ifdef PLATFORM_PC
+    pc_picture_drawn();
+#endif
 
     return ret;
 }

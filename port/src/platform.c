@@ -494,7 +494,8 @@ static PC_HOST int editsLoaded; /* --edits */
 static PC_HOST int glScale = 1, glExact, glChosen; /* --gl (1) or --vulkan (2), --scale, --ps1-colours */
 static PC_HOST int startMarked; /* see mark_start */
 
-long pc_frames_shown(void) { return framesShown; }
+static int flipping;     /* showing the frame counted last */
+long pc_frames_shown(void) { return framesShown - flipping; }
 
 /* --fast (tests only): no pixels are drawn (nor movie frames decoded),
  * except in the frames leading up to a dumped frame or to the --dump-vram
@@ -662,10 +663,42 @@ static void try_test(void)
     }
 }
 
+static void end_run(void)
+{
+    if (maxFrames > 0 && framesShown >= maxFrames) {
+        pc_log("reached --max-frames %ld, exiting", maxFrames);
+        if (vramDumpPath != NULL) {
+            pc_vram_dump(vramDumpPath);
+        }
+        exit(0);
+    }
+}
+
+/* The game flips after its wait: the frame of present_frame is shown now. */
+static PC_NO_CANARY void flip_frame(void)
+{
+    flipping = 1;
+    if (pc_state_trying) {
+        pc_window_picture();
+        flipping = 0;
+        return;
+    }
+    if (pc_gpu_wire_on) {
+        pc_gpu_wire_frame();
+    }
+    pc_window_picture();
+    pc_frame_dump_frame();
+    flipping = 0;
+    end_run();
+}
+
 static PC_NO_CANARY void present_frame(void)
 {
+    int flip = pc_timing_flip_due(); /* shown by flip_frame */
     if (pc_state_trying) { /* a trial run leaves no trace */
-        pc_window_present();
+        if (!flip) {
+            pc_window_picture();
+        }
         try_test();
         ++framesShown;
         return;
@@ -680,11 +713,17 @@ static PC_NO_CANARY void present_frame(void)
         bot_exchange(framesShown); /* the bot's buttons win over --press */
     }
     check_render(framesShown);
-    if (pc_gpu_wire_on) {
-        pc_gpu_wire_frame(); /* the editor's wireframe of this frame */
+    pc_window_poll_input();
+    if (flip) {
+        pc_window_wait();
+    } else {
+        if (pc_gpu_wire_on) {
+            pc_gpu_wire_frame(); /* the editor's wireframe of this frame */
+        }
+        pc_window_picture();
+        pc_window_wait();
+        pc_frame_dump_frame();
     }
-    pc_window_present();
-    pc_frame_dump_frame();
     ++framesShown; /* counted always: --press relies on it */
     try_test();
     if (pc_state_trying) {
@@ -692,12 +731,8 @@ static PC_NO_CANARY void present_frame(void)
     }
     pc_state_frame(framesShown); /* may save, or load another state */
     update_fast_mode();
-    if (maxFrames > 0 && framesShown >= maxFrames) {
-        pc_log("reached --max-frames %ld, exiting", maxFrames);
-        if (vramDumpPath != NULL) {
-            pc_vram_dump(vramDumpPath);
-        }
-        exit(0);
+    if (!flip) {
+        end_run();
     }
     if (startMarked && framesShown >= 60) {
         clear_start_mark();
@@ -1121,6 +1156,7 @@ int main(int argc, char** argv)
                              * kept valid every second in case of a crash) */
     pc_gpu_reset();
     pc_timing_set_present_hook(present_frame);
+    pc_timing_set_flip_hook(flip_frame);
     if (pc_between_on) {
         pc_timing_set_blank_hook(pc_window_between);
     }

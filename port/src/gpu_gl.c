@@ -78,6 +78,7 @@ static PC_HOST struct {
     int pixelCount, loads;
     uint32_t pictures;       /* those of the pictures: effects read what is drawn, as it is at the end */
     int stash[4];
+    int late; /* more was drawn there since it was drawn halfway */
 } again;
 #define OPS 4096
 #define AGAIN_VERTS (1 << 17)
@@ -1482,6 +1483,7 @@ static void again_log(const Op* op)
     Op* o = &again.ops[again.count];
     if (again.count == OPS || again.verts + op->count > AGAIN_VERTS) {
         again.whole = 0;
+        again.late = 1;
         return;
     }
     ++again.count;
@@ -1503,6 +1505,14 @@ static void again_log(const Op* op)
         area[3] = at[3] + at[5] - 1;
     }
     memcpy(o->area, area, sizeof area);
+    again.late |= area[2] >= again.stash[0] && area[0] < again.stash[0] + again.stash[2] && area[3] >= again.stash[1]
+               && area[1] < again.stash[1] + again.stash[3];
+}
+
+int pc_gpu_gl_between_late(void)
+{
+    flush();
+    return again.late;
 }
 
 void pc_gpu_gl_between_begin(void)
@@ -1568,6 +1578,7 @@ int pc_gpu_gl_between(int x, int y, int w, int h, int whole)
     again.stash[1] = y;
     again.stash[2] = w;
     again.stash[3] = h;
+    again.late = 0;
     if (again.loads != 0) {
         memcpy(vram, pc_vram, PC_VRAM_W * PC_VRAM_H * 2);
         for (int i = again.count - 1; i >= 0; --i) {

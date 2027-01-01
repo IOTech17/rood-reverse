@@ -8,6 +8,7 @@
  */
 #include "pc_gpu.h"
 #include "pc_platform.h"
+#include "pc_timing.h"
 #include "psx_types.h"
 #include <libgte.h> /* libgpu.h uses its vector types */
 #include <libgpu.h>
@@ -98,7 +99,7 @@ DRAWENV* PutDrawEnv(DRAWENV* env)
     return env;
 }
 
-DISPENV* PutDispEnv(DISPENV* env)
+PC_NO_CANARY DISPENV* PutDispEnv(DISPENV* env)
 {
     if (env == NULL) {
         return NULL;
@@ -119,6 +120,7 @@ DISPENV* PutDispEnv(DISPENV* env)
         pc_display.h *= 2;
     }
     pc_display.rgb24 = env->isrgb24 != 0;
+    pc_timing_flip();
     return env;
 }
 

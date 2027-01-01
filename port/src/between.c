@@ -93,10 +93,22 @@ static int tables(void)
 
 static View* view_of(long p) { return &views[p & 3]; }
 
+/* The slot of what moves as one: its own, else one not in use since the
+ * picture before; 0 when there is none near. */
 static uint32_t slot_of(uint32_t at)
 {
-    uint32_t s = (at / 4 * 2654435761u) >> 20;
-    return s == 0 ? 1 : s;
+    uint32_t first = (at / 4 * 2654435761u) >> 20, free = 0;
+    for (uint32_t i = 0; i < 8; ++i) {
+        uint32_t s = (first + i) & (GROUPS - 1);
+        const Group* g = &t->groups[s];
+        if (s != 0 && g->at == at) {
+            return s;
+        }
+        if (s != 0 && free == 0 && g->step[picture & 3].picture != picture && g->step[(picture - 1) & 3].picture != picture - 1) {
+            free = s;
+        }
+    }
+    return free;
 }
 
 void pc_between_use(const void* m)
@@ -254,6 +266,10 @@ static void place(const int32_t* reg, float h)
         return;
     }
     group = slot_of(groupFixed != 0 ? groupFixed : key);
+    if (group == 0) {
+        entry = NULL;
+        return;
+    }
     Group* g = &t->groups[group];
     if (g->at != (groupFixed != 0 ? groupFixed : key)) {
         memset(g, 0, sizeof *g);

@@ -468,7 +468,7 @@ void pc_window_poll_input(void)
 }
 
 /* --in-between: the picture to show halfway to the next one. */
-static PC_HOST int betweenReady, betweenLate, betweenRest;
+static PC_HOST int betweenReady, betweenMissed, betweenLate, betweenRest;
 static PC_HOST SDL_Texture* betweenPicture;
 
 /* Shows the frame: the game picture alone, or the editor (F1) with the
@@ -593,9 +593,10 @@ static void compare_pictures(unsigned fbo, int x0, int y0, int s)
     free(gl);
 }
 
-/* No picture between: what was drawn is not the next one. */
-static void skip_between(void)
+/* A picture is shown: what is drawn from here on is the next one. */
+static void begin_between(void)
 {
+    betweenMissed |= betweenReady;
     betweenReady = 0;
     pc_between_next();
     pc_gpu_gl_between_begin();
@@ -665,7 +666,7 @@ static void between_test(int x, int y, int w, int h)
 
 /* The next picture is in the other buffer already: the one between it and
  * the one just shown. */
-static void make_between(void)
+void pc_picture_drawn(void)
 {
     static PC_HOST int lastX, lastY, otherX, otherY, lastW, lastH, restNext = 120, good;
     static PC_HOST long lastBlank;
@@ -673,6 +674,9 @@ static void make_between(void)
     int gap = pc_timing_blanks() - lastBlank > 1;
     int s;
     unsigned fbo;
+    if (!pc_between_on || pc_state_trying || window == NULL || !pc_gpu_gl_on || !pc_display.enabled || pc_display.rgb24) {
+        return;
+    }
     if (pc_display.x != lastX || pc_display.y != lastY) {
         otherX = lastX;
         otherY = lastY;
@@ -682,7 +686,7 @@ static void make_between(void)
     /* Not shown in time: the computer is too slow for it. A rest of 4 s, then
      * twice as long each time, up to a minute. */
     lastBlank = pc_timing_blanks();
-    if (betweenReady && gap) {
+    if (betweenMissed && gap) {
         betweenLate += 8;
         good = 0;
     } else if (betweenLate > 0) {
@@ -697,7 +701,7 @@ static void make_between(void)
         restNext = restNext < 1800 ? restNext * 2 : restNext;
         pc_log("in-between pictures: too slow here, 30 a second for a while");
     }
-    betweenReady = 0;
+    betweenReady = betweenMissed = 0;
     if (betweenRest > 0) {
         --betweenRest;
     } else if (gap && pc_display.w == lastW && pc_display.h == lastH && (otherX != lastX || otherY != lastY)) {
@@ -720,8 +724,6 @@ static void make_between(void)
     }
     lastW = pc_display.w;
     lastH = pc_display.h;
-    pc_between_next();
-    pc_gpu_gl_between_begin();
 }
 
 void pc_window_between(void)
@@ -731,6 +733,9 @@ void pc_window_between(void)
         return;
     }
     betweenReady = 0;
+    if (pc_gpu_gl_between_late()) {
+        return;
+    }
     if (glContext != NULL) {
         pc_present_gl_which(1);
     } else {
@@ -742,7 +747,7 @@ void pc_window_between(void)
     vkPicture = real;
 }
 
-void pc_window_present(void)
+PC_NO_CANARY void pc_window_picture(void)
 {
     int w = texW, h = texH;
     if (window == NULL) {
@@ -750,7 +755,6 @@ void pc_window_present(void)
     }
     if (!pc_state_trying) {
         pc_times_picture(pc_frames_shown());
-        pc_window_poll_input();
     }
     int fresh;
     /* (With --vulkan a 24-bit movie is shown from the software GPU's
@@ -763,10 +767,7 @@ void pc_window_present(void)
         texW = pc_display.w;
         texH = pc_display.h;
         show_frame(texW, texH, 0);
-        if (pc_between_on && !pc_state_trying) {
-            skip_between();
-        }
-        goto held;
+        goto shown;
     }
     if (pc_gpu_gl_on && pc_display.enabled && !pc_display.rgb24 && pc_display.w > 0 && pc_display.h > 0) {
         unsigned fbo;
@@ -794,14 +795,8 @@ void pc_window_present(void)
             texW = pc_display.w;
             texH = pc_display.h;
             show_frame(texW, texH, 0);
-            if (pc_between_on && !pc_state_trying) {
-                make_between();
-            }
-            goto held;
+            goto shown;
         }
-    }
-    if (pc_between_on && !pc_state_trying) {
-        skip_between();
     }
     fresh = pc_gpu_snapshot(rgb, PC_VRAM_W * PC_VRAM_H * 3, &w, &h) && w > 0 && h > 0;
     if (fresh && glContext != NULL) {
@@ -825,7 +820,10 @@ void pc_window_present(void)
         SDL_UpdateTexture(texture, NULL, rgb, w * 3);
     }
     show_frame(w, h, 0);
-held:
+shown:
+    if (pc_between_on && !pc_state_trying) {
+        begin_between();
+    }
     if (pc_state_trying) {
         if (previewY != pc_display.y) {
             previewY = pc_display.y;
@@ -833,8 +831,14 @@ held:
         }
         if (++previewFrames >= PREVIEW_MAX || previewFlips >= 2) {
             pc_editor_preview_done();
-            pc_state_undo(); /* back in the loop below */
+            pc_state_undo(); /* back in pc_window_wait */
         }
+    }
+}
+
+PC_NO_CANARY void pc_window_wait(void)
+{
+    if (window == NULL) {
         return;
     }
     /* Pause in the editor: the game waits here, at a frame boundary, with

@@ -5,8 +5,14 @@
  * runs headless). */
 int pc_window_open(void);
 
-/* Shows the current PS1 display and processes input. Called once per frame. */
-void pc_window_present(void);
+/* Shows the current PS1 display. Called once per frame. */
+void pc_window_picture(void);
+
+/* Waits while the editor pauses the game. Called once per frame. */
+void pc_window_wait(void);
+
+/* The next picture is drawn (146C.c): --in-between makes the one before it. */
+void pc_picture_drawn(void);
 
 /* --in-between: at a blank in the middle of a picture, the one halfway to
  * the next, if there is one. */

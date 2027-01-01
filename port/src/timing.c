@@ -31,6 +31,8 @@ static int64_t lastWaitVblank;/* vblank index of the previous VSync wait */
 static int64_t lastWaitNs;    /* host time of the previous VSync wait */
 static void (*vsyncCallback)(void);
 static void (*presentHook)(void);
+static void (*flipHook)(void);
+static int flipNext, flipDue;  /* the next VSync has a flip after it; not come yet */
 static PC_HOST void (*blankHook)(void); /* an option: not of a save state */
 
 /* Real or virtual time (pc_clock.h). */
@@ -45,6 +47,19 @@ void pc_timing_init(void)
 }
 
 void pc_timing_set_present_hook(void (*hook)(void)) { presentHook = hook; }
+void pc_timing_set_flip_hook(void (*hook)(void)) { flipHook = hook; }
+void pc_timing_flip_follows(void) { flipNext = 1; }
+int pc_timing_flip_due(void) { return flipDue; }
+
+PC_NO_CANARY void pc_timing_flip(void)
+{
+    if (flipDue) {
+        flipDue = 0;
+        flipHook();
+        lastWaitNs = now_ns(); /* showing it is not the game's time */
+    }
+}
+
 void pc_timing_set_blank_hook(void (*hook)(void)) { blankHook = hook; }
 
 /* Runs the per-vblank work for every blank that has elapsed on the host clock.
@@ -108,6 +123,8 @@ PC_NO_CANARY int VSync(int mode)
         return (int)hsyncs;
     }
 
+    pc_timing_flip(); /* none came: shown as it is */
+
     /* mode 0: the next blank. mode n > 1: n blanks after the previous wait,
      * or the next blank if the game is already late (as on hardware). */
     {
@@ -129,6 +146,8 @@ PC_NO_CANARY int VSync(int mode)
         }
     }
 
+    flipDue = flipNext && flipHook != NULL;
+    flipNext = 0;
     if (presentHook != NULL) {
         presentHook(); /* show the finished frame, pump window events */
     }

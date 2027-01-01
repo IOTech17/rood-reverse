@@ -12,5 +12,12 @@ long pc_timing_blanks(void);
 
 /* Called after each VSync wait: the renderer presents the frame there. */
 void pc_timing_set_present_hook(void (*hook)(void));
+/* The room loop (146C.c func_8007629C) waits, then shows the picture it has
+ * finished: the next VSync's present hook leaves showing to that flip. */
+void pc_timing_flip_follows(void);
+int pc_timing_flip_due(void);
+/* PutDispEnv: the flip. The hook shows the picture. */
+void pc_timing_flip(void);
+void pc_timing_set_flip_hook(void (*hook)(void));
 /* Called at each vertical blank in the middle of such a wait. */
 void pc_timing_set_blank_hook(void (*hook)(void));
