@@ -200,10 +200,17 @@ int evaluateEasing(short mode, short frame, short duration)
 /** evaluateEasing without its rounding, 0 to 1 (port/include/psxsys/pc_steady.h). */
 double pcEvaluateEasing(int mode, int frame, int duration)
 {
-    double value = frame >= duration ? 1.0 : (double)frame / duration;
+    double value;
     int curve = mode;
     int power;
     int i;
+
+    /* Every curve ends at 1. A curve the camera mode does not use can be junk. */
+    if (frame >= duration || mode > easingCustom3) {
+        return 1.0;
+    }
+
+    value = (double)frame / duration;
 
     if (mode >= easingCustom0) {
         curve = customEasings[mode - easingCustom0].curve;
