@@ -13243,6 +13243,12 @@ int getActionCost(u_int actionId, vs_ActorStats* stats, int updateStat)
     vs_Action* action;
     int statValue;
 
+#ifdef PLATFORM_PC
+    /* Never set for the base attack of a weapon without an action type (beasts and the like).
+     * The PS1 finds the 1 that func_80085A34 left in $a3, which pays the cost of 0. */
+    statValue = 1;
+#endif
+
     action = &vs_main_actions[actionId];
     cost = action->cost;
     actionType = action->type;
