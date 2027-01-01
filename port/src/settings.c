@@ -122,6 +122,9 @@ int pc_settings_set(PcSettings* s, const char* key, const char* v)
     if (strcmp(key, "fullscreen") == 0) {
         return set_flag(&s->fullscreen, v);
     }
+    if (strcmp(key, "fast_loading") == 0) {
+        return set_flag(&s->fastLoading, v);
+    }
     if (strcmp(key, "aspect") == 0) { /* the range of --aspect */
         if (sscanf(v, "%4d:%4d%c", &w, &h, &rest) != 2 || w <= 0 || h <= 0 || w * 3 < h * 4 || w > h * 4) {
             return 0;
@@ -200,9 +203,9 @@ int pc_settings_save(const PcSettings* s)
     fprintf(f, "# Vagrant Story PC port. Change these with the setup window (--setup) or by hand.\n"
         "disc = %s\nrenderer = %s\nscale = %d\nantialias = %d\ntexture_filter = %s\nanisotropy = %d\n"
         "steady_textures = %s\nin_between = %s\nsmooth_text = %s\nps1_colours = %s\n"
-        "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\ntexture_pack = %s\nmod = %s\n",
+        "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\nfast_loading = %s\ntexture_pack = %s\nmod = %s\n",
         s->disc, rendererNames[s->renderer], s->scale, s->antialias, filterNames[s->textureFilter], s->anisotropy,
-        FLAG(s->steadyTextures), FLAG(s->inBetween), FLAG(s->smoothText), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), s->texturePack, s->mod);
+        FLAG(s->steadyTextures), FLAG(s->inBetween), FLAG(s->smoothText), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), FLAG(s->fastLoading), s->texturePack, s->mod);
     ok = !ferror(f);
     ok = fclose(f) == 0 && ok && rename(temp, path) == 0;
     if (!ok) {

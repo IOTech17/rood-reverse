@@ -26,6 +26,7 @@ typedef struct PcSettings {
     int aspectW, aspectH;
     int hud43;
     int fullscreen;
+    int fastLoading;
 } PcSettings;
 
 /* The look the game has without any option. */

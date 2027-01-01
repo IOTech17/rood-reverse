@@ -12,6 +12,9 @@ int pc_cd_read_sector(int lba, void* out);
  * per emulated vertical blank by the timing layer. */
 void pc_cd_pump(void);
 
+/* --fast-loading: files do not wait for the drive's speed. */
+extern int pc_cd_fast;
+
 /* Delivers the movie-stream sectors due by the host clock (150/s). */
 void pc_cd_stream_poll(void);
 

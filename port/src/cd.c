@@ -45,6 +45,11 @@
  * could overwrite sectors it has not read yet: keep the original rate. */
 #define SECTORS_PER_VBLANK_X2 5 /* 5 sectors per 2 vblanks = 150/s at 60 Hz */
 
+/* --fast-loading: a file comes whole as soon as it is asked for. The game
+ * reads files straight into place (main.c, cdBufferModeNone), not through the
+ * ring buffer. Movies and streamed music keep the drive's speed. */
+PC_HOST int pc_cd_fast;
+
 /* The disc image (host side, not in save states). */
 static PC_HOST FILE* discImage;
 static PC_HOST long discSectors; /* number of raw sectors in the image */
@@ -500,7 +505,7 @@ void pc_cd_pump(void)
         pc_cd_stream_poll();
         return;
     }
-    while (budget-- > 0 && cd.reading && cd.readySystemOn && cd.readyCallback != NULL) {
+    while ((budget-- > 0 || pc_cd_fast) && cd.reading && cd.readySystemOn && cd.readyCallback != NULL) {
         DslRCB cb = cd.readyCallback;
         if (cd.sectorsLeft == 0) {
             break;

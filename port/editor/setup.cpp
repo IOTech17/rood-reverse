@@ -400,6 +400,8 @@ void finish_step()
     static const char* const kModeNames[] = { "Window", "Full screen" };
     pick("Start in", &settings->fullscreen, kModes, kModeNames, 2, 1);
     row_hint("F11 switches while playing.");
+    check("Faster loading", &settings->fastLoading,
+        "Rooms, menus and saves do not wait for the speed of the PS1's disc drive. Movies and music play as before.");
     ImGui::BeginDisabled(settings->renderer == PC_RENDER_SOFTWARE);
     folder("Texture pack", settings->texturePack, TO_PACK, settings->renderer == PC_RENDER_SOFTWARE
             ? "Needs OpenGL or Vulkan."

@@ -48,6 +48,7 @@ opens at the next start with software drawing chosen.
 | `aspect` | `4:3` to `4:1` | `--aspect` |
 | `hud_4_3` | `on`, `off`: with a wide `aspect`, HUD, menus, title and movies keep their 4:3 shape | `--hud-4-3` |
 | `fullscreen` | `on`, `off` | `--fullscreen` |
+| `fast_loading` | `on`, `off`: files load without waiting for the speed of the PS1's drive; movies and music play as before | `--fast-loading` |
 | `texture_pack` | folder | `--texture-pack` |
 | `mod` | folder | `--mod` |
 
