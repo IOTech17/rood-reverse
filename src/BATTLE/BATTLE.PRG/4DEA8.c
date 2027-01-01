@@ -3787,8 +3787,13 @@ int vs_battle_script_B5_removeMiscItem(u_char* script, UNUSED short slot)
  */
 int vs_battle_script_B6_setFlagToActorDistance(u_char* script, UNUSED short slot)
 {
-    vs_ActorPosition first;
-    vs_ActorPosition second;
+#ifdef PLATFORM_PC
+    /* An actor that does not exist leaves its position unset: the PS1 then finds the one
+     * from the previous use of this opcode, still in the same place on the stack. */
+    static
+#endif
+        vs_ActorPosition first,
+        second;
     short dx;
     short dz;
 
