@@ -37,8 +37,14 @@ static char itemActionCount = 0;
 static char itemActionListOffset = 0;
 
 char rangeRiskData[8];
+#ifdef PLATFORM_PC
+/* Base and total stats: the game writes the totals as D_80102488[4..6] and clears them
+ * as D_80102490, the array that follows it on the PS1. */
+short D_80102488[8];
+#else
 short D_80102488[4];
 char D_80102490[8];
+#endif
 short D_80102498[4];
 char menuActionsPageOffset;
 char vs_mainMenu_currentStatusViewItem;
@@ -1790,5 +1796,7 @@ VS_HIDDEN(menuActionsPageOffset);
 VS_HIDDEN(D_80102548);
 VS_HIDDEN(textHeaders);
 VS_HIDDEN(D_80102488);
+#ifndef PLATFORM_PC
 VS_HIDDEN(D_80102490);
+#endif
 VS_HIDDEN(D_80102498);

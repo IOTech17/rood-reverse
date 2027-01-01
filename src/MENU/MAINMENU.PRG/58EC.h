@@ -373,12 +373,17 @@ enum vs_mainMenu_statPage {
 // Avoids breaking .bss order
 #ifndef VS_58EC_INCLUDE
 extern char rangeRiskData[8];
+#ifdef PLATFORM_PC
+extern short D_80102488[8];
+#define D_80102490 (D_80102488[4])
+#else
 extern short D_80102488[4];
 
 /**
  * memzero'd but otherwise seems to be unused.
  */
 extern char D_80102490[8];
+#endif
 
 extern short D_80102498[4];
 
