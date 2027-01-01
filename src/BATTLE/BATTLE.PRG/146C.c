@@ -339,6 +339,7 @@ int pc_room_reload_take(void);
 void pc_hud(const void* nextPrim, int x);                    /* port/include/psxsys/pc_hud.h */
 void pc_hud_drawn(void);
 void pc_timing_flip_follows(void);                           /* port/include/psxsys/pc_timing.h */
+int pc_pad_camera(int* yaw, int* pitch);                     /* port/include/psxsys/pc_pad.h */
 void pc_picture_drawn(void);                                 /* port/include/psxsys/pc_window.h */
 static void pcReloadRoom(ActorLocation* at);
 static unsigned int pcModLba; /* the room file loadMpd queued */
@@ -2445,6 +2446,33 @@ void snapLookAtToPosition(VECTOR* arg0)
 // https://decomp.me/scratch/axID6
 void func_8006E158(void)
 {
+#ifdef PLATFORM_PC
+    int yaw, pitch, stick = pc_pad_camera(&yaw, &pitch);
+    SphericalCamera* camera = &vs_battle_cameraCurrentSpherical;
+
+    // The right stick turns the camera freely and tilts it between the game's own
+    // steepest and flattest view (setCameraPitchPreset).
+    if (stick && !CAMERA_INPUT_LOCKED()) {
+        if (pitch != 0) {
+            pitch += camera->values.pitch;
+            camera->values.pitch = pitch < -0x300 ? -0x300 : pitch > -0x80 ? -0x80 : pitch;
+        }
+        if (yaw != 0) {
+            camera->values.yaw = (camera->values.yaw + yaw) & 0xFFF;
+            camera->delta.yaw = 0;
+            camera->delta.distance = 0;
+            return;
+        }
+        // From between two of the eight views, L1 and R1 go to the next one.
+        if (camera->delta.yaw == 0 && (camera->values.yaw & 0x1FF)) {
+            if ((vs_main_buttonsPreviousState & (PADL1 | PADR1)) == PADR1) {
+                camera->delta.yaw = 1;
+                camera->delta.pitch = camera->values.yaw & ~0x1FF;
+                return;
+            }
+        }
+    }
+#endif
     if (vs_battle_cameraCurrentSpherical.delta.yaw == 0) {
         if (!CAMERA_INPUT_LOCKED()) {
             if ((vs_main_buttonsPreviousState & (PADL1 | PADR1)) == PADR1) {
@@ -2478,6 +2506,12 @@ void func_8006E158(void)
                     vs_battle_cameraCurrentSpherical.delta.distance = 40;
                 }
             }
+#ifdef PLATFORM_PC
+            // Started between two views (right stick): not past the next one.
+            if (stick && camera->values.yaw < camera->delta.pitch) {
+                camera->values.yaw = camera->delta.pitch;
+            }
+#endif
             if (vs_battle_cameraCurrentSpherical.values.yaw
                 <= vs_battle_cameraCurrentSpherical.delta.pitch) {
                 vs_battle_cameraCurrentSpherical.values.yaw &= 0xE00;
@@ -2504,6 +2538,12 @@ void func_8006E158(void)
                     vs_battle_cameraCurrentSpherical.delta.distance = 40;
                 }
             }
+#ifdef PLATFORM_PC
+            // Started between two views (right stick): not past the next one.
+            if (stick && camera->values.yaw > camera->delta.pitch) {
+                camera->values.yaw = camera->delta.pitch;
+            }
+#endif
             if (vs_battle_cameraCurrentSpherical.values.yaw
                 >= vs_battle_cameraCurrentSpherical.delta.pitch) {
                 vs_battle_cameraCurrentSpherical.values.yaw &= 0xE00;
@@ -2832,6 +2872,13 @@ void func_8006EC7C(void)
                 (vs_battle_cameraCurrentSpherical.values.pitch + (temp_a1 / 3)) % ONE;
         }
     }
+#ifdef PLATFORM_PC
+    if (pc_pad_camera(&var_a0, &temp_a1)) {
+        vs_battle_cameraCurrentSpherical.values.yaw =
+            (vs_battle_cameraCurrentSpherical.values.yaw + var_a0) % ONE;
+        vs_battle_cameraCurrentSpherical.values.pitch += temp_a1;
+    }
+#endif
 
     if (vs_battle_cameraCurrentSpherical.values.pitch > 896) {
         vs_battle_cameraCurrentSpherical.values.pitch = 896;

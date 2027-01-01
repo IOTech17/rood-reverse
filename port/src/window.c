@@ -33,6 +33,7 @@
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define WINDOW_SCALE   3   /* initial size: 320x240 * 3 (wider with --aspect) */
 #define LOGICAL_W      (LOGICAL_H * pc_aspect_w / pc_aspect_h) /* drawing area, letterboxed by SDL */
@@ -377,6 +378,33 @@ static uint16_t gamepad_buttons(void)
     return pressed;
 }
 
+/* The sticks for pc_pad_set_sticks: of several controllers, the one that is
+ * moved most. */
+static void gamepad_sticks(void)
+{
+    static const SDL_GamepadAxis axes[4] = { SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX,
+        SDL_GAMEPAD_AXIS_RIGHTY };
+    int present = 0, most = -1, best[4] = { 0 };
+    size_t i, a;
+    for (i = 0; i < SDL_arraysize(gamepads); ++i) {
+        int v[4], moved = 0;
+        if (gamepads[i] == NULL || !SDL_GamepadHasAxis(gamepads[i], SDL_GAMEPAD_AXIS_LEFTX)
+            || !SDL_GamepadHasAxis(gamepads[i], SDL_GAMEPAD_AXIS_RIGHTX)) {
+            continue;
+        }
+        present = 1;
+        for (a = 0; a < 4; ++a) {
+            v[a] = SDL_GetGamepadAxis(gamepads[i], axes[a]);
+            moved = SDL_max(moved, SDL_abs(v[a]));
+        }
+        if (moved > most) {
+            most = moved;
+            memcpy(best, v, sizeof best);
+        }
+    }
+    pc_pad_set_sticks(present, best[0], best[1], best[2], best[3]);
+}
+
 static void add_gamepad(SDL_JoystickID id)
 {
     size_t i;
@@ -433,6 +461,58 @@ static void handle_key(const SDL_KeyboardEvent* k)
     }
 }
 
+/* VS_TEST_PAD=FILE (QA): a simulated controller. Lines "FRAME NAME VALUE" in
+ * order, NAME one of SDL's buttons (a, dpup...), axes (leftx... with -32768 to
+ * 32767) or "plug" (1 with sticks, 2 without, 0 out). */
+static void test_pad(void)
+{
+    static PC_HOST FILE* f;
+    static PC_HOST int opened, value;
+    static PC_HOST long at = -1;
+    static PC_HOST char name[32];
+    static PC_HOST SDL_JoystickID id;
+    static PC_HOST SDL_Joystick* joystick;
+    if (!opened) {
+        const char* path = getenv("VS_TEST_PAD");
+        opened = 1;
+        f = path != NULL ? fopen(path, "r") : NULL;
+    }
+    while (f != NULL) {
+        if (at < 0 && fscanf(f, "%ld %31s %d", &at, name, &value) != 3) {
+            fclose(f);
+            f = NULL;
+            return;
+        }
+        if (at > pc_frames_shown()) {
+            return;
+        }
+        if (strcmp(name, "plug") == 0) {
+            if (joystick != NULL) {
+                SDL_CloseJoystick(joystick);
+                SDL_DetachVirtualJoystick(id);
+                joystick = NULL;
+            }
+            if (value) {
+                SDL_VirtualJoystickDesc d;
+                SDL_INIT_INTERFACE(&d);
+                d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+                d.name = "Test controller";
+                d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+                d.naxes = value == 1 ? SDL_GAMEPAD_AXIS_COUNT : 0;
+                d.button_mask = (1u << SDL_GAMEPAD_BUTTON_MISC1) - 1;
+                d.axis_mask = value == 1 ? (1u << SDL_GAMEPAD_AXIS_COUNT) - 1 : 0;
+                id = SDL_AttachVirtualJoystick(&d);
+                joystick = SDL_OpenJoystick(id);
+            }
+        } else if (SDL_GetGamepadAxisFromString(name) != SDL_GAMEPAD_AXIS_INVALID) {
+            SDL_SetJoystickVirtualAxis(joystick, SDL_GetGamepadAxisFromString(name), (Sint16)value);
+        } else {
+            SDL_SetJoystickVirtualButton(joystick, SDL_GetGamepadButtonFromString(name), value != 0);
+        }
+        at = -1;
+    }
+}
+
 void pc_window_poll_input(void)
 {
     SDL_Event e;
@@ -464,6 +544,8 @@ void pc_window_poll_input(void)
             break;
         }
     }
+    test_pad();
+    gamepad_sticks();
     pc_pad_set_buttons((uint16_t)(keyboardButtons | gamepad_buttons()));
 }
 

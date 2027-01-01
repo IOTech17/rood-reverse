@@ -1,12 +1,13 @@
 // The setup window (pc_settings.h pc_setup_run): shown when the game has no
-// usable disc yet, or asked for (--setup, the editor's Game menu). Three
-// steps: the player's game files, the picture, and the rest. It runs before
-// the game, in its own window, with SDL's renderer.
+// usable disc yet, or asked for (--setup, the editor's Game menu). Four
+// steps: the player's game files, the picture, the controls, and the rest. It
+// runs before the game, in its own window, with SDL's renderer.
 //
 // The hardware renderers are tried first in a copy of the program (--probe),
 // so a graphics driver that fails or crashes only makes its choice
 // unavailable here.
 #include "editor_internal.h"
+#include "pc_pad.h"
 #include "pc_settings.h"
 
 #include "backends/imgui_impl_sdl3.h"
@@ -26,7 +27,7 @@ PcSettings* settings;
 const PcSetupHost* host;
 SDL_Window* window;
 SDL_Renderer* renderer;
-int step;            // 0 game files, 1 picture, 2 finish
+int step;            // 0 game files, 1 picture, 2 controls, 3 finish
 int result;          // of pc_setup_run
 bool running;
 std::string problem; // saving failed
@@ -394,6 +395,42 @@ void picture_step()
     ImGui::EndDisabled();
 }
 
+void percent(const char* label, int* value, int low, int high)
+{
+    row(label);
+    ImGui::PushID(label);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+    ImGui::SliderInt("##value", value, low, high, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::PopID();
+}
+
+void controls_step()
+{
+    static const int kSticks[] = { PC_STICKS_OFF, PC_STICKS_PS1, PC_STICKS_CAMERA };
+    static const char* const kStickNames[] = { "Off", "As on the PS1", "Right stick turns the camera" };
+    hint("On the keyboard: arrows, X = Cross, C = Circle, S = Square, D = Triangle, Q/E = L1/R1, 1/3 = L2/R2, Enter = Start, "
+         "Backspace = Select.\n"
+         "F5 saves the moment, F9 goes back to it. F1 opens the editor; its Game menu brings you back to these settings.");
+    ImGui::SeparatorText("Sticks of a controller");
+    pick("Use them", &settings->sticks, kSticks, kStickNames, 3, PC_STICKS_CAMERA);
+    row_hint(settings->sticks == PC_STICKS_OFF ? "The controller is a pad without sticks, as the game's first players had."
+            : settings->sticks == PC_STICKS_PS1
+            ? "The left stick walks in any direction, always at the same speed. The right stick pushed far opens the first-person view; "
+              "both move the map."
+            : "As on the PS1, but the right stick turns and tilts the camera instead. L1 and R1 still turn it in steps, and Start "
+              "opens the first-person view. This is not in the original game.");
+    ImGui::BeginDisabled(settings->sticks == PC_STICKS_OFF);
+    percent("Dead zone", &settings->deadZone, 5, 80);
+    row_hint("How far a stick moves before it counts. The game's own is 50%; raise it if something moves by itself.");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(settings->sticks != PC_STICKS_CAMERA);
+    percent("Camera speed", &settings->cameraSpeed, 25, 300);
+    row_hint("100% is as fast as L1 and R1.");
+    check("Invert left/right", &settings->invertX, "For the camera on the right stick.");
+    check("Invert up/down", &settings->invertY, "For the camera on the right stick.");
+    ImGui::EndDisabled();
+}
+
 void finish_step()
 {
     static const int kModes[] = { 0, 1 };
@@ -408,10 +445,6 @@ void finish_step()
             : "A folder of replacement textures (.png), if you have one.");
     ImGui::EndDisabled();
     folder("Mod", settings->mod, TO_MOD, "A folder of new or changed rooms, if you have one.");
-    ImGui::SeparatorText("Controls");
-    hint("Play with a game controller, or on the keyboard: arrows, X = Cross, C = Circle, S = Square, D = Triangle, Q/E = L1/R1, "
-         "1/3 = L2/R2, Enter = Start, Backspace = Select.\n"
-         "F5 saves the moment, F9 goes back to it. F1 opens the editor; its Game menu brings you back to these settings.");
     ImGui::SeparatorText("Where things are kept");
     if (host->savesPath != nullptr) {
         hint((std::string("Your saves: ") + host->savesPath).c_str());
@@ -437,9 +470,9 @@ void draw()
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::Begin("setup", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-    static const char* const kSteps[] = { "1. Game files", "2. Picture", "3. Start" };
+    static const char* const kSteps[] = { "1. Game files", "2. Picture", "3. Controls", "4. Start" };
     const bool usable = discState > PC_DISC_BAD;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         ImGui::BeginDisabled(i > 0 && !usable);
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(i == step ? ImGuiCol_ButtonActive : ImGuiCol_WindowBg));
         if (ImGui::Button(kSteps[i])) {
@@ -464,6 +497,8 @@ void draw()
         files_step();
     } else if (step == 1) {
         picture_step();
+    } else if (step == 2) {
+        controls_step();
     } else {
         finish_step();
     }
@@ -482,8 +517,8 @@ void draw()
     ImGui::SameLine();
     ImGui::BeginDisabled(!usable);
     ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-    if (ImGui::Button(step < 2 ? "Next" : "Start the game", ImVec2(w, 0))) {
-        if (step < 2) {
+    if (ImGui::Button(step < 3 ? "Next" : "Start the game", ImVec2(w, 0))) {
+        if (step < 3) {
             ++step;
         } else {
             finish();

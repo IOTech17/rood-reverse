@@ -347,6 +347,7 @@ signed char animOffset2[][2] = { ANIM_ROWS(ANIM_ROW2) };
 #undef ANIM_ROWS
 
 #ifdef PLATFORM_PC
+int pc_pad_camera(int* yaw, int* pitch); /* port/include/psxsys/pc_pad.h */
 vs_Action vs_main_actions[256]; /* read from the player's disc (port/src/assets.c) */
 #else
 #include "build/assets/SLUS_010.40/vs_main_actions.h"
@@ -1716,6 +1717,12 @@ int vs_main_processPadState(void)
         if (vs_main_portInfo[0].rStickY >= 241) {
             vs_main_buttonsState |= PADLdown;
         }
+
+#ifdef PLATFORM_PC
+        if (pc_pad_camera(&i, &i)) { // the right stick turns the camera: no R3
+            break;
+        }
+#endif
 
         if (vs_main_portInfo[0].lStickX < 32) {
             vs_main_buttonsState |= PADj;

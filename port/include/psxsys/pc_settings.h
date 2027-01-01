@@ -27,6 +27,10 @@ typedef struct PcSettings {
     int hud43;
     int fullscreen;
     int fastLoading;
+    int sticks;      /* PC_STICKS_* of pc_pad.h */
+    int deadZone;    /* of the sticks, percent */
+    int cameraSpeed; /* percent */
+    int invertX, invertY;
 } PcSettings;
 
 /* The look the game has without any option. */

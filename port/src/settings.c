@@ -1,6 +1,7 @@
 /* The player's settings file (pc_settings.h): "name = value" lines, written
  * by the setup window and readable by hand. Command-line options are applied
  * after it, so they win. */
+#include "pc_pad.h"
 #include "pc_platform.h"
 #include "pc_settings.h"
 
@@ -11,6 +12,7 @@
 
 static const char* const rendererNames[] = { "software", "opengl", "vulkan" };
 static const char* const filterNames[] = { "off", "bilinear", "trilinear" };
+static const char* const stickNames[] = { "off", "ps1", "camera" };
 
 void pc_settings_default(PcSettings* s)
 {
@@ -18,6 +20,8 @@ void pc_settings_default(PcSettings* s)
     s->scale = 1;
     s->aspectW = 4;
     s->aspectH = 3;
+    s->deadZone = PC_DEAD_ZONE_PS1;
+    s->cameraSpeed = 100;
 }
 
 static int set_flag(int* out, const char* v)
@@ -125,6 +129,27 @@ int pc_settings_set(PcSettings* s, const char* key, const char* v)
     if (strcmp(key, "fast_loading") == 0) {
         return set_flag(&s->fastLoading, v);
     }
+    if (strcmp(key, "sticks") == 0) {
+        for (n = 0; n < 3; ++n) {
+            if (strcmp(v, stickNames[n]) == 0) {
+                s->sticks = n;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (strcmp(key, "stick_dead_zone") == 0) {
+        return set_number(&s->deadZone, v, 5, 80);
+    }
+    if (strcmp(key, "camera_speed") == 0) {
+        return set_number(&s->cameraSpeed, v, 25, 300);
+    }
+    if (strcmp(key, "invert_camera_x") == 0) {
+        return set_flag(&s->invertX, v);
+    }
+    if (strcmp(key, "invert_camera_y") == 0) {
+        return set_flag(&s->invertY, v);
+    }
     if (strcmp(key, "aspect") == 0) { /* the range of --aspect */
         if (sscanf(v, "%4d:%4d%c", &w, &h, &rest) != 2 || w <= 0 || h <= 0 || w * 3 < h * 4 || w > h * 4) {
             return 0;
@@ -203,9 +228,12 @@ int pc_settings_save(const PcSettings* s)
     fprintf(f, "# Vagrant Story PC port. Change these with the setup window (--setup) or by hand.\n"
         "disc = %s\nrenderer = %s\nscale = %d\nantialias = %d\ntexture_filter = %s\nanisotropy = %d\n"
         "steady_textures = %s\nin_between = %s\nsmooth_text = %s\nps1_colours = %s\n"
-        "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\nfast_loading = %s\ntexture_pack = %s\nmod = %s\n",
+        "dither = %s\naspect = %d:%d\nhud_4_3 = %s\nfullscreen = %s\nfast_loading = %s\n"
+        "sticks = %s\nstick_dead_zone = %d\ncamera_speed = %d\ninvert_camera_x = %s\ninvert_camera_y = %s\n"
+        "texture_pack = %s\nmod = %s\n",
         s->disc, rendererNames[s->renderer], s->scale, s->antialias, filterNames[s->textureFilter], s->anisotropy,
-        FLAG(s->steadyTextures), FLAG(s->inBetween), FLAG(s->smoothText), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), FLAG(s->fastLoading), s->texturePack, s->mod);
+        FLAG(s->steadyTextures), FLAG(s->inBetween), FLAG(s->smoothText), FLAG(s->ps1Colours), FLAG(s->dither), s->aspectW, s->aspectH, FLAG(s->hud43), FLAG(s->fullscreen), FLAG(s->fastLoading),
+        stickNames[s->sticks], s->deadZone, s->cameraSpeed, FLAG(s->invertX), FLAG(s->invertY), s->texturePack, s->mod);
     ok = !ferror(f);
     ok = fclose(f) == 0 && ok && rename(temp, path) == 0;
     if (!ok) {

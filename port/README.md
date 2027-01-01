@@ -22,7 +22,9 @@ restarts at the title screen).
 2. **Picture**: each renderer is tried first, and only those that work on
    your computer can be chosen. Without a change the game looks as it always
    did: software, 4:3, PS1 resolution.
-3. **Start**: window or full screen, a texture pack, a mod.
+3. **Controls**: what the sticks of a controller do. By default nothing, as
+   with the PS1's first pads.
+4. **Start**: window or full screen, a texture pack, a mod.
 
 If the game stops while it starts with OpenGL or Vulkan, the setup window
 opens at the next start with software drawing chosen.
@@ -49,6 +51,10 @@ opens at the next start with software drawing chosen.
 | `hud_4_3` | `on`, `off`: with a wide `aspect`, HUD, menus, title and movies keep their 4:3 shape | `--hud-4-3` |
 | `fullscreen` | `on`, `off` | `--fullscreen` |
 | `fast_loading` | `on`, `off`: files load without waiting for the speed of the PS1's drive; movies and music play as before | `--fast-loading` |
+| `sticks` | `off`: a controller is a pad without sticks; `ps1`: as a DualShock in the original (left stick walks in any direction, right stick pushed far = R3, the first-person view; it also turns the map); `camera`: the same, but the right stick turns and tilts the camera | `--set` |
+| `stick_dead_zone` | 5 to 80: how far a stick moves before it counts, percent (50 = the game's own) | `--set` |
+| `camera_speed` | 25 to 300: of the right stick, percent (100 = as fast as L1 and R1) | `--set` |
+| `invert_camera_x`, `invert_camera_y` | `on`, `off`: of the right stick | `--set` |
 | `texture_pack` | folder | `--texture-pack` |
 | `mod` | folder | `--mod` |
 

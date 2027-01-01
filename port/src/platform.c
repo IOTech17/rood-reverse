@@ -761,6 +761,11 @@ static void apply_settings(const PcSettings* s)
     pc_hud_on = s->hud43;
     pc_window_fullscreen(s->fullscreen);
     pc_cd_fast = s->fastLoading;
+    pc_pad_sticks = s->sticks;
+    pc_pad_dead_zone = s->deadZone;
+    pc_pad_camera_speed = s->cameraSpeed;
+    pc_pad_invert_x = s->invertX;
+    pc_pad_invert_y = s->invertY;
 }
 
 /* The setup window, then the game in a fresh process image (exec) with the

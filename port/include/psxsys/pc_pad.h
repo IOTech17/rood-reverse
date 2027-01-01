@@ -26,6 +26,24 @@ enum {
 /* Sets the buttons currently held (PC_BTN_* bits, 1 = pressed). */
 void pc_pad_set_buttons(uint16_t pressed);
 
+/* The "sticks" setting: what a controller with two sticks is to the game. */
+enum {
+    PC_STICKS_OFF,    /* a pad without sticks */
+    PC_STICKS_PS1,    /* a DualShock */
+    PC_STICKS_CAMERA, /* the same, but the right stick turns the camera */
+};
+#define PC_DEAD_ZONE_PS1 50 /* the game's own, in percent of a stick's way */
+extern int pc_pad_sticks, pc_pad_dead_zone, pc_pad_camera_speed; /* percent */
+extern int pc_pad_invert_x, pc_pad_invert_y;
+
+/* The sticks of the controller in use (SDL's axes, -32768 to 32767), or
+ * present = 0. Before pc_pad_set_buttons, which passes them on. */
+void pc_pad_set_sticks(int present, int leftX, int leftY, int rightX, int rightY);
+
+/* For the game's camera code: 1 if the right stick turns the camera, and by
+ * how much this picture (4096 = a full turn). */
+int pc_pad_camera(int* yaw, int* pitch);
+
 /* Writes the controller replies into the game's buffers (once per vblank). */
 void pc_pad_poll(void);
 
