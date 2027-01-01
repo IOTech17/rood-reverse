@@ -896,6 +896,9 @@ int pc_gpu_gl_init(int s, int exact)
     pc_gpu_gl_load(0, 0, PC_VRAM_W, PC_VRAM_H);
     pc_log("%s renderer: %dx%d target (scale %d)%s", pc_gpu_backend->name, PC_VRAM_W * scale, PC_VRAM_H * scale,
         scale, exact ? ", PS1 colours" : "");
+    if (pc_between_on) { /* a large surface: made now, not at the first scene */
+        pc_gpu_backend->stash(0, 0, 320, 240, 0);
+    }
     return 1;
 }
 

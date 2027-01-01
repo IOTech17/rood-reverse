@@ -33,6 +33,7 @@ static PC_HOST struct {
     unsigned texture;
 } made[FONTS]; /* some parts of the game load another font there */
 static PC_HOST int current, nextFont;
+static PC_HOST int madeNow; /* characters of the status display made in this picture */
 static PC_HOST SDL_Thread* maker;
 static PC_HOST uint16_t (*font)[PC_FONT_W / 4]; /* the VRAM's when it was begun */
 static PC_HOST uint8_t* pixels;
@@ -186,6 +187,7 @@ static int make(void* unused)
 void pc_letters_prepare(void)
 {
     uint64_t now;
+    madeNow = 0;
     if (maker != NULL) {
         if (SDL_GetThreadState(maker) != SDL_THREAD_COMPLETE) {
             return;
@@ -254,6 +256,12 @@ unsigned pc_letters_status(int u, int v, int w, int h)
     status[i].fresh = 1;
     if (status[i].w != 0 && status[i].hash == now) {
         return status[i].texture;
+    }
+    /* Each takes 2 or 3 ms. All of them come at once when the display first
+     * shows, in the dark: the rest stay as the game has them for a few pictures. */
+    if (++madeNow > 2) {
+        status[i].fresh = 0;
+        return 0;
     }
     status[i].u = (uint8_t)u;
     status[i].v = (uint8_t)v;
