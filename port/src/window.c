@@ -126,42 +126,67 @@ static int shot_due(void)
     return shotPath != NULL && pc_frames_shown() == shotFrame && delay-- <= 0;
 }
 
+/* The window's pixels as they are shown (8-bit RGB, malloc'd), NULL: not readable. */
+static uint8_t* read_window(int* w, int* h)
+{
+    uint8_t* packed = NULL;
+    if (glContext != NULL) {
+        SDL_GetWindowSizeInPixels(window, w, h);
+        packed = malloc((size_t)*w * (size_t)*h * 3);
+        if (packed != NULL && !pc_present_gl_read(*w, *h, packed)) {
+            free(packed);
+            packed = NULL;
+        }
+    } else {
+        SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED); /* with its borders */
+        SDL_Surface* s = SDL_RenderReadPixels(renderer, NULL);
+        if (s != NULL && (packed = malloc((size_t)s->w * (size_t)s->h * 3)) != NULL) {
+            SDL_ConvertPixels(s->w, s->h, s->format, s->pixels, s->pitch, SDL_PIXELFORMAT_RGB24, packed, s->w * 3);
+            *w = s->w;
+            *h = s->h;
+        }
+        SDL_DestroySurface(s);
+    }
+    return packed;
+}
+
 static void save_window_shot(void)
 {
-    SDL_Surface* s = NULL;
-    SDL_Surface* rgb24 = NULL;
-    FILE* f;
-    if (glContext != NULL) {
+    int w = 0, h = 0;
+    uint8_t* packed = read_window(&w, &h);
+    if (packed != NULL) {
+        write_ppm(shotPath, packed, w, h);
+        pc_log("window: frame %ld saved to %s (%dx%d)", shotFrame, shotPath, w, h);
+    } else {
+        pc_log("window: cannot read the window for %s", shotPath);
+    }
+    free(packed);
+}
+
+/* VS_WINDOW_SEQ=FIRST-LAST:FILE (QA): every picture the window shows, as PPM
+ * one after another, "# F real" or "# F mid" (an in-between one). */
+static void dump_window(int between)
+{
+    static PC_HOST int opened;
+    static PC_HOST int first, last;
+    static PC_HOST FILE* out;
+    if (!opened) {
+        const char* e = SDL_getenv("VS_WINDOW_SEQ");
+        opened = 1;
+        if (e != NULL && SDL_strchr(e, ':') != NULL && SDL_sscanf(e, "%d-%d", &first, &last) == 2) {
+            out = fopen(SDL_strchr(e, ':') + 1, "wb");
+        }
+    }
+    if (out != NULL && pc_frames_shown() >= first && pc_frames_shown() <= last) {
         int w = 0, h = 0;
-        uint8_t* packed;
-        SDL_GetWindowSizeInPixels(window, &w, &h);
-        packed = malloc((size_t)w * (size_t)h * 3);
-        if (packed != NULL && pc_present_gl_read(w, h, packed)) {
-            write_ppm(shotPath, packed, w, h);
-            pc_log("window: frame %ld saved to %s (%dx%d)", shotFrame, shotPath, w, h);
-        } else {
-            pc_log("window: cannot read the window for %s", shotPath);
+        uint8_t* packed = read_window(&w, &h);
+        if (packed != NULL) {
+            fprintf(out, "P6\n# %ld %s\n%d %d\n255\n", pc_frames_shown(), between ? "mid" : "real", w, h);
+            fwrite(packed, 3, (size_t)w * (size_t)h, out);
+            fflush(out);
         }
         free(packed);
-        return;
-    } else {
-        s = SDL_RenderReadPixels(renderer, NULL);
-        rgb24 = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24) : NULL;
     }
-    f = rgb24 ? fopen(shotPath, "wb") : NULL;
-    if (f != NULL) {
-        int y;
-        fprintf(f, "P6\n%d %d\n255\n", rgb24->w, rgb24->h);
-        for (y = 0; y < rgb24->h; ++y) {
-            fwrite((const uint8_t*)rgb24->pixels + (size_t)y * rgb24->pitch, 3, (size_t)rgb24->w, f);
-        }
-        fclose(f);
-        pc_log("window: frame %ld saved to %s", shotFrame, shotPath);
-    } else {
-        pc_log("window: cannot save %s: %s", shotPath, SDL_GetError());
-    }
-    SDL_DestroySurface(rgb24);
-    SDL_DestroySurface(s);
 }
 
 static PC_HOST int keys[PC_BUTTONS], pads[PC_BUTTONS]; /* PcSettings */
@@ -544,6 +569,7 @@ static void show_frame(int w, int h, int between)
             save_window_shot();
             shotPath = NULL;
         }
+        dump_window(between);
         pc_gpu_gl_times();
         SDL_GL_SwapWindow(window);
         return;
@@ -563,6 +589,7 @@ static void show_frame(int w, int h, int between)
         save_window_shot();
         shotPath = NULL;
     }
+    dump_window(between);
     SDL_RenderPresent(renderer);
 }
 
