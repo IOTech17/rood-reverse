@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What the window shows, checked off screen with the hardware renderers:
 the game's picture reaches the window's edges whatever its size, a fade to
-black leaves no line lit, and in-between pictures leave still backdrops alone.
+black leaves no line lit, in-between pictures leave still backdrops alone, and
+the letters of --smooth-text are ready before the first speech bubble.
 
   window_check.py EXE OUT     (about a minute; EXE's disc as usual)
 """
@@ -96,6 +97,10 @@ def main():
                 last, mid = g, None
         bad += moved > 0
         print("ok  " if not moved else "BAD ", renderer, "backdrop:", moved, "in-between pictures with a tile out of place")
+    run("text", ["--vulkan", "--press", PRESS, "--smooth-text", "--max-frames", "3100"] + SKY)
+    waits = open(os.path.join(OUT, "text", "log")).read().count("waits for the font")
+    bad += waits > 0
+    print("ok  " if not waits else "BAD ", "first speech bubble: waited for its letters" if waits else "first speech bubble: letters ready")
     os.remove(state)
     print("window check:", "passed" if not bad else f"{bad} FAILED")
     return bad != 0

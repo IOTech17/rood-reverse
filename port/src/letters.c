@@ -186,7 +186,13 @@ static int make(void* unused)
 void pc_letters_prepare(void)
 {
     uint64_t now;
-    if (!changed || maker != NULL) {
+    if (maker != NULL) {
+        if (SDL_GetThreadState(maker) != SDL_THREAD_COMPLETE) {
+            return;
+        }
+        finish(); /* now, not at its first letter: the next font waits for it */
+    }
+    if (!changed) {
         return;
     }
     changed = 0;
@@ -219,6 +225,9 @@ unsigned pc_letters_texture(void)
         finish(); /* another font already */
     }
     pc_letters_prepare();
+    if (maker != NULL && SDL_GetThreadState(maker) != SDL_THREAD_COMPLETE) {
+        pc_log("smooth text: the picture waits for the font");
+    }
     finish();
     return made[current].texture;
 }
