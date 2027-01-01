@@ -81,7 +81,7 @@ static PC_HOST struct {
     int late; /* more was drawn there since it was drawn halfway */
 } again;
 #define OPS 4096
-#define AGAIN_VERTS (1 << 17)
+#define AGAIN_VERTS (1 << 18)
 #define AGAIN_PIXELS (1 << 20)
 static void again_log(const Op* op);
 static void again_load(int x, int y, int w, int h, int tile);
