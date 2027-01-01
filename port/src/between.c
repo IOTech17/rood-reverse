@@ -478,10 +478,13 @@ void pc_between_find(uint32_t key, int n, const int (*xy)[2], int part, PcBetwee
             ++found;
         }
     }
-    if (found == n) {
+    /* A rectangle has one corner: a raindrop's point is on a tile of the
+     * backdrop's now and then. One that stood still stays (below). */
+    int one = n == 1 && found == 1;
+    if (found == n && !one) {
         return;
     }
-    for (int i = 0; i < n && found != 0; ++i) { /* some only: by chance */
+    for (int i = 0; i < n && found != 0 && !one; ++i) { /* some only: by chance */
         out[i].x = (float)xy[i][0];
         out[i].y = (float)xy[i][1];
         out[i].q = 1.0f;
@@ -526,7 +529,13 @@ void pc_between_find(uint32_t key, int n, const int (*xy)[2], int part, PcBetwee
             int dx = abs(o->x[i] - xy[i][0]), dy = abs(o->y[i] - xy[i][1]);
             far = dx > far ? dx : dy > far ? dy : far;
         }
-        if (part != 0 && part < PARTS && far < 64) {
+        if (one) {
+            if (far == 0) {
+                out[0].x = (float)xy[0][0];
+                out[0].y = (float)xy[0][1];
+                out[0].from = 0;
+            }
+        } else if (part != 0 && part < PARTS && far < 64) {
             int dx = xy[0][0] - o->x[0], dy = xy[0][1] - o->y[0], i;
             for (i = 0; i < t->shiftCount[part] && (t->shifts[part][i][0] != dx || t->shifts[part][i][1] != dy); ++i) {
             }
