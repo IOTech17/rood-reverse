@@ -9279,6 +9279,12 @@ void initialiseCameraFromSpherical(
     int temp_v0;
     int var_v0;
 
+#ifdef PLATFORM_PC
+    /* When a saved game loads there is no actor 0 yet, so the position stays unset and the
+     * camera's first height depends on it. These are the stack leftovers the PS1 finds. */
+    setVector(&sp10.unk0.unk4, 23680, -32763, -16);
+#endif
+
     if (facing != -1) {
         var_v0 = facing;
         temp_v0 = vs_battle_cameraCurrentSpherical.values.yaw;
