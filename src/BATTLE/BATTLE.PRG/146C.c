@@ -16831,7 +16831,7 @@ void func_8008C6B4(int arg0, int arg1)
     }
 }
 
-static short const D_80068BEC[] = { 8, 14, 16, 11, 7, 3, 1 };
+static short const D_80068BEC[] = { 8, 14, 16, 11, 7, 3, 1, 0 };
 
 int func_8008C8A8(void)
 {
