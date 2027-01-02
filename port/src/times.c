@@ -4,6 +4,7 @@
 #include "pc_platform.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 PC_HOST int pc_times_on;
@@ -21,6 +22,10 @@ int pc_times_open(const char* path)
 {
     out = fopen(path, "w");
     pc_times_on = out != NULL;
+    if (pc_times_on) { /* kept in memory: a write can wait half a second for a busy disk */
+        enum { ROOM = 64 << 20 };
+        setvbuf(out, malloc(ROOM), _IOFBF, ROOM);
+    }
     return pc_times_on;
 }
 
@@ -36,7 +41,6 @@ void pc_times_picture(long frame)
     if (pc_times_on) {
         fprintf(out, "P %ld %lld %lld %lld\n", frame, now(CLOCK_MONOTONIC), (long long)pc_times_waited,
             now(CLOCK_PROCESS_CPUTIME_ID));
-        fflush(out);
     }
 }
 
