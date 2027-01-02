@@ -13,7 +13,7 @@ import shutil
 import sys
 import threading
 
-MIN_FREE = 2 << 30          # bytes: always keep at least 2 GiB free...
+MIN_FREE = 20 << 30         # bytes: always keep at least 20 GiB free...
 MIN_FREE_FRACTION = 0.10    # ...and 10% of the filesystem
 MAX_FILE = 4 << 30          # largest single file the game may write
 
