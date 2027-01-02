@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -125,12 +126,39 @@ int pc_cd_open(const char* path)
     return 1;
 }
 
+/* The sector that sector_ready() found in memory, for the read that follows:
+ * by then the system may have dropped it. */
+static PC_HOST struct { int lba; u_char raw[RAW_SECTOR_BYTES]; } held = { -1 };
+
 void pc_cd_close(void)
 {
     if (discImage != NULL) {
         fclose(discImage);
         discImage = NULL;
+        held.lba = -1;
     }
+}
+
+#define AHEAD_SECTORS 256
+
+/* VS_SLOW_DISK=MS (sound_check.py): a pretended disk that takes MS for each
+ * piece of AHEAD_SECTORS. Returns how long sector lba still takes. */
+static int64_t slow_disk_ns(int lba)
+{
+    static PC_HOST int ms = -1, from = -AHEAD_SECTORS;
+    static PC_HOST int64_t there;
+    if (ms < 0) {
+        const char* e = getenv("VS_SLOW_DISK");
+        ms = e != NULL ? atoi(e) : 0;
+    }
+    if (ms == 0 || pc_clock_is_virtual()) {
+        return 0;
+    }
+    if (lba < from || lba >= from + AHEAD_SECTORS) {
+        from = lba;
+        there = pc_clock_ns() + ms * 1000000LL;
+    }
+    return there - pc_clock_ns();
 }
 
 /* Reads a full 2352-byte raw sector (sync, header, subheader, data). */
@@ -138,6 +166,13 @@ static int read_raw(int lba, u_char raw[RAW_SECTOR_BYTES])
 {
     if (discImage == NULL || lba < 0 || lba >= discSectors) {
         return 0;
+    }
+    if (lba == held.lba) {
+        memcpy(raw, held.raw, RAW_SECTOR_BYTES);
+        return 1;
+    }
+    if (slow_disk_ns(lba) > 0) {
+        pc_clock_sleep_ns(slow_disk_ns(lba));
     }
     return pread64(fileno(discImage), raw, RAW_SECTOR_BYTES, (off64_t)lba * RAW_SECTOR_BYTES) == RAW_SECTOR_BYTES;
 }
@@ -148,7 +183,6 @@ static int read_raw(int lba, u_char raw[RAW_SECTOR_BYTES])
  * from the PS1's drive. It is asked for again every ASK_NS: a PC short of memory
  * drops what it has just read. After LATE_NS, or where the system cannot tell,
  * the caller waits for it after all. */
-#define AHEAD_SECTORS 256
 #define ASK_NS        200000000LL
 #define LATE_NS       10000000000LL
 
@@ -156,8 +190,7 @@ static int sector_ready(void)
 {
     static PC_HOST int asked = -1;
     static PC_HOST int64_t sinceNs, askedNs;
-    u_char raw[RAW_SECTOR_BYTES];
-    struct iovec to = { raw, sizeof raw };
+    struct iovec to = { held.raw, sizeof held.raw };
     off64_t at = (off64_t)cd.lba * RAW_SECTOR_BYTES;
     struct timespec t;
     ssize_t got;
@@ -166,9 +199,14 @@ static int sector_ready(void)
     if (pc_clock_is_virtual() || discImage == NULL) {
         return 1;
     }
+    held.lba = -1;
+    if (slow_disk_ns(cd.lba) > 0) {
+        return 0;
+    }
     got = preadv64v2(fileno(discImage), &to, 1, at, RWF_NOWAIT);
     if (got == RAW_SECTOR_BYTES || got == 0 || (got < 0 && errno != EAGAIN)) { /* 0: past the end */
         asked = -1;
+        held.lba = got == RAW_SECTOR_BYTES ? cd.lba : -1;
         return 1;
     }
     clock_gettime(CLOCK_MONOTONIC, &t);
