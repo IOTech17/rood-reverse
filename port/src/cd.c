@@ -151,7 +151,7 @@ static int64_t slow_disk_ns(int lba)
         const char* e = getenv("VS_SLOW_DISK");
         ms = e != NULL ? atoi(e) : 0;
     }
-    if (ms == 0 || pc_clock_is_virtual()) {
+    if (ms == 0 || pc_clock_is_virtual() || pc_frames_shown() == 0) { /* not while starting */
         return 0;
     }
     if (lba < from || lba >= from + AHEAD_SECTORS) {

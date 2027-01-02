@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <execinfo.h>
 #include <limits.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -742,6 +743,17 @@ static PC_NO_CANARY void present_frame(void)
     }
 }
 
+/* Asks for the whole program file now: code used for the first time in the
+ * middle of a scene would wait for the PC's disk. */
+static void read_program(void)
+{
+    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED);
+        close(fd);
+    }
+}
+
 /* The settings file's values, before the command line's. */
 static void apply_settings(const PcSettings* s)
 {
@@ -1143,6 +1155,9 @@ int main(int argc, char** argv)
     }
     if (!headless && useSettings && glChosen && glChosen == settings.renderer) {
         mark_start();
+    }
+    if (!headless) {
+        read_program();
     }
     if (!headless && !pc_window_open()) {
         pc_log("no window available: running headless");
