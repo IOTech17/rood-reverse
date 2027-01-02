@@ -23,5 +23,7 @@ void pc_picture_shape(int* w, int* h);
 void pc_picture_area(int winW, int winH, int* x, int* y, int* w, int* h);
 /* Where screen x of a part squeezed towards at is in the wide picture. */
 int pc_hud_edge(int x, int at);
+/* The screen x (0-320) whose place, squeezed towards at, is nearest to x. */
+int pc_hud_unsqueeze(int x, int at);
 /* The frame is drawn: its marks are forgotten. */
 void pc_hud_drawn(void);

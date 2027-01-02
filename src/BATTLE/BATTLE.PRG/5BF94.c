@@ -54,6 +54,8 @@
 
 #ifdef PLATFORM_PC
 void pc_hud(const void* nextPrim, int x); /* port/include/psxsys/pc_hud.h */
+int pc_hud_unsqueeze(int x, int at);
+extern int pc_hud_on;
 #endif
 
 #ifdef PLATFORM_PC
@@ -4067,6 +4069,29 @@ void func_800CB83C(void)
     vs_battle_getRandBits(0);
 }
 
+#ifdef PLATFORM_PC
+/* A card (a name in the opening credits): nothing in its first and last columns. With
+ * --hud-4-3 it keeps its shape in a wide picture; a picture that reaches the sides fills it. */
+static int isCard(Gim* image)
+{
+    u_short* tiles = &image->imageTable[4];
+    int last = image->columns - 1;
+    int i;
+
+    if (!image->backdropColor || (last != 4)) {
+        return 0;
+    }
+
+    for (i = 0; i < image->rows; ++i) {
+        if (tiles[i * 5] | tiles[i * 5 + last]) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+#endif
+
 void func_800CBBCC(Gim* image, int clut, u_long* ot)
 {
     int alpha = image->brightness;
@@ -4225,6 +4250,9 @@ void func_800CC128(Gim* arg0, int arg1, u_long* arg2)
     }
 
     new_var = 0x120;
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, -1); /* the whole picture, copied */
+#endif
     vs_battle_setSprite(0x80 - temp_s0, 0, 0xF00100, arg2)[1] =
         ((u_int)var_s1 >> 6) | new_var | 0xE1000000;
     vs_battle_setSprite(0x80 - temp_s0, 0x100, 0xF00040, arg2)[1] =
@@ -4244,6 +4272,9 @@ void func_800CC204(Gim* image, int clut, u_long* ot)
     int column;
     int end = image->brightness;
     int x = image->scale & 0x3FFF;
+#ifdef PLATFORM_PC
+    int card = pc_hud_on && isCard(image);
+#endif
 
     if (x == ONE) {
         image->brightness = 128;
@@ -4279,6 +4310,16 @@ void func_800CC204(Gim* image, int clut, u_long* ot)
     }
 
     for (y = 0; y < 240; ++y) {
+#ifdef PLATFORM_PC
+        int edgeL = left[y];
+        int edgeR = right[y];
+
+        if (card) { /* the letters are squeezed: where the wipe's edges are among them */
+            left[y] = pc_hud_unsqueeze(edgeL, 160);
+            right[y] = pc_hud_unsqueeze(edgeR, 160);
+            pc_hud(vs_scratch.nextPrim, 160);
+        }
+#endif
         for (column = 0; column < 5; ++column) {
             int tile;
 
@@ -4320,6 +4361,9 @@ void func_800CC204(Gim* image, int clut, u_long* ot)
                     ++x;
                     goto draw;
                 }
+#ifdef PLATFORM_PC
+            } else if (card) {
+#endif
             } else if (color) {
                 vs_battle_addTile(ot,
                     ((color & 0x1F) << 3) | ((color & 0x3E0) << 6)
@@ -4327,6 +4371,16 @@ void func_800CC204(Gim* image, int clut, u_long* ot)
                     (x & 0xFFFF) | (y << 16), (end - 1) | (y << 16));
             }
         }
+#ifdef PLATFORM_PC
+        if (card) { /* the backdrop: one line behind all of them */
+            pc_hud(vs_scratch.nextPrim, -1);
+            if (edgeL < edgeR) {
+                vs_battle_addTile(ot,
+                    ((color & 0x1F) << 3) | ((color & 0x3E0) << 6) | ((color & 0x7C00) << 9) | 0x40000000,
+                    edgeL | (y << 16), (edgeR - 1) | (y << 16));
+            }
+        }
+#endif
     }
 }
 
@@ -4460,9 +4514,17 @@ void func_800CCA90(int arg0)
     }
 
     D_800F51C8 = 0;
+#ifdef PLATFORM_PC
+    if (isCard(gim)) {
+        pc_hud(vs_scratch.nextPrim, 160);
+    }
+#endif
     D_800EC25C[gim->drawMode](gim, clut << 16,
         gim->scale & 0x4000 ? vs_scratch.depthOt + 0x7FE - arg0
                             : vs_scratch.frontOt + 6 - arg0 * 2);
+#ifdef PLATFORM_PC
+    pc_hud(vs_scratch.nextPrim, -1);
+#endif
 }
 
 /**

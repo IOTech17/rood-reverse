@@ -3,7 +3,7 @@
 the game's picture reaches the window's edges whatever its size, a fade to
 black leaves no line lit, in-between pictures leave still backdrops alone, the
 room's depth hides what is behind its walls and nothing else, --clean-movies
-smooths a movie, and the letters of --smooth-text are ready before the first
+smooths a movie, --hud-4-3 keeps the shape of the names in the opening, and the letters of --smooth-text are ready before the first
 speech bubble.
 
   window_check.py EXE OUT     (about a minute; EXE's disc as usual)
@@ -117,6 +117,15 @@ def main():
     good = steps["vulkan"] < 0.7 * steps["plain"] and far < 8 and apart < 1
     bad += not good
     print("ok  " if good else "BAD ", f"clean movies: {steps['vulkan']} hard steps of {steps['plain']}, {far:.1f} from the plain picture, renderers {apart:.2f} apart")
+    shape = {}
+    for name, args in (("4:3", []), ("16:9", ["--aspect", "16:9", "--hud-4-3"])):
+        p = run("card", ["--vulkan", "--scale", "2", "--press", PRESS, "--max-frames", "4051"] + args,
+                {"VS_WINDOW_SEQ": "4050-4050:@"})[0][2]
+        r, c = np.nonzero(p.max(2) > 60)
+        shape[name] = np.ptp(c) / np.ptp(r) if len(r) else 0
+    good = shape["4:3"] > 1 and abs(shape["16:9"] / shape["4:3"] - 1) < 0.02
+    bad += not good
+    print("ok  " if good else "BAD ", "names in the opening: width / height", *(f"{k} {v:.3f}" for k, v in shape.items()))
     run("text", ["--vulkan", "--press", PRESS, "--smooth-text", "--max-frames", "3100"] + SKY)
     waits = open(os.path.join(OUT, "text", "log")).read().count("waits for the font")
     bad += waits > 0

@@ -312,6 +312,12 @@ int pc_hud_edge(int x, int at)
     return pc_hud_on ? at + (x - at) * 4 * pc_aspect_h / (3 * pc_aspect_w) : x;
 }
 
+int pc_hud_unsqueeze(int x, int at)
+{
+    int wide = at + (x - at) * 3 * pc_aspect_w / (4 * pc_aspect_h);
+    return !pc_hud_on ? x : wide < 0 ? 0 : wide > 320 ? 320 : wide;
+}
+
 /* A part's upright flat bar, unless in the part's own window: sides at the
  * picture's edges stay there. */
 static void hud_span(PcGlPrim* g)
