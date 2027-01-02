@@ -19,6 +19,7 @@
  * sectors to stream.c, which assembles frames into the game's ring buffer,
  * and audio sectors to xa.c, which the SPU mixer plays.
  */
+#define _GNU_SOURCE
 #include "pc_clock.h"
 #include "pc_cd.h"
 #include "pc_platform.h"
@@ -29,10 +30,13 @@
 #include <libds.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <time.h>
+#include <unistd.h>
 
 #define RAW_SECTOR_BYTES  2352 /* sync + header + subheader + data + EDC/ECC */
 #define DATA_OFFSET       24   /* 12 sync + 4 header + 8 subheader (Mode 2) */
@@ -135,9 +139,50 @@ static int read_raw(int lba, u_char raw[RAW_SECTOR_BYTES])
     if (discImage == NULL || lba < 0 || lba >= discSectors) {
         return 0;
     }
-    /* 64-bit offset: a 700 MiB image overflows a 32-bit long on -m32. */
-    return fseeko(discImage, (off_t)lba * RAW_SECTOR_BYTES, SEEK_SET) == 0
-        && fread(raw, 1, RAW_SECTOR_BYTES, discImage) == RAW_SECTOR_BYTES;
+    return pread64(fileno(discImage), raw, RAW_SECTOR_BYTES, (off64_t)lba * RAW_SECTOR_BYTES) == RAW_SECTOR_BYTES;
+}
+
+/* Whether the drive has reached cd.lba: the sector can be read without waiting
+ * for the PC's disk, which could hold up the picture and the sound for 100 ms and
+ * more. If not, it is asked for with what follows, and comes at a later call, as
+ * from the PS1's drive. It is asked for again every ASK_NS: a PC short of memory
+ * drops what it has just read. After LATE_NS, or where the system cannot tell,
+ * the caller waits for it after all. */
+#define AHEAD_SECTORS 256
+#define ASK_NS        200000000LL
+#define LATE_NS       10000000000LL
+
+static int sector_ready(void)
+{
+    static PC_HOST int asked = -1;
+    static PC_HOST int64_t sinceNs, askedNs;
+    u_char raw[RAW_SECTOR_BYTES];
+    struct iovec to = { raw, sizeof raw };
+    off64_t at = (off64_t)cd.lba * RAW_SECTOR_BYTES;
+    struct timespec t;
+    ssize_t got;
+    int64_t now;
+
+    if (pc_clock_is_virtual() || discImage == NULL) {
+        return 1;
+    }
+    got = preadv64v2(fileno(discImage), &to, 1, at, RWF_NOWAIT);
+    if (got == RAW_SECTOR_BYTES || got == 0 || (got < 0 && errno != EAGAIN)) { /* 0: past the end */
+        asked = -1;
+        return 1;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    now = (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+    if (asked != cd.lba) {
+        asked = cd.lba;
+        sinceNs = now;
+        askedNs = now - ASK_NS;
+    }
+    if (now - askedNs >= ASK_NS) {
+        askedNs = now;
+        posix_fadvise64(fileno(discImage), at, AHEAD_SECTORS * RAW_SECTOR_BYTES, POSIX_FADV_WILLNEED);
+    }
+    return now - sinceNs > LATE_NS;
 }
 
 int pc_cd_read_sector(int lba, void* out)
@@ -364,13 +409,18 @@ int DsRead2(DslLOC* pos, int mode)
 #define SUBMODE_EOF   0x80
 
 /* Delivers up to `budget` stream sectors. Returns how many were consumed;
- * stops early when the ring is full (the drive waits for the game). */
-static int pump_stream(int budget)
+ * stops early when the ring is full (the drive waits for the game) or the
+ * disc is late (*late: the rest is due as soon as it is there). */
+static int pump_stream(int budget, int* late)
 {
     u_char raw[RAW_SECTOR_BYTES];
     int done = 0;
     while (done < budget && cd.streaming && pc_stream_wants_data()) {
         int submode;
+        if (!sector_ready()) {
+            *late = 1;
+            return done;
+        }
         if (!read_raw(cd.lba, raw)) {
             pc_log("cd: stream read error at LBA %d", cd.lba);
             cd.streaming = 0;
@@ -406,8 +456,11 @@ void pc_cd_stream_poll(void)
     }
     due = (now - cd.streamClockNs) / STREAM_SECTOR_NS;
     if (due > 0) {
-        int done = pump_stream((int)due);
-        if (done < due) {
+        int late = 0;
+        int done = pump_stream((int)due, &late);
+        if (late) {
+            cd.streamClockNs += done * STREAM_SECTOR_NS;
+        } else if (done < due) {
             cd.streamClockNs = now; /* stalled on a full ring: no credit */
         } else {
             cd.streamClockNs += due * STREAM_SECTOR_NS;
@@ -448,6 +501,9 @@ static void pump_xa(u_char* result)
     }
     while (cd.xaPlaying && now - cd.xaClockNs >= step) {
         u_char submode;
+        if (!sector_ready()) {
+            break; /* the rest follows as soon as it is there */
+        }
         cd.xaClockNs += step;
         if (!read_raw(cd.lba, raw)) {
             ended = 1; /* past the end of the image */
@@ -507,7 +563,7 @@ void pc_cd_pump(void)
     }
     while ((budget-- > 0 || pc_cd_fast) && cd.reading && cd.readySystemOn && cd.readyCallback != NULL) {
         DslRCB cb = cd.readyCallback;
-        if (cd.sectorsLeft == 0) {
+        if (cd.sectorsLeft == 0 || !sector_ready()) {
             break;
         }
         if (!pc_cd_read_sector(cd.lba, cd.sector)) {
